@@ -202,7 +202,12 @@ async function createGatewaySessionInScope(
   const catalogModel = normalizeOptionalString(params.catalogTarget?.model);
   const catalogAgentRuntime = normalizeOptionalAgentRuntimeId(params.catalogTarget?.agentRuntime);
   const catalogPluginOwnerId = normalizeOptionalString(params.catalogTarget?.pluginOwnerId);
-  if (params.catalogTarget && (!catalogModel || !catalogAgentRuntime || !catalogPluginOwnerId)) {
+  if (
+    params.catalogTarget &&
+    ((params.catalogTarget.model !== undefined && !catalogModel) ||
+      !catalogAgentRuntime ||
+      !catalogPluginOwnerId)
+  ) {
     return invalidSessionRequest("invalid catalog session target");
   }
   const lifecycleIntentError = resolveSessionCreateLifecycleIntentError(params, parentSessionKey);
@@ -602,10 +607,12 @@ async function createGatewaySessionInScope(
     const modelSelection = prepareSessionCreateModelSelection({
       cfg: params.cfg,
       agentId: target.agentId,
-      input:
-        params.catalogTarget ??
-        (params.model ? { model: params.model, agentRuntime: params.agentRuntime } : undefined),
-      parentEntry: currentParentSessionEntry,
+      input: catalogModel
+        ? { model: catalogModel, agentRuntime: catalogAgentRuntime }
+        : params.model
+          ? { model: params.model, agentRuntime: params.agentRuntime }
+          : undefined,
+      parentEntry: params.catalogTarget ? undefined : currentParentSessionEntry,
       preparedModelSelection: params.preparedModelSelection?.ref,
       operatorAuthority,
     });
@@ -780,7 +787,7 @@ async function createGatewaySessionInScope(
               : "trusted initial session state requires an authorized owner",
           );
         }
-        const catalogResolvedModel = params.catalogTarget
+        const catalogResolvedModel = catalogModel
           ? resolveSessionModelRef(params.cfg, patched.entry, target.agentId)
           : undefined;
         const initializedEntry: InternalSessionEntry = {
@@ -813,15 +820,16 @@ async function createGatewaySessionInScope(
             spawnedCwd,
             preparedLifecycle,
           }),
-          ...(catalogResolvedModel && catalogAgentRuntime
+          ...(catalogAgentRuntime
+            ? { agentRuntimeOverride: catalogAgentRuntime, pluginOwnerId: catalogPluginOwnerId }
+            : {}),
+          ...(catalogResolvedModel
             ? {
                 providerOverride: catalogResolvedModel.provider,
                 modelOverride: catalogResolvedModel.model,
                 modelOverrideSource: "user" as const,
                 modelOverrideRouteResolution: "resolved" as const,
-                agentRuntimeOverride: catalogAgentRuntime,
                 modelSelectionLocked: true,
-                pluginOwnerId: catalogPluginOwnerId,
               }
             : {}),
           ...(params.deviceFolder ? { deviceFolder: { ...params.deviceFolder } } : {}),
@@ -909,7 +917,7 @@ async function createGatewaySessionInScope(
               entry,
               defaults: personalAccountDefaults,
               operatorAuthority,
-              resetToDefault: params.model === undefined && !params.catalogTarget,
+              resetToDefault: params.model === undefined && !catalogModel,
               assertCurrent: commitGuard,
             });
             if (!account.ok) {

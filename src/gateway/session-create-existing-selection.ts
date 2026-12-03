@@ -87,7 +87,7 @@ export function sessionCreatePolicyAdoptionError(
 async function existingSessionSelectionWouldChange(params: {
   agentId: string;
   cfg: OpenClawConfig;
-  catalogModel?: string;
+  catalogTarget?: boolean;
   defaultModel: string | undefined;
   defaultProvider: string;
   existingEntry: SessionEntry;
@@ -100,7 +100,7 @@ async function existingSessionSelectionWouldChange(params: {
   requestedThinkingLevel?: string;
   subagentModelHint?: string;
 }): Promise<boolean> {
-  if (params.catalogModel) {
+  if (params.catalogTarget) {
     // Public catalog creates cannot include a key, and the service rejects
     // catalog targets for existing rows. If a trusted caller reaches this,
     // keep catalog-owned model/runtime adoption fail-closed.
@@ -274,7 +274,7 @@ export async function validateExistingSessionCreateSelection(
   const changed = await existingSessionSelectionWouldChange({
     agentId: target.agentId,
     cfg: request.cfg,
-    catalogModel: normalizeOptionalString(request.catalogTarget?.model),
+    catalogTarget: Boolean(request.catalogTarget),
     defaultModel: defaults?.model,
     defaultProvider: defaults?.provider ?? DEFAULT_PROVIDER,
     existingEntry: target.existingEntry,

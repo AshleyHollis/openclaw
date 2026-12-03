@@ -268,11 +268,11 @@ export function resolveProviderCreateTarget(
   let resolution: ProviderCreateTargetResolution;
   try {
     const target = provider.resolveCreateSession?.({ agentId });
-    const model = target?.model.trim();
+    const model = target?.model?.trim();
     const agentRuntime = target?.agentRuntime.trim();
     resolution =
-      model && agentRuntime
-        ? { ok: true, target: { model, agentRuntime } }
+      target && agentRuntime && (target.model === undefined || model)
+        ? { ok: true, target: { ...(model ? { model } : {}), agentRuntime } }
         : { ok: false, message: `session catalog ${provider.id} cannot create sessions` };
   } catch (error) {
     // Resolver exceptions are not config state. Retry them on the next request so a transient

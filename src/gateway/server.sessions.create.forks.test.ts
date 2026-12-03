@@ -7,6 +7,7 @@ import {
   replaceDiscoveredContextTokenCache,
 } from "../agents/context-cache.js";
 import { resetContextWindowCacheForTest } from "../agents/context.test-support.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -550,6 +551,44 @@ test.each(["cli", "enabled", "disabled"] as const)(
     }
   },
 );
+
+test("sessions.create keeps the catalog runtime and follows later defaults when its model is omitted", async () => {
+  const { storePath } = await createSessionStoreDir();
+  testState.agentConfig = { model: { primary: "anthropic/claude-opus-4-8" } };
+  installSessionCatalog(() => ({ agentRuntime: "openclaw" }));
+  try {
+    const created = await directSessionReq<CreatedSession>("sessions.create", {
+      agentId: "main",
+      catalogId: "claude",
+    });
+    expect(created.ok, JSON.stringify(created.error)).toBe(true);
+    const sessionKey = created.payload?.key ?? "";
+    const readEntry = () => loadSessionEntry({ agentId: "main", sessionKey, storePath });
+    const original = readEntry();
+    expect(original).toMatchObject({
+      agentRuntimeOverride: "openclaw",
+      pluginOwnerId: "anthropic",
+    });
+    expect(original?.providerOverride).toBeUndefined();
+    expect(original?.modelOverride).toBeUndefined();
+    expect(original?.modelSelectionLocked).not.toBe(true);
+
+    const initial = { agents: { defaults: { model: { primary: "anthropic/claude-opus-4-8" } } } };
+    const later = { agents: { defaults: { model: { primary: "anthropic/claude-sonnet-4-6" } } } };
+    expect(resolveSessionModelRef(initial, original, "main")).toMatchObject({
+      model: "claude-opus-4-8",
+    });
+    const reopened = readEntry();
+    expect(reopened?.sessionId).toBe(original?.sessionId);
+    expect(resolveSessionModelRef(later, reopened, "main")).toMatchObject({
+      model: "claude-sonnet-4-6",
+    });
+    expect(readEntry()?.modelOverride).toBeUndefined();
+  } finally {
+    testState.agentConfig = undefined;
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  }
+});
 
 test.each(["caller key", "unauthorized agent"])(
   "sessions.create rejects a catalog target with %s",

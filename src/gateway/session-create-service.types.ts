@@ -35,7 +35,7 @@ import type { SessionCreatePhase } from "./session-create-diagnostics.js";
 import type { SessionWorkerPlacementContext } from "./session-worker-placement-context.js";
 
 type TrustedCatalogSessionTarget = {
-  model: string;
+  model?: string;
   agentRuntime: string;
   pluginOwnerId: string;
 };

@@ -69,9 +69,7 @@ export function inheritSessionCreateParentFields(params: {
 }): Partial<InternalSessionEntry> {
   const { parent, overrides } = params;
   const inherited =
-    overrides.catalogTarget?.model.trim() || overrides.model?.trim()
-      ? {}
-      : inheritSessionSelection(parent);
+    overrides.catalogTarget || overrides.model?.trim() ? {} : inheritSessionSelection(parent);
   if (overrides.toolOverrides !== undefined) {
     delete inherited.toolOverrides;
   }
