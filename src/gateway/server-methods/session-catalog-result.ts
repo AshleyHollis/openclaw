@@ -3,17 +3,14 @@ import type {
   SessionCatalog,
   SessionCatalogShareRoute,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type {
-  SessionCatalogCreateTarget,
-  SessionCatalogProvider,
-} from "../../plugins/session-catalog.js";
+import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
 
 export function catalogResult(
   provider: SessionCatalogProvider,
   shareRoute: SessionCatalogShareRoute | undefined,
   hosts: SessionCatalog["hosts"],
   error?: SessionCatalog["error"],
-  createTarget?: SessionCatalogCreateTarget,
+  createModel?: string,
 ): SessionCatalog {
   return {
     id: provider.id,
@@ -24,10 +21,10 @@ export function catalogResult(
       continueSession: Boolean(provider.continueSession || provider.copyToGatewaySession),
       archive: Boolean(provider.archive),
       ...(provider.openTerminal ? { openTerminal: true } : {}),
-      ...(createTarget
+      ...(createModel
         ? {
             createSession: {
-              model: createTarget.model,
+              model: createModel,
               ...(provider.startTerminalSession ? { startTerminal: true } : {}),
             },
           }

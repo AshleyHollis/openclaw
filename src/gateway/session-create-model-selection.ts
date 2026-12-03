@@ -216,7 +216,7 @@ export function resolveSessionCreateModelInputError(
 export function prepareSessionCreateModelSelection(params: {
   cfg: OpenClawConfig;
   agentId: string;
-  input: string | { model: string; agentRuntime?: string } | undefined;
+  input: string | { model?: string; agentRuntime?: string } | undefined;
   parentEntry?: SessionEntry;
   preparedModelSelection?: ModelRef;
   operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -229,6 +229,9 @@ export function prepareSessionCreateModelSelection(params: {
   | { ok: false; error: ErrorShape } {
   const { cfg, agentId, input, parentEntry, preparedModelSelection, operatorAuthority } = params;
   const model = normalizeOptionalString(typeof input === "string" ? input : input?.model);
+  const agentRuntimeOverride = normalizeOptionalAgentRuntimeId(
+    typeof input === "string" ? undefined : input?.agentRuntime,
+  );
   if (!model) {
     const inherited = inheritSessionSelection(parentEntry);
     return {
@@ -236,7 +239,7 @@ export function prepareSessionCreateModelSelection(params: {
       selection: {
         providerOverride: inherited.providerOverride,
         modelOverride: inherited.modelOverride,
-        agentRuntimeOverride: inherited.agentRuntimeOverride,
+        agentRuntimeOverride: agentRuntimeOverride ?? inherited.agentRuntimeOverride,
         authProfileOverride: inherited.authProfileOverride,
       },
     };
@@ -266,9 +269,6 @@ export function prepareSessionCreateModelSelection(params: {
   if (!prepared.ok) {
     return prepared;
   }
-  const agentRuntimeOverride = normalizeOptionalAgentRuntimeId(
-    typeof input === "string" ? undefined : input?.agentRuntime,
-  );
   return {
     ok: true,
     validate: prepared.validate,

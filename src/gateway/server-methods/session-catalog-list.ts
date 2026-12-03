@@ -5,6 +5,8 @@ import {
   type SessionCatalog,
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { resolveSessionCatalogProfileRelation } from "../session-catalog-identity.js";
@@ -46,6 +48,24 @@ const SESSION_CATALOG_SEARCH_MAX_UTF16_UNITS = 500;
 
 type CatalogListResult = { catalogs: SessionCatalog[] };
 
+function catalogCreateDisplayModel(
+  provider: Parameters<typeof resolveProviderCreateTarget>[0],
+  agentId: string,
+  cfg: OpenClawConfig,
+): string | undefined {
+  const resolved = resolveProviderCreateTarget(provider, agentId, cfg);
+  if (!resolved.ok) {
+    return undefined;
+  }
+  if (resolved.target.model) {
+    return resolved.target.model;
+  }
+  // Keep the current wire format for clients. The displayed default never
+  // becomes a persisted selection when the provider did not pin a model.
+  const inherited = resolveDefaultModelForAgent({ cfg, agentId });
+  return inherited ? [inherited.provider, inherited.model].join("/") : undefined;
+}
+
 export const listSessionCatalogHandler = defineValidatedGatewayHandler(
   "sessions.catalog.list",
   validateSessionsCatalogListParams,
@@ -84,7 +104,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       }
       respond(true, {
         catalogs: selected.map((provider) => {
-          const createTarget = resolveProviderCreateTarget(
+          const createModel = catalogCreateDisplayModel(
             provider,
             metadataAgent.agentId,
             metadataConfig,
@@ -94,7 +114,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
             catalogRegistrations.shareRoutes.get(provider),
             [],
             undefined,
-            createTarget.ok ? createTarget.target : undefined,
+            createModel,
           );
         }),
       });
@@ -306,15 +326,14 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
         catalogList = await Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {
             const shareRoute = catalogRegistrations.shareRoutes.get(provider);
-            const resolution = resolveProviderCreateTarget(provider, resolvedAgent.agentId, config);
-            const createTarget = resolution.ok ? resolution.target : undefined;
+            const createModel = catalogCreateDisplayModel(provider, resolvedAgent.agentId, config);
             const providerKey = JSON.stringify([listKey, provider.id]);
             const page = await listSessionCatalogWithinBudget(
               operations,
               providerKey,
               progress,
               subscribe,
-              catalogResult(provider, shareRoute, [], undefined, createTarget),
+              catalogResult(provider, shareRoute, [], undefined, createModel),
               async () => {
                 const cached = operations.pages.get(providerKey)?.page;
                 const cachedCatalog = cached && resolvePublishedSessionCatalogs(cached)[0];
@@ -335,7 +354,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                     shareRoute,
                     [currentHost],
                     operations.pages.get(providerKey)?.error,
-                    createTarget,
+                    createModel,
                   );
                   // The final response also reconciles these snapshots if a slow client drops a frame.
                   progress.publish(catalog, providerInstances);
@@ -367,14 +386,14 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                   for (const host of hosts) {
                     requestEntries?.captureHostInstances(host, providerInstances);
                   }
-                  catalog = catalogResult(provider, shareRoute, hosts, undefined, createTarget);
+                  catalog = catalogResult(provider, shareRoute, hosts, undefined, createModel);
                 } catch (error) {
                   catalog = catalogResult(
                     provider,
                     shareRoute,
                     [],
                     catalogError(error),
-                    createTarget,
+                    createModel,
                   );
                 }
                 return {
