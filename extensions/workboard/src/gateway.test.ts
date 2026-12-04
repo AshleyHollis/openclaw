@@ -1,5 +1,6 @@
 import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import { describe, expect, it, vi } from "vitest";
+import { observeSqliteWorkerAdmissionForTest } from "../../../test/helpers/sqlite-worker-admission-observer.js";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardGatewayMethods } from "./gateway.js";
 import { workboardSqliteBackendEntrypoint } from "./sqlite-backend-entrypoint.test-support.js";
@@ -67,6 +68,59 @@ function conflict(card: Record<string, unknown>) {
 }
 
 describe("workboard gateway methods", () => {
+  it("rechecks card create and update authority at the SQLite commit", async () => {
+    const { invoke, store } = createGateway();
+    const card = await store.create({ title: "Fictional manual card" });
+    const observer = observeSqliteWorkerAdmissionForTest();
+    const update = {
+      id: card.id,
+      expectedUpdatedAt: card.updatedAt,
+      patch: { status: "done" },
+    };
+    const stages: string[] = [];
+    let denyAtCommit = true;
+    const context = {
+      sessionMutationCommitGuard() {
+        const stage = observer.currentRequest?.stage;
+        if (stage) {
+          stages.push(stage);
+        }
+        if (denyAtCommit && stage === "commit") {
+          throw new Error("Fictional request authority retired");
+        }
+      },
+    };
+    const create = { title: "Fictional second card", idempotencyKey: "fictional-create" };
+
+    try {
+      for (const [method, input] of [
+        ["cards.create", create],
+        ["cards.update", update],
+      ] as const) {
+        stages.length = 0;
+        const refused = await invoke(method, input, context);
+        expect(refused.ok).toBe(false);
+        expect(stages).toEqual(["transaction", "commit"]);
+        expect((await store.list()).map((entry) => entry.id)).toEqual([card.id]);
+        await expect(store.get(card.id)).resolves.toEqual(card);
+      }
+
+      denyAtCommit = false;
+      const admitted = await invoke("cards.create", create, context);
+      expect(admitted.ok).toBe(true);
+      const replay = await invoke("cards.create", create, context);
+      expect(replay.data?.card.id).toBe(admitted.data?.card.id);
+      expect(await store.list()).toHaveLength(2);
+      expect((await invoke("cards.update", update, context)).ok).toBe(true);
+      const saved = await store.get(card.id);
+      expect(saved?.status).toBe("done");
+      expect((await invoke("cards.update", update, context)).ok).toBe(false);
+      await expect(store.get(card.id)).resolves.toEqual(saved);
+    } finally {
+      observer.restore();
+    }
+  });
+
   it("rejects new client attachment bytes after disabling uploads without blocking agent output or reads", async () => {
     const { api, invoke, store } = createGateway();
     let config: OpenClawPluginApi["config"] = {};

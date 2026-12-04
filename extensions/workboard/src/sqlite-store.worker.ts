@@ -99,11 +99,15 @@ export function createSqliteWorkerBackend(
         const operation = () => execute(command);
         const reviewWrite =
           command.type === "resultReviews.register" || command.type === "resultReviews.resolve";
-        const value = reviewWrite
-          ? admittedWrite(operation)
-          : readOnly
-            ? operation()
-            : runEngineWorkerWrite(input, operation, admittedWrite);
+        if (readOnly && command.input.requireCommitAdmission) {
+          throw new Error("A Workboard read cannot request write admission.");
+        }
+        const value =
+          reviewWrite || command.input.requireCommitAdmission
+            ? admittedWrite(operation)
+            : readOnly
+              ? operation()
+              : runEngineWorkerWrite(input, operation, admittedWrite);
         return { ok: true, value };
       } catch (error) {
         return { ok: false, failure: encodeWorkboardSqliteFailure(error) };

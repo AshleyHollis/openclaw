@@ -66,16 +66,26 @@ export function createWorkboardSqliteStores(options: {
   ): Promise<WorkboardSqliteOperations[K]["output"]> {
     const authority = writes ? writeAuthority.getStore() : undefined;
     const store = await (worker ??= openWorker());
-    const protectedWrite = type === "resultReviews.register" || type === "resultReviews.resolve";
-    if (protectedWrite && (!authority?.assertCurrent || selectedDatabase)) {
+    const reviewWrite = type === "resultReviews.register" || type === "resultReviews.resolve";
+    if (reviewWrite && (!authority?.assertCurrent || selectedDatabase)) {
       throw new Error("Result review writes require current native authority and SQLite.");
     }
+    const guardedCardWrite =
+      Boolean(authority?.assertCurrent) &&
+      (type === "cards.register" ||
+        type === "cards.registerIfAbsent" ||
+        type === "cards.registerIfUpdatedAt");
+    const protectedWrite = reviewWrite || guardedCardWrite;
     const result = unwrapWorkboardSqliteResult(
       await runEngineStoreOperation(
         store,
         selectedDatabase,
         protectedWrite ? "protected" : writes,
-        (scope) => scope.execute({ type, input }),
+        (scope) =>
+          scope.execute({
+            type,
+            input: guardedCardWrite ? { ...input, requireCommitAdmission: true } : input,
+          }),
         authority
           ? () => {
               if (!authority.active) {

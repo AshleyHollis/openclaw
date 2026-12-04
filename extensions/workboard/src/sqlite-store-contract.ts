@@ -38,7 +38,7 @@ export type WorkboardSourceWorkerOperations = {
 export type WorkboardSqliteOperations = WorkboardSqliteStoreOperations;
 export type WorkboardSqliteWorkerOperations = {
   [K in keyof WorkboardSqliteOperations]: {
-    input: WorkboardSqliteOperations[K]["input"];
+    input: WorkboardSqliteOperations[K]["input"] & { requireCommitAdmission?: true };
     output: WorkboardSqliteResult<WorkboardSqliteOperations[K]["output"]>;
   };
 };

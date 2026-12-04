@@ -476,7 +476,12 @@ export function registerWorkboardGatewayMethods(params: {
     const patch = await prepareWorkspaceInput(request, readPatch(request.params), "patch");
     assertSupportedMetadataKeys(patch.metadata);
     const expectedUpdatedAt = readExpectedUpdatedAt(request.params);
-    return redactCardResult(store.update(readId(request.params), patch, { expectedUpdatedAt }));
+    return redactCardResult(
+      store.update(readId(request.params), patch, {
+        expectedUpdatedAt,
+        assertOwnerCurrent: request.sessionMutationCommitGuard,
+      }),
+    );
   });
   register("workboard.cards.start", WRITE_SCOPE, (request) =>
     dispatchCards(request, { supportsMaxStarts: false, directCard: true }),
