@@ -656,6 +656,22 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         throw new Error(`Owner ${options.ownerSlot.ownerId} already has active Workboard work.`);
       }
       updated = result === "updated";
+    } else if (options.resultReview) {
+      const result = await this.resultReviewStore().register(
+        next.id,
+        nextEntry,
+        expectedUpdatedAt,
+        options.resultReview,
+      );
+      if (result) {
+        if (result.inserted) {
+          await this.deleteDetachedAttachments(existing, result.card);
+        } else {
+          this.refreshWriteReceipt();
+        }
+        return result.card;
+      }
+      updated = false;
     } else {
       updated = await this.store.registerIfUpdatedAt(next.id, nextEntry, expectedUpdatedAt);
     }

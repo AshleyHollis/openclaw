@@ -23,6 +23,59 @@ import {
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
+  it("resolves only the card's exact result review through the native owner", async () => {
+    const card = createWorkboardCard({
+      status: "review",
+      sessionKey: "agent:main:fictional-review",
+      runId: "fictional-run",
+      updatedAt: 12,
+    });
+    const scope = { tenant: "", boardId: "default", cardId: card.id };
+    const request = {
+      ...scope,
+      id: "fictional-review",
+      sessionKey: card.sessionKey,
+      runId: card.runId,
+      status: "pending",
+      revision: 1,
+      result: { summary: "Fictional report ready.", proof: [], artifacts: [] },
+    };
+    let reviewed = false;
+    const client = createWorkboardTestClient((method) => {
+      if (method === "workboard.resultReviews.resolve") {
+        reviewed = true;
+        return { card: { ...card, status: "done", updatedAt: 13 } };
+      }
+      return {
+        requests: [
+          { ...request, id: "stale-request", runId: "another-run" },
+          reviewed ? { ...request, status: "reviewed", revision: 2 } : request,
+        ],
+      };
+    });
+    const { state, container, renderView } = createWorkboardView({ client, connected: true });
+    state.cards = [card];
+    state.detailCardId = card.id;
+    renderView({ canWrite: false });
+    await waitForFast(() => expect(container.textContent).toContain(request.result.summary));
+    expect(buttonByLabel(container, "Mark result reviewed")).toBeNull();
+    renderView({ canWrite: true });
+    await waitForFast(() => requireButton(container, "Mark result reviewed")).then((button) =>
+      button.click(),
+    );
+    await waitForFast(() => expect(state.cards[0]?.status).toBe("done"));
+    expect(client.request).toHaveBeenCalledWith("workboard.resultReviews.resolve", {
+      ...scope,
+      requestId: request.id,
+      expectedRevision: 1,
+      expectedUpdatedAt: 12,
+      decision: "reviewed",
+    });
+    renderView({ canWrite: true, revision: 2 });
+    await waitForFast(() => expect(container.textContent).toContain("Result reviewed"));
+    expect(buttonByLabel(container, "Mark result reviewed")).toBeNull();
+  });
+
   it.each([
     {
       name: "direct",

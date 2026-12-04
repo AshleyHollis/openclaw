@@ -66,11 +66,15 @@ export function createWorkboardSqliteStores(options: {
   ): Promise<WorkboardSqliteOperations[K]["output"]> {
     const authority = writes ? writeAuthority.getStore() : undefined;
     const store = await (worker ??= openWorker());
+    const protectedWrite = type === "resultReviews.register" || type === "resultReviews.resolve";
+    if (protectedWrite && (!authority?.assertCurrent || selectedDatabase)) {
+      throw new Error("Result review writes require current native authority and SQLite.");
+    }
     const result = unwrapWorkboardSqliteResult(
       await runEngineStoreOperation(
         store,
         selectedDatabase,
-        writes,
+        protectedWrite ? "protected" : writes,
         (scope) => scope.execute({ type, input }),
         authority
           ? () => {
@@ -177,6 +181,12 @@ export function createWorkboardSqliteStores(options: {
       listBoardAggregates: bindOperation("cards.listBoardAggregates"),
       listStatsAggregates: bindOperation("cards.listStatsAggregates"),
       hasCards: bindOperation("cards.hasCards"),
+    },
+    resultReviews: {
+      get: bindOperation("resultReviews.get"),
+      list: bindOperation("resultReviews.list"),
+      register: bindOperation("resultReviews.register", true),
+      resolve: bindOperation("resultReviews.resolve", true),
     },
     boards: {
       register: bindOperation("boards.register", true),

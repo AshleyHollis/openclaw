@@ -4,6 +4,7 @@ import type {
   WorkboardCard,
   WorkboardCardCursor,
   WorkboardNotificationSubscription,
+  WorkboardResultReviewRequest,
   WorkboardSessionPlacement,
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
@@ -151,8 +152,31 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
   hasCards(boardId: string): Promise<boolean>;
 };
 
+export type WorkboardResultReviewStore = {
+  get(id: string): Promise<WorkboardResultReviewRequest | undefined>;
+  list(scope: {
+    tenant: string;
+    boardId: string;
+    cardId: string;
+  }): Promise<WorkboardResultReviewRequest[]>;
+  register(
+    key: string,
+    value: PersistedWorkboardCard,
+    expectedUpdatedAt: number,
+    request: WorkboardResultReviewRequest,
+  ): Promise<false | { card: WorkboardCard; inserted: boolean }>;
+  resolve(
+    id: string,
+    expectedRevision: number,
+    expectedUpdatedAt: number,
+    decision: "reviewed" | "withdrawn",
+    now: number,
+  ): Promise<{ request: WorkboardResultReviewRequest; card: WorkboardCard } | undefined>;
+};
+
 export type WorkboardPersistence = {
   cards: WorkboardCardStore;
+  resultReviews?: WorkboardResultReviewStore;
   boards: WorkboardKeyedStore<PersistedWorkboardBoard>;
   sessionsBoard: WorkboardSessionsBoardStore;
   subscriptions: WorkboardSubscriptionStore;

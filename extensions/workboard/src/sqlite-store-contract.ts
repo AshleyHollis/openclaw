@@ -18,6 +18,7 @@ type WorkboardSqliteStoreMethods = StoreMethods<
   "cards",
   Omit<WorkboardPersistence["cards"], "registerSource">
 > &
+  StoreMethods<"resultReviews", NonNullable<WorkboardPersistence["resultReviews"]>> &
   StoreMethods<"boards", WorkboardPersistence["boards"]> &
   StoreMethods<"sessionsBoard", WorkboardPersistence["sessionsBoard"]> &
   StoreMethods<"subscriptions", WorkboardPersistence["subscriptions"]> &

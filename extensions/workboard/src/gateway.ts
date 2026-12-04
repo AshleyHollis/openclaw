@@ -20,6 +20,7 @@ import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import { registerWorkboardResultReviewMethods } from "./gateway-result-review.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./sqlite-store-paths.js";
 import { registerWorkboardStoreLifecycle } from "./store-lifecycle.js";
@@ -512,6 +513,7 @@ export function registerWorkboardGatewayMethods(params: {
   cardMutation("reassign", (id, input) => store.reassign(id, input, null));
   cardMutation("reclaim", (id, input) => store.reclaim(id, input, null));
   cardMutation("complete", (id, input) => store.complete(id, input, null));
+  registerWorkboardResultReviewMethods(api, store);
   cardMutation("block", (id, input) => store.block(id, input, null));
   cardMutation("unblock", (id) => store.unblock(id));
   register("workboard.cards.bulk", WRITE_SCOPE, async (request) => {
