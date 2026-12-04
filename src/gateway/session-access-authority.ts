@@ -11,6 +11,7 @@ import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
 import {
+  authorizeCurrentOperatorRoleScopes,
   onOperatorRolePolicyChanged,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicy,
@@ -262,6 +263,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ...(captured ? { operatorRunAuthority: captured.authority } : {}),
       },
     };
+    const currentReadClient = {
+      ...policyClient,
+      internal: { ...policyClient.internal, operatorRunAuthority: undefined },
+    };
+    const getReadConfig =
+      params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
     const resolveToolPolicy = (current: typeof original) =>
       params.policy.requiredTool
         ? resolveSessionResourceToolPolicy({
@@ -338,6 +345,29 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               projection.hasMembership(row.storePath, row.storeKey, identity),
           },
         );
+        if (params.policy.mode === "read") {
+          const cfg = getReadConfig();
+          const currentRole = resolveOperatorRolePolicy(currentReadClient, cfg);
+          if (
+            authorizeCurrentOperatorRoleScopes(currentReadClient, cfg) ||
+            (currentRole &&
+              currentRole.agents !== "*" &&
+              !currentRole.agents.includes(target.agentId)) ||
+            !sharing.canReadTarget(current) ||
+            !prepareSessionSharing(
+              { cfg, client: currentReadClient },
+              {
+                aliases: new Set(profile?.aliases ?? []),
+                sessionCap: currentRole?.sessions.others,
+                isMember: (row, identity) =>
+                  projection.hasMembership(row.storePath, row.storeKey, identity),
+              },
+            ).canReadTarget(current)
+          ) {
+            denied();
+          }
+          return;
+        }
         if (
           (params.ownSessionOnly &&
             authorizeOwnSessionMutation({
@@ -346,9 +376,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               expectedProfileId: profileId,
               isCreator: sharing.isCreator,
             })) ||
-          (params.policy.mode === "read"
-            ? !sharing.canReadTarget(current)
-            : sharing.authorizeTarget(current))
+          sharing.authorizeTarget(current)
         ) {
           denied();
         }
