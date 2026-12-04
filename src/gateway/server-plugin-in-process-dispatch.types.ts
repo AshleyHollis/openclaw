@@ -70,6 +70,7 @@ export type DispatchGatewayMethodInProcessOptions = {
   hasCurrentClientAuthority?: GatewayRequestOptions["hasCurrentClientAuthority"];
   resolveGatewayContext?: GatewayContextResolver;
   prepareDispatchCurrent?: () => Promise<void>;
+  sessionTranscriptSource?: GatewayRequestOptions["sessionTranscriptSource"];
   sessionMutationCommitGuard?: () => void;
   /** Captured physical target; refusal must never redirect this mutation to another store. */
   expectedSessionMutationTarget?: import("./session-sharing-authorization.js").ExpectedSessionMutationTarget;
