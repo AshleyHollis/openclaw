@@ -72,6 +72,30 @@ it("loads, refreshes, and searches cards through the plugin's authenticated host
   expect(page.workboard.state.query).toBe("");
 });
 
+it("opens only the exact Workboard card and tenant supplied by a native page link", async () => {
+  const page = mountPage();
+  page.cards([
+    createWorkboardCard({ id: "decoy-card", title: "Fictional other card" }),
+    createWorkboardCard({
+      id: "linked-card",
+      title: "Fictional linked card",
+      metadata: { automation: { tenant: "fixture", boardId: "default" } },
+    }),
+  ]);
+  page.navigate("default", { cardId: "linked-card", tenant: "other" });
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await afterWorkboardUpdate(() =>
+    expect(page.container.textContent).toContain("Fictional linked card"),
+  );
+  expect(page.workboard.state.detailCardId).toBeNull();
+  page.navigate("default", { cardId: "linked-card", tenant: "fixture" });
+  await afterWorkboardUpdate(() => expect(page.workboard.state.detailCardId).toBe("linked-card"));
+  expect(page.container.querySelector(".workboard-detail h2")?.textContent).toContain(
+    "Fictional linked card",
+  );
+});
+
 it("keeps scope writer recoverable after the roster shrinks to one agent", async () => {
   const scope = "writer";
   const page = mountPage();

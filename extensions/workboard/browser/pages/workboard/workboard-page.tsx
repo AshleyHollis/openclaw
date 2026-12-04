@@ -46,7 +46,7 @@ import {
   BoardModal,
   type BoardDraft,
 } from "./view-board-modal.tsx";
-import { getVisibleDetailCard } from "./view-card-details.tsx";
+import { getVisibleDetailCard, openCardDetails } from "./view-card-details.tsx";
 import {
   workboardErrorMessage,
   type BoardAutomationState,
@@ -100,6 +100,7 @@ export function createWorkboardPage(
     let metadataError: string | null = null;
     let observedScope: string | null | undefined;
     let redirectedBoard = "";
+    let openedCardLink: string | undefined;
     const client = host;
     const state = workboard.state;
     const publishPresentation = () => {
@@ -235,6 +236,26 @@ export function createWorkboardPage(
         resumeWorkboardLiveRefresh(workboard);
       } else {
         stop();
+      }
+      const { cardId, tenant } = context.props;
+      if (!cardId) {
+        openedCardLink = undefined;
+      } else if (connected && context.presented && state.loaded && !state.draftOpen) {
+        const link = JSON.stringify([boardId, cardId, tenant]);
+        if (openedCardLink !== link) {
+          const target = state.cards.find(
+            (card) =>
+              card.id === cardId &&
+              matchesBoardFilter(card, boardId) &&
+              (tenant === undefined || (card.metadata?.automation?.tenant ?? "") === tenant) &&
+              matchesAgentScope(card, defaultAgentId, scope) &&
+              (!card.metadata?.archivedAt || state.showArchived),
+          );
+          if (target) {
+            openCardDetails(state, target);
+            openedCardLink = link;
+          }
+        }
       }
       const detailCard = getVisibleDetailCard(state);
       const detailJobId = detailCard
