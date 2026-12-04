@@ -27,7 +27,10 @@ export const page = definePage({
         <module.PluginPage
           pluginId="workboard"
           tabId="workboard"
-          params={{ boardId: props.data?.boardFilter ?? "__all__" }}
+          params={{
+            boardId: props.data?.boardFilter ?? "__all__",
+            ...props.data?.cardTarget,
+          }}
         />
       ),
     })),

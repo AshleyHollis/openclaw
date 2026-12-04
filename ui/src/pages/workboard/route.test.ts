@@ -124,3 +124,18 @@ it("normalizes an invalid legacy board to the all-boards route", () => {
     canonicalLocation: at("/ui/workboard", "?agent=main"),
   });
 });
+
+it("retains the exact card and tenant on a native Workboard link", async () => {
+  const fixture = routeFixture();
+  await fixture.started;
+  const location = at("/ui/workboard/ops", "?p.cardId=fictional-card&p.tenant=fictional");
+  const pending = fixture.navigate(location);
+  await fixture.loading.promise;
+  fixture.resolve();
+  await pending;
+  fixture.expectLocation(location);
+  expect(fixture.router.getState().matches[0]?.data).toMatchObject({
+    boardFilter: "ops",
+    cardTarget: { cardId: "fictional-card", tenant: "fictional" },
+  });
+});
