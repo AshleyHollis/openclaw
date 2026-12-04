@@ -58,17 +58,27 @@ export function createControlUiPluginHost(
     options?: Pick<ControlUiPageNavigationOptions, "preserveSearch">,
   ) => {
     const context = current();
+    const sourcePluginId = owner.descriptor.pluginId;
+    const pluginId = target.pluginId ?? sourcePluginId;
+    if (
+      pluginId !== sourcePluginId &&
+      !runtime
+        .registrations("pages")
+        .some(
+          (page) =>
+            page.pluginId === pluginId && page.value.id === target.id && !page.signal.aborted,
+        )
+    ) {
+      throw new Error("The requested plugin page is unavailable.");
+    }
     const tab = context.gateway.snapshot.hello?.controlUiTabs?.find(
-      (candidate) => candidate.pluginId === owner.descriptor.pluginId && candidate.id === target.id,
+      (candidate) => candidate.pluginId === pluginId && candidate.id === target.id,
     );
     const route = tab?.placement?.startsWith("route:")
       ? tab.placement.slice("route:".length)
       : null;
     const nativeRoute = route && isRouteId(route) ? route : null;
-    const tabLocation = pluginTabLocation(
-      tab ?? { pluginId: owner.descriptor.pluginId, id: target.id },
-      context.basePath,
-    );
+    const tabLocation = pluginTabLocation(tab ?? { pluginId, id: target.id }, context.basePath);
     const path = nativeRoute ? pathForRoute(nativeRoute, context.basePath) : tabLocation.pathname;
     const suffix = nativeRoute ? target.path?.map(encodeURIComponent).join("/") : undefined;
     const search = new URLSearchParams(options?.preserveSearch ? window.location.search : "");
