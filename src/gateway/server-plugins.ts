@@ -72,6 +72,7 @@ import {
 import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { withReadySessionRows } from "./session-row-prepared-read.js";
 import { requireSessionRowProjection } from "./session-row-projection-access.js";
+import { SESSION_TRANSCRIPT_GATEWAY_SOURCE_ADMISSION_VERSION } from "./session-transcript-source-handoff.js";
 
 export {
   dispatchGatewayMethodInProcess,
@@ -351,6 +352,10 @@ function createGatewayPluginRuntimeBindings(
           : await run();
       },
       gateway: {
+        sessionTranscriptSourceAdmissionVersion:
+          SESSION_TRANSCRIPT_GATEWAY_SOURCE_ADMISSION_VERSION,
+        authenticatedSessionTranscriptSourceAdmissionVersion:
+          SESSION_TRANSCRIPT_GATEWAY_SOURCE_ADMISSION_VERSION,
         isAvailable: async () => hasInProcessGatewayContext(resolveBoundGatewayContext),
         request: (method, params, options) =>
           dispatchTrustedPluginGatewayMethod(method, params, options, resolveBoundGatewayContext),

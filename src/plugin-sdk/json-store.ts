@@ -1,6 +1,9 @@
 // JSON store helpers provide small atomic persistence primitives for plugin runtime state.
 import { tryReadJsonSync, writeJson, writeJsonSync } from "../infra/json-files.js";
 
+/** Deterministic text for comparing persistent structured intents. */
+export { stableStringify } from "@openclaw/normalization-core/stable-stringify";
+
 /** Read small JSON blobs synchronously for token/state caches. */
 // oxlint-disable-next-line typescript-eslint/no-unnecessary-type-parameters -- public SDK compatibility helper.
 export function loadJsonFile<T = unknown>(filePath: string): T | undefined {

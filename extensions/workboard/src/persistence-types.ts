@@ -8,6 +8,7 @@ import type {
   WorkboardSessionsBoard,
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
+import type { PreparedSessionTranscriptSourceAdmission } from "openclaw/plugin-sdk/session-transcript-runtime";
 
 /**
  * Guard the first accepted write (including CAS retries), then allow its settlement.
@@ -22,6 +23,14 @@ export type PersistedWorkboardCard = {
   version: 1;
   card: WorkboardCard;
 };
+
+export type WorkboardSourceCardInput = {
+  value: PersistedWorkboardCard;
+  intent?: string;
+  parentIds: readonly string[];
+};
+
+export type WorkboardSourceCardResult = { card: WorkboardCard; inserted: boolean };
 
 export type PersistedWorkboardBoard = {
   version: 1;
@@ -120,6 +129,10 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
     scope?: WorkboardCardReadScope,
   ): Promise<Array<{ key: string; value: PersistedWorkboardCard }>>;
   registerIfAbsent(key: string, value: PersistedWorkboardCard): Promise<boolean>;
+  registerSource?(
+    input: WorkboardSourceCardInput,
+    source: PreparedSessionTranscriptSourceAdmission,
+  ): Promise<WorkboardSourceCardResult>;
   registerIfUpdatedAt(
     key: string,
     value: PersistedWorkboardCard,

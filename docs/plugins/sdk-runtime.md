@@ -1312,3 +1312,18 @@ metaschema admission, and `duplicateIds: "reject"` when a new schema cannot reus
 registered root ID. The defaults preserve MCP's existing schema-admission behavior.
 Keep one provider per reference namespace; use a new provider when schemas must not
 retain references to previously registered IDs.
+
+### Source-bound Workboard creation
+
+Authenticated plugin requests that declare Gateway method dispatch may use
+`dispatchGatewayMethod` from `openclaw/plugin-sdk/gateway-method-runtime` with
+`sessionTranscriptSource` when the dispatch function advertises
+`sessionTranscriptSourceAdmissionVersion: 1`. It is a host-only option for
+`workboard.cards.create` containing the exact transcript selection and a
+synchronous invocation authority check. The card must identify the same agent
+and session. The Gateway rechecks read access and the exact transcript entry
+through the destination card commit. This path requires SQLite. Request JSON
+cannot carry the source authority.
+
+Use `stableStringify` from `openclaw/plugin-sdk/json-store` when an existing
+stored intent uses the same deterministic string format.

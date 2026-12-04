@@ -73,7 +73,9 @@ export class SessionAccessPreparationPendingError extends SessionMutationAuthori
 
 /** Prepare session/profile facts through resident owners; retain the original source authority. */
 export async function prepareGatewaySessionAccessAuthority(request: {
-  policy: GatewayMethodSessionAccess;
+  policy:
+    | GatewayMethodSessionAccess
+    | (Omit<GatewayMethodSessionAccess, "mode"> & { mode: "read" });
   methodOwner?: GatewayMethodOwner;
   pluginRegistry?: PluginRegistry;
   requestParams: unknown;
@@ -344,7 +346,9 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               expectedProfileId: profileId,
               isCreator: sharing.isCreator,
             })) ||
-          sharing.authorizeTarget(current)
+          (params.policy.mode === "read"
+            ? !sharing.canReadTarget(current)
+            : sharing.authorizeTarget(current))
         ) {
           denied();
         }

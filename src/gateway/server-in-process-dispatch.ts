@@ -34,6 +34,7 @@ type InProcessGatewayDispatchOptions = {
   prepareDispatchCurrent?: () => Promise<void>;
   assertPreparationCurrent?: () => void;
   questionCallerRead?: PreparedQuestionCallerRead;
+  sessionTranscriptSource?: GatewayRequestOptions["sessionTranscriptSource"];
   sessionMutationCommitGuard?: () => void;
   expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   assertCreatedInputSourceCurrent?: () => void;
@@ -225,6 +226,7 @@ export async function dispatchGatewayRequestInProcessRaw(
               context: options.context,
               methodRegistry: options.methodRegistry,
               prepareDispatchCurrent: options.prepareDispatchCurrent,
+              sessionTranscriptSource: options.sessionTranscriptSource,
               sessionMutationCommitGuard: options.sessionMutationCommitGuard,
               expectedSessionMutationTarget: options.expectedSessionMutationTarget,
               ...(options.hasCurrentClientAuthority

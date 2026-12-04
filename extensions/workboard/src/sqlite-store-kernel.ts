@@ -32,6 +32,8 @@ import type {
   WorkboardOwnerClaimResult,
   WorkboardOwnerSlot,
   WorkboardPersistence,
+  WorkboardSourceCardInput,
+  WorkboardSourceCardResult,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
 import {
@@ -48,7 +50,11 @@ import {
   type Row,
   type WorkboardCardDatabase,
 } from "./sqlite-store-records.js";
-import { createWorkboardDatabase, type WorkboardSqlConnection } from "./sqlite-store-schema.js";
+import {
+  createWorkboardDatabase,
+  ensureWorkboardSourceSchema,
+  type WorkboardSqlConnection,
+} from "./sqlite-store-schema.js";
 import { readSessionLinkedCardIds } from "./sqlite-store-session-links.js";
 import { WorkboardSqliteSessionsBoardStore } from "./sqlite-store-sessions-board.js";
 import { bindNull, insertCard, prepareWorkboardUpsert } from "./sqlite-store-write.js";
@@ -65,6 +71,7 @@ type SyncStore<T> = {
 export type WorkboardSqliteKernel = {
   [K in keyof WorkboardPersistence]: SyncStore<WorkboardPersistence[K]>;
 } & {
+  registerSource(input: WorkboardSourceCardInput): WorkboardSourceCardResult;
   assertSettled(this: void): void;
   close(this: void): void;
   withWriteTransaction<T, CommitResult = void>(
@@ -102,6 +109,75 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     return runSqliteImmediateTransactionSync(this.db, () =>
       insertCard(this.db, value.card, { mode: "absent", key }),
     );
+  }
+
+  publishSourceCard({
+    value: { card },
+    intent,
+    parentIds,
+  }: WorkboardSourceCardInput): WorkboardSourceCardResult {
+    if (!("location" in this.db)) {
+      throw new Error("Workboard source publication requires SQLite.");
+    }
+    const db = this.db;
+    return runSqliteImmediateTransactionSync(db, () => {
+      const automation = card.metadata?.automation;
+      const idempotencyKey = automation?.idempotencyKey;
+      const tenant = automation?.tenant ?? "";
+      const boardId = automation?.boardId ?? "default";
+      if (idempotencyKey) {
+        if (!intent) {
+          throw new Error("idempotent create requires immutable intent.");
+        }
+        // Ordinary stores keep the portable catalog. Source-enabled stores retain
+        // immutable receipts for source-bound creation.
+        ensureWorkboardSourceSchema(db);
+        const matches = db
+          .prepare(`
+          SELECT * FROM workboard_cards
+          WHERE (creation_idempotency_key = ? AND creation_tenant = ? AND creation_board_id = ?)
+             OR (creation_idempotency_key IS NULL AND board_id = ?
+                 AND json_extract(automation_json, '$.idempotencyKey') = ?
+                 AND coalesce(json_extract(automation_json, '$.tenant'), '') = ?)
+          LIMIT 2
+        `)
+          .all(idempotencyKey, tenant, boardId, boardId, idempotencyKey, tenant);
+        if (matches.length > 1) {
+          throw new Error("idempotent create refused: legacy duplicate scope requires repair.");
+        }
+        const existing = matches[0];
+        if (existing) {
+          if (existing.creation_intent_json !== intent) {
+            throw new Error(
+              existing.creation_intent_json === null
+                ? "idempotent create refused: legacy original intent is unproven."
+                : "idempotent create refused: immutable intent changed.",
+            );
+          }
+          return { card: readCard(this.db, existing), inserted: false };
+        }
+      }
+      const exists = this.db.prepare("SELECT 1 FROM workboard_cards WHERE id = ?");
+      if (exists.get(card.id)) {
+        throw new Error("idempotent create refused: card identity is already occupied.");
+      }
+      for (const parentId of parentIds) {
+        if (!exists.get(parentId)) {
+          throw new Error(`card not found: ${parentId}`);
+        }
+      }
+      insertCard(db, card);
+      if (idempotencyKey) {
+        this.db
+          .prepare(`
+          UPDATE workboard_cards SET creation_idempotency_key = ?, creation_tenant = ?,
+            creation_board_id = ?, creation_intent_json = ?
+          WHERE id = ?
+        `)
+          .run(idempotencyKey, tenant, boardId, intent ?? null, card.id);
+      }
+      return { card, inserted: true };
+    });
   }
 
   registerIfUpdatedAt(
@@ -722,8 +798,10 @@ export function createWorkboardSqliteKernel(
 ): WorkboardSqliteKernel {
   const { db, close } = createWorkboardDatabase(dbPath, retainClose, postgresInput);
   const boards = new WorkboardSqliteBoardStore(db);
+  const cards = new WorkboardSqliteCardStore(db);
   return {
-    cards: new WorkboardSqliteCardStore(db),
+    cards,
+    registerSource: cards.publishSourceCard.bind(cards),
     boards,
     sessionsBoard: new WorkboardSqliteSessionsBoardStore(db, boards),
     subscriptions: new WorkboardSqliteSubscriptionStore(db),

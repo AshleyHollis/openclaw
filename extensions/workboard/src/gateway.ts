@@ -450,13 +450,25 @@ export function registerWorkboardGatewayMethods(params: {
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
+      if (
+        ["sourceAdmission", "sessionTranscriptSource", "takeSessionTranscriptSourceAdmission"].some(
+          (key) => Object.hasOwn(request.params, key),
+        )
+      ) {
+        throw new Error(
+          "Transcript source authority cannot be supplied in Workboard request JSON.",
+        );
+      }
       const prepared = await prepareWorkspaceInput(request, request.params, "create");
       assertSupportedMetadataKeys(prepared.metadata);
-      return redactCardResult(
-        method === "create"
-          ? store.create(prepared, undefined, request.sessionMutationCommitGuard)
-          : store.captureSession(prepared),
-      );
+      if (method === "captureSession") {
+        return redactCardResult(store.captureSession(prepared));
+      }
+      const source = request.takeSessionTranscriptSourceAdmission?.();
+      const assertCurrent = source
+        ? sessionsBoardCaller(request).assertCurrent
+        : request.sessionMutationCommitGuard;
+      return redactCardResult(store.create(prepared, undefined, assertCurrent, source));
     });
   }
   register("workboard.cards.update", WRITE_SCOPE, async (request) => {

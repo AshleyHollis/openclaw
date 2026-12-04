@@ -32,6 +32,34 @@ const schemaAdmission: SqliteDatabaseAdmissionKey<true> = {
   read: (value) => (value === true ? true : undefined),
 };
 
+function tableColumns(db: DatabaseSync, tableName: string): Set<string> {
+  return new Set(
+    db
+      .prepare(`PRAGMA table_info(${tableName})`)
+      .all()
+      .flatMap((row) => (typeof row.name === "string" ? [row.name] : [])),
+  );
+}
+
+const SOURCE_CREATION_COLUMNS = [
+  "creation_idempotency_key",
+  "creation_tenant",
+  "creation_board_id",
+  "creation_intent_json",
+] as const;
+
+export function ensureWorkboardSourceSchema(db: DatabaseSync): void {
+  const columns = tableColumns(db, "workboard_cards");
+  for (const column of SOURCE_CREATION_COLUMNS) {
+    if (!columns.has(column)) {
+      db.exec(`ALTER TABLE workboard_cards ADD COLUMN ${column} TEXT`);
+    }
+  }
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS workboard_cards_creation_idempotency_idx
+    ON workboard_cards(creation_tenant, creation_board_id, creation_idempotency_key)
+    WHERE creation_idempotency_key IS NOT NULL`);
+}
+
 function ensureWorkboardSchema(db: DatabaseSync): void {
   if (getSqliteDatabaseAdmission(db, schemaAdmission)) {
     return;

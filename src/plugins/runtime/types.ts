@@ -222,6 +222,8 @@ export type RuntimeAgentMessageResult = { messageId: string; replayed: boolean }
 /** Trusted in-process runtime surface injected into native plugins. */
 export type PluginRuntime = PluginRuntimeCore & {
   gateway: {
+    readonly sessionTranscriptSourceAdmissionVersion?: 1;
+    readonly authenticatedSessionTranscriptSourceAdmissionVersion?: 1;
     /** Whether this process owns an active Gateway request context. */
     isAvailable: () => Promise<boolean>;
     /** Dispatch a Gateway method as the current trusted plugin. */
