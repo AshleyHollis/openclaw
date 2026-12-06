@@ -1,64 +1,35 @@
-import type { JSX } from "@solidjs/web";
+import { Match, Switch } from "solid-js";
 import { titleForRoute, type NavigationRouteId } from "../app-navigation.ts";
-import { beginNativeWindowDrag } from "../app/native-window-drag.ts";
 import { automationsFiltered } from "../lib/cron/automations-filter.ts";
 import { t } from "../lib/reactive/i18n.ts";
 import { navigationSectionForPage } from "../plugins/navigation-sections.ts";
+import { SidebarPanelFilter, SidebarPanelHeader } from "./app-sidebar-panel-header.tsx";
 import type { AppSidebarRenderHost } from "./app-sidebar-render.tsx";
-import { SidebarCollapseToggle } from "./sidebar-collapse-toggle.tsx";
-import type { SidebarFilterMenu, SidebarMenus } from "./sidebar-menus.tsx";
-import { Icon } from "./solid/icon.tsx";
 
-/** Every panel header renders above the list scroller with one geometry, so it stays pinned
-    and clears the scrollbar gutter on Sessions, Pages, and Users alike. */
-export function SidebarPanelHeader(props: {
-  class?: string;
-  onToggleSidebar?: () => void;
-  children: JSX.Element;
-}) {
+export function SidebarSectionHeader(props: { host: AppSidebarRenderHost }) {
+  const host = props.host;
   return (
-    <div class={["sidebar-panel-header", props.class]} onMouseDown={beginNativeWindowDrag}>
-      {props.children}
-      <SidebarCollapseToggle onToggle={() => props.onToggleSidebar?.()} />
-    </div>
+    <Switch>
+      <Match when={host.navigationView === "automations"}>
+        <SidebarAutomationsHeader host={host} />
+      </Match>
+      <Match when={host.navigationView === "customize"}>
+        <SidebarCustomizeHeader host={host} />
+      </Match>
+      <Match when={host.navigationView === "online"}>
+        <SidebarOnlineHeader host={host} />
+      </Match>
+      <Match when={host.navigationView === "plugin"}>
+        <SidebarPluginSectionHeader host={host} />
+      </Match>
+      <Match when={host.navigationView === "sessions" && host.contextualSidebar}>
+        {(sidebar) => <SidebarPageHeader host={host} route={sidebar().key} />}
+      </Match>
+    </Switch>
   );
 }
 
-export function SidebarPanelFilter(props: {
-  menus: Pick<SidebarMenus, "togglePositionedMenu">;
-  menu: SidebarFilterMenu;
-  expanded: boolean;
-  filtered: boolean;
-  title: string;
-  label: string;
-  description?: string;
-  class?: string;
-}) {
-  return (
-    <button
-      type="button"
-      class={[
-        "sidebar-session-toolbar__button sidebar-session-sort",
-        props.class,
-        { "sidebar-session-sort--filtered": props.filtered },
-      ]}
-      title={props.title}
-      aria-label={props.label}
-      aria-description={props.description}
-      aria-haspopup="dialog"
-      aria-expanded={props.expanded ? "true" : "false"}
-      onClick={(event: MouseEvent) => {
-        if (event.currentTarget instanceof HTMLElement) {
-          props.menus.togglePositionedMenu(props.menu, event.currentTarget);
-        }
-      }}
-    >
-      <Icon name="listFilter" />
-    </button>
-  );
-}
-
-export function SidebarAutomationsHeader(props: { host: AppSidebarRenderHost }) {
+function SidebarAutomationsHeader(props: { host: AppSidebarRenderHost }) {
   return (
     <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
       <span class="sidebar-panel-header__title">{titleForRoute("cron", t)}</span>
@@ -74,7 +45,7 @@ export function SidebarAutomationsHeader(props: { host: AppSidebarRenderHost }) 
   );
 }
 
-export function SidebarCustomizeHeader(props: { host: AppSidebarRenderHost }) {
+function SidebarCustomizeHeader(props: { host: AppSidebarRenderHost }) {
   return (
     <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
       <span class="sidebar-panel-header__title">{titleForRoute("plugins", t)}</span>
@@ -83,7 +54,7 @@ export function SidebarCustomizeHeader(props: { host: AppSidebarRenderHost }) {
 }
 
 /** A page that brings its own sidebar list, like Systems, heads it with its own title. */
-export function SidebarPageHeader(props: { host: AppSidebarRenderHost; route: NavigationRouteId }) {
+function SidebarPageHeader(props: { host: AppSidebarRenderHost; route: NavigationRouteId }) {
   return (
     <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>
       <span class="sidebar-panel-header__title">{titleForRoute(props.route, t)}</span>
@@ -92,7 +63,7 @@ export function SidebarPageHeader(props: { host: AppSidebarRenderHost; route: Na
 }
 
 /** A plugin page that lists its child items heads them with its own navigation label. */
-export function SidebarPluginSectionHeader(props: { host: AppSidebarRenderHost }) {
+function SidebarPluginSectionHeader(props: { host: AppSidebarRenderHost }) {
   const label = () =>
     navigationSectionForPage(props.host.pluginNavigation(), props.host.activePluginTabId)?.value
       .label;
@@ -103,7 +74,7 @@ export function SidebarPluginSectionHeader(props: { host: AppSidebarRenderHost }
   );
 }
 
-export function SidebarOnlineHeader(props: { host: AppSidebarRenderHost }) {
+function SidebarOnlineHeader(props: { host: AppSidebarRenderHost }) {
   const people = () => props.host.people;
   return (
     <SidebarPanelHeader onToggleSidebar={props.host.onToggleSidebar}>

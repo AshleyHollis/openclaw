@@ -3,7 +3,7 @@ import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
 import { getLocale, t } from "../lib/reactive/i18n.ts";
-import { SidebarPanelFilter, SidebarPanelHeader } from "./app-sidebar-panel-headers.tsx";
+import { SidebarPanelFilter, SidebarPanelHeader } from "./app-sidebar-panel-header.tsx";
 import { SidebarNewSessionAction, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { InlineAlert } from "./solid/inline-alert.tsx";

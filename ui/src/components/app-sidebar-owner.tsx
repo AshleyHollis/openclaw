@@ -11,13 +11,7 @@ import {
 } from "../lib/sessions/catalog-key.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
 import { SidebarPluginSection } from "./app-sidebar-pages.tsx";
-import {
-  SidebarAutomationsHeader,
-  SidebarCustomizeHeader,
-  SidebarOnlineHeader,
-  SidebarPageHeader,
-  SidebarPluginSectionHeader,
-} from "./app-sidebar-panel-headers.tsx";
+import { SidebarPanelHeader } from "./app-sidebar-panel-header.tsx";
 import "./sidebar-attention.tsx";
 import "./tooltip.ts";
 import { hidePersonalSidebarCatalog } from "./app-sidebar-personal-navigation.ts";
@@ -77,6 +71,9 @@ const SidebarOnline = lazy(() => import("./app-sidebar-online.tsx"), {
 });
 const SidebarCommunityInvite = lazy(() => import("./solid/sidebar-community-invite.tsx"), {
   export: "SidebarCommunityInvite",
+});
+const SidebarSectionHeader = lazy(() => import("./app-sidebar-panel-headers.tsx"), {
+  export: "SidebarSectionHeader",
 });
 
 function SidebarReady() {
@@ -563,23 +560,22 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
               <Show when={!this.connectionPending} fallback={<GatewaySidebarSkeleton />}>
                 {/* Every panel header sits above the scroller so it stays pinned, keeps
                   one geometry across views, and the scroll fade starts below it. */}
-                <Switch fallback={toolbar}>
-                  <Match when={this.navigationView === "automations"}>
-                    <SidebarAutomationsHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "customize"}>
-                    <SidebarCustomizeHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "online"}>
-                    <SidebarOnlineHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "plugin"}>
-                    <SidebarPluginSectionHeader host={this} />
-                  </Match>
-                  <Match when={this.navigationView === "sessions" && this.contextualSidebar}>
-                    {(sidebar) => <SidebarPageHeader host={this} route={sidebar().key} />}
-                  </Match>
-                </Switch>
+                <Show
+                  when={
+                    this.navigationView === "sessions"
+                      ? this.contextualSidebar
+                      : this.navigationView !== "dashboards"
+                  }
+                  fallback={toolbar}
+                >
+                  <SidebarViewBoundary
+                    fallback={
+                      <SidebarPanelHeader onToggleSidebar={this.onToggleSidebar} children={null} />
+                    }
+                  >
+                    <SidebarSectionHeader host={this} />
+                  </SidebarViewBoundary>
+                </Show>
                 <div
                   ref={scrollRef}
                   class={["sidebar-shell__body", `sidebar-shell__body--scroll-${scroll.state()}`]}
