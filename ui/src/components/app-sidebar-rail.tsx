@@ -441,16 +441,18 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       onOpenChange={setPagesMenuOpen}
       ref={(handle) => (pagesMenu = handle)}
     >
-      <SidebarPagesMenu
-        host={host}
-        portalCurrent={portalCurrent}
-        onNavigate={(entry) => {
-          pagesMenu?.hide();
-          if (entry) {
-            revealDestination(host, entry);
-          }
-        }}
-      />
+      <Loading>
+        <SidebarPagesMenu
+          host={host}
+          portalCurrent={portalCurrent}
+          onNavigate={(entry) => {
+            pagesMenu?.hide();
+            if (entry) {
+              revealDestination(host, entry);
+            }
+          }}
+        />
+      </Loading>
     </Popover>,
   ];
 }

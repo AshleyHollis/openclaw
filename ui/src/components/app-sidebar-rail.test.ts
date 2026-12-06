@@ -174,10 +174,12 @@ describe("personal navigation rail", () => {
     expect(dom.present(".nav-item--home", ".sidebar-shell__footer .sidebar-identity-card")).toEqual(
       [false, false],
     );
-    // "More" opens with usable links on its first update, without replacing the Sessions sidebar.
+    // One activation opens the lazy Pages menu without replacing the Sessions sidebar.
     expect(dom.query(".sidebar-pages-menu")).toBeNull();
     await click(sidebar, "[data-rail-more]");
-    expect(dom.query('.sidebar-pages-menu [data-sidebar-entry="route:usage"] a')).not.toBeNull();
+    await waitForSolid(() =>
+      expect(dom.query('.sidebar-pages-menu [data-sidebar-entry="route:usage"] a')).not.toBeNull(),
+    );
     expect(dom.query(".sidebar-pages-menu-popover .sidebar-view-loading")).toBeNull();
     expect(dom.query(".sidebar-session-content")).not.toBeNull();
     expect(dom.query("aside.sidebar")).toBe(frame);
