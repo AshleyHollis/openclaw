@@ -616,6 +616,13 @@ when the service stops or the scheduler is replaced, including while waiting for
 admission. This optional method is absent on older hosts; it has no caller-scoped
 fallback.
 
+Use `getWithRevision(id)` to read an exact job and its opaque `configRevision`.
+It returns `undefined` when the job is absent. Pass the revision to
+`updateWithRevision(id, patch, expectedConfigRevision)` to apply a conditional
+update and receive the new snapshot. A stale revision raises
+`CronJobConfigRevisionConflictError` and leaves the job unchanged. Both methods
+are optional on older hosts.
+
 Current service handles also expose `readEventSources()` and `runEvent(id, input)`
 for plugin-owned Automation event sources. The source namespace is bound to the
 service's plugin ID; a plugin cannot select another source owner. Snapshots contain

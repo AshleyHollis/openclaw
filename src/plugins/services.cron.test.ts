@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { CronAgentSelectionRequiredError } from "../cron/agent-id.js";
+import { CronJobConfigRevisionConflictError } from "../cron/config-revision.js";
 import { CronService } from "../cron/service.js";
 import { createCronStoreHarness, createNoopLogger } from "../cron/service.test-harness.js";
 import { loadCronStore } from "../cron/store.js";
@@ -129,6 +130,37 @@ it("keeps one handle per scheduler and reconciles through a successor service", 
   ]);
 });
 
+it("reads and conditionally updates one exact Cron job by its public config revision", async () => {
+  const { cron } = await createScheduler();
+  const { service } = await startService(() => cron);
+  const getWithRevision = expectDefined(service.getWithRevision, "revision-aware Cron read");
+  const updateWithRevision = expectDefined(
+    service.updateWithRevision,
+    "revision-aware Cron update",
+  );
+  const id = "4727ac26-ec0b-45c7-9f54-df3bf5e2e855";
+  const { declarationKey: _declarationKey, ...declaration } = createJob();
+  await expect(getWithRevision(id)).resolves.toBeUndefined();
+  await service.add({ ...declaration, id });
+  const first = expectDefined(await getWithRevision(id), "exact job");
+  if (first.payload.kind !== "systemEvent") {
+    throw new Error("Expected a system event fixture");
+  }
+  first.payload.text = "Local snapshot change";
+  await expect(getWithRevision(id)).resolves.toMatchObject({
+    payload: { text: declaration.payload.text },
+    configRevision: first.configRevision,
+  });
+
+  const second = await updateWithRevision(id, { name: "Updated job" }, first.configRevision);
+  expect(second).toMatchObject({ id, name: "Updated job" });
+  expect(second.configRevision).not.toBe(first.configRevision);
+  await expect(
+    updateWithRevision(id, { name: "Stale update" }, first.configRevision),
+  ).rejects.toBeInstanceOf(CronJobConfigRevisionConflictError);
+  await expect(getWithRevision(id)).resolves.toEqual(second);
+});
+
 it.each(["service stop", "scheduler replacement"] as const)(
   "rejects reads and writes queued before %s without changing stored rows",
   async (retirement) => {
@@ -137,6 +169,12 @@ it.each(["service stop", "scheduler replacement"] as const)(
     const job = await original.cron.add({ ...createJob(), enabled: true });
     let current = original.cron;
     const { context, handle, service } = await startService(() => current);
+    const getWithRevision = expectDefined(service.getWithRevision, "revision-aware Cron read");
+    const updateWithRevision = expectDefined(
+      service.updateWithRevision,
+      "revision-aware Cron update",
+    );
+    const currentJob = expectDefined(await getWithRevision(job.id), "exact job");
     const entered = createDeferredCore();
     const release = createDeferredCore();
     const blocker = original.cron.updateWithPrecondition(job.id, {}, async () => {
@@ -149,6 +187,8 @@ it.each(["service stop", "scheduler replacement"] as const)(
       service.list({ includeDisabled: true }),
       service.add({ ...createJob("late addition"), declarationKey: "test-plugin:late" }),
       service.update(job.id, { name: "late update" }),
+      getWithRevision(job.id),
+      updateWithRevision(job.id, { name: "late conditional update" }, currentJob.configRevision),
       service.remove(job.id),
       service.removeStaleJobFamily(family),
       expectDefined(service.enqueueRun, "service run admission")(job.id, "if-enabled"),
@@ -169,7 +209,7 @@ it.each(["service stop", "scheduler replacement"] as const)(
       await blocker;
       await results;
     }
-    expect((await results).map((result) => result.status)).toEqual(Array(7).fill("rejected"));
+    expect((await results).map((result) => result.status)).toEqual(Array(9).fill("rejected"));
     expect((await loadCronStore(original.storePath)).jobs).toMatchObject([
       { id: job.id, name: family.name },
     ]);
