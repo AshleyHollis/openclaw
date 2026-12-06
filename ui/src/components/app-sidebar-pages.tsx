@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, For, Show } from "solid-js";
+import { createMemo, For, lazy, Loading, Show } from "solid-js";
 import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
 import {
   parseSidebarEntry,
@@ -18,6 +18,14 @@ import {
 } from "../plugins/navigation-sections.ts";
 import { renderAppSidebarPluginTab, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import { Icon } from "./solid/icon.tsx";
+
+// Keep the built-in and plugin menu ready on first open. Load portal discovery on demand.
+const PortalPagesGroup = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
+  export: "PortalPagesGroup",
+});
+const PortalPinLink = lazy(() => import("./app-sidebar-portal-entry.tsx"), {
+  export: "PortalPinLink",
+});
 
 function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
   const pinned = () => props.host.sidebarEntries.includes(props.entry);
@@ -48,6 +56,7 @@ function PinToggle(props: { host: AppSidebarRenderHost; entry: string }) {
  */
 export function SidebarPagesMenu(props: {
   host: AppSidebarRenderHost;
+  portalCurrent: (key: string) => boolean;
   onNavigate: (entry: SidebarZoneEntry | null) => void;
 }): JSX.Element {
   const zone = createMemo(() => props.host.reconciledSidebarZone());
@@ -81,6 +90,7 @@ export function SidebarPagesMenu(props: {
       parseSidebarEntry(entry.key)!,
       () => zone().pluginTabs,
       true,
+      props.portalCurrent,
     );
     return (
       <div class="sidebar-pages__entry">
@@ -122,6 +132,9 @@ export function SidebarPagesMenu(props: {
         <span class="sidebar-pages-menu__separator" aria-hidden="true" />
         <For each={plugins()}>{(key) => <Entry key={key} />}</For>
       </Show>
+      <Loading>
+        <PortalPagesGroup renderEntry={(key) => <Entry key={key} />} />
+      </Loading>
     </nav>
   );
 }
@@ -168,6 +181,7 @@ function renderAppSidebarPageEntry(
   pluginTabs: () => ReadonlyMap<string, GatewayControlUiPluginTab>,
   // The pages menu lists a section's parent alone, so the parent stands for its children too.
   section: boolean,
+  portalCurrent: (key: string) => boolean = () => false,
 ): JSX.Element {
   if (entry.type === "person" || entry.type === "session") {
     return undefined;
@@ -177,6 +191,8 @@ function renderAppSidebarPageEntry(
   const content =
     entry.type === "route" ? (
       host.sidebarMenus.renderRoute(entry.route, host)
+    ) : entry.type === "portal" ? (
+      <PortalPinLink host={host} portalKey={entry.key} current={portalCurrent(entry.key)} />
     ) : entry.type === "plugin" ? (
       <Show
         when={pluginTab()}
@@ -193,8 +209,7 @@ function renderAppSidebarPageEntry(
         {(tab) => renderAppSidebarPluginTab(host, tab)}
       </Show>
     ) : undefined;
-  const draggable = () =>
-    !host.sidebarSnapshot && (entry.type === "route" || entry.type === "plugin");
+  const draggable = () => !host.sidebarSnapshot;
   return (
     <div
       class={[
@@ -205,13 +220,11 @@ function renderAppSidebarPageEntry(
       ]}
       data-sidebar-entry={serialized}
       draggable={draggable() ? "true" : "false"}
-      onDragStart={
-        entry.type === "route"
-          ? (event: DragEvent) => host.sessionOrganizer.startSidebarRouteDrag(event, entry.route)
-          : entry.type === "plugin"
-            ? (event: DragEvent) => host.sessionOrganizer.startSidebarPluginDrag(event, entry.key)
-            : undefined
-      }
+      onDragStart={(event) => {
+        if (draggable()) {
+          host.sessionOrganizer.startSidebarEntryDrag(event, entry);
+        }
+      }}
       onDragEnd={() => {
         if (draggable()) {
           host.sessionOrganizer.finishSidebarEntryDrag();

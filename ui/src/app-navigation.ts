@@ -129,7 +129,8 @@ export type SidebarZoneEntry =
   | { type: "route"; route: PersistedSidebarRoute }
   | { type: "plugin"; key: string }
   | { type: "session"; key: string; rail?: true }
-  | { type: "person"; profileId: string };
+  | { type: "person"; profileId: string }
+  | { type: "portal"; key: string };
 
 // Below the fixed Users item, the rail starts with Automations, Customize and
 // Usage; every other page waits in the "more" menu until it is pinned.
@@ -169,6 +170,11 @@ export function parseSidebarEntry(value: unknown): SidebarZoneEntry | null {
     const key = parseSidebarSessionReference(value);
     return key ? { type: "session", key } : null;
   }
+  if (value.startsWith("portal:")) {
+    // A portal ID or a permanent portal's config name; the Gateway decides whether it is open.
+    const key = value.slice("portal:".length);
+    return /^[\w.-]{1,128}$/u.test(key) ? { type: "portal", key } : null;
+  }
   if (value.startsWith("workboard:")) {
     const boardId = value.slice("workboard:".length).trim();
     // Normalize the shipped Workboard pin format at the preference boundary.
@@ -193,17 +199,18 @@ export function serializeSidebarEntry(entry: SidebarZoneEntry): string {
   if (entry.type === "person") {
     return `person:${entry.profileId}`;
   }
-  return entry.type === "plugin"
-    ? `plugin:${entry.key}`
+  return entry.type === "plugin" || entry.type === "portal"
+    ? `${entry.type}:${entry.key}`
     : `${entry.rail ? "session-rail" : "session"}:${entry.key}`;
 }
 
 /**
- * Native section pins lead the rail, above the Pages control and its separator;
- * plugin, session and person pins always follow it, bundled plugins included.
+ * Page pins lead the rail, above the Pages control and its separator: native sections and
+ * portals, in one saved order. Plugin, session and person pins always follow it, bundled
+ * plugins included.
  */
 export function isRailSectionPin(entry: string): boolean {
-  return entry.startsWith("route:");
+  return entry.startsWith("route:") || entry.startsWith("portal:");
 }
 
 /** Personal session pins render in the Sessions list's Pinned section, not the rail. */
