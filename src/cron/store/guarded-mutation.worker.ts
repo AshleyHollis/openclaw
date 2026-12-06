@@ -5,11 +5,14 @@ import { requestSessionEntryCurrentAdmission } from "../../config/sessions/sessi
 import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
 import { consumeOperatorApprovalAllowOnceInDatabase } from "../../gateway/operator-approval-store.transitions.worker.js";
 import { snapshotFromExecApprovalsDatabase } from "../../infra/exec-approvals-sqlite.js";
+import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
+import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
@@ -45,6 +48,38 @@ import { projectCronJobStateThroughStorageCodec } from "./state-codec.js";
 import type { CronAdmittedStoreTransactionHooks } from "./transaction-hooks.types.js";
 
 type MutationInput = CronRuntimeWorkerOperations["cron.mutateJobs"]["input"];
+
+/** A new job must never inherit a deleted job's runs or pending receipts. */
+function hasRetainedCronRun(
+  db: EngineConnection,
+  storeKey: string,
+  jobId: string,
+  hasReceipts: boolean,
+): boolean {
+  const query = getNodeSqliteKysely<Pick<DB, "cron_run_receipts" | "task_runs">>(db);
+  return Boolean(
+    (hasReceipts &&
+      executeSqliteQueryTakeFirstSync(
+        db,
+        query
+          .selectFrom("cron_run_receipts")
+          .select("job_id")
+          .where("store_key", "=", storeKey)
+          .where("job_id", "=", jobId)
+          .limit(1),
+      )) ||
+    (tableExists(db, "task_runs") &&
+      executeSqliteQueryTakeFirstSync(
+        db,
+        query
+          .selectFrom("task_runs")
+          .select("source_id")
+          .where("runtime", "=", "cron")
+          .where("source_id", "=", jobId)
+          .limit(1),
+      )),
+  );
+}
 
 function retireCronMutationTriggerState(
   db: EngineConnection,
@@ -225,6 +260,15 @@ export function mutateCronJobsInWorker(
             }
           }
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
+          if (
+            input.jobMutation.kind === "add" &&
+            input.jobMutation.checkRetainedId &&
+            plan.created &&
+            plan.job &&
+            hasRetainedCronRun(db, input.storeKey, plan.job.id, receiptSchema.cronRunReceipts)
+          ) {
+            throw new Error(`cron job already exists: ${plan.job.id}`);
+          }
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
             input.jobMutation.kind === "add" && plan.created === false && plan.updated === false;
