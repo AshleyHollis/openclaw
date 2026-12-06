@@ -883,6 +883,14 @@ export function redactSecrets<T>(value: T): T {
   return redactSecretsWithOptions(value, resolveToolPayloadRedaction());
 }
 
+/** Apply the structured tool-payload policy with an explicit logging configuration. */
+export function redactToolPayloadRecordWithConfig(
+  record: Record<string, unknown>,
+  loggingConfig: LoggingConfig,
+): Record<string, unknown> {
+  return redactSecretsWithOptions(record, resolveToolPayloadRedaction(loggingConfig));
+}
+
 function preservesStructuredReference(key: string, value: string): boolean {
   return (
     (key.toLowerCase() === "session" && STRUCTURED_INTERNAL_SOURCE_PATH_VALUE_RE.test(value)) ||

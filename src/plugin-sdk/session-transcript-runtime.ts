@@ -20,6 +20,7 @@ import {
   type SessionTranscriptRawDeltaResult,
   type SessionTranscriptVisibleMessageDeltaLimits,
 } from "../config/sessions/session-accessor.js";
+import { prepareTranscriptMessageAppendForWorker } from "../config/sessions/session-accessor.sqlite-transcript-message-append.js";
 import { normalizeVisibleDeltaLimits } from "../config/sessions/session-accessor.sqlite-visible-cursor.js";
 import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/session-accessor.types.js";
 import { getSessionActorStorageBinding } from "../config/sessions/session-actor-storage-binding.js";
@@ -62,6 +63,7 @@ import type {
 } from "../config/sessions/transcript.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readLegacySessionTranscriptCatalogTitle } from "../gateway/session-transcript-catalog.js";
+import { redactToolPayloadRecordWithConfig } from "../logging/redact.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { PluginNotice } from "../shared/plugin-notice.js";
@@ -146,6 +148,23 @@ export function composeSessionTranscriptWriteAssertion(
 }
 
 export type SessionTranscriptEvent = unknown;
+
+/** Preview the redacted storage projection of an already prepared transcript message. */
+export function redactSessionTranscriptMessage(
+  message: Record<string, unknown>,
+  config?: OpenClawConfig,
+): Record<string, unknown> {
+  const { persistedMessage } = prepareTranscriptMessageAppendForWorker({
+    message: structuredClone(message),
+  });
+  const logging = config?.logging ?? {};
+  if (typeof persistedMessage.idempotencyKey !== "string") {
+    return redactToolPayloadRecordWithConfig(persistedMessage, logging);
+  }
+  // Keep the append identity exact. Nested fields remain subject to redaction.
+  const { idempotencyKey, ...body } = persistedMessage;
+  return { ...redactToolPayloadRecordWithConfig(body, logging), idempotencyKey };
+}
 
 export type SessionTranscriptTargetParams = SessionTranscriptReadParams;
 
