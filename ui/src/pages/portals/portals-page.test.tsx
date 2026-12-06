@@ -590,6 +590,125 @@ it.each(["success", "failure"] as const)("keeps replacement close locked (%s)", 
   }
   await waitForSolid(() => expect(closeButton().disabled).toBe(false));
 });
+it.each(["success", "failure"] as const)(
+  "closes other portals during a held %s",
+  async (outcome) => {
+    const other = { ...portal, id: "second-worker", title: "Second app" };
+    const firstClose = createDeferred<{ closed: boolean }>();
+    const staleList = createDeferred<Protocol.PortalListResult>();
+    let portals = [portal, other];
+    const source = createContext(["portal.list", "portal.close"], async (method, params) => {
+      if (method === "portal.list") {
+        return { portals };
+      }
+      if (params.id === portal.id) {
+        await firstClose.promise;
+      }
+      portals = portals.filter((entry) => entry.id !== params.id);
+      return { closed: true };
+    });
+    const { page } = await mountPage(source.context);
+    await waitForFrame(page);
+    const close = () => page.querySelector<HTMLButtonElement>(".portals-preview__close")!;
+    close().click();
+    close().click();
+    await waitForSolid(() => expect(close().disabled).toBe(true));
+    page.querySelectorAll<HTMLButtonElement>(".portals-rail__item")[1]!.click();
+    await waitForTitle(page, other.title);
+    // A list sampled before the second close must not be its final reconciliation.
+    source.request.mockReturnValueOnce(staleList.promise);
+    source.emitPortals(portals);
+    await waitForSolid(() => expect(callsTo(source, "portal.list")).toHaveLength(2));
+    close().click();
+    await waitForRequest(source, "portal.close", { id: other.id });
+    await waitForTitle(page, portal.title);
+    staleList.resolve({ portals: [portal, other] });
+    await staleList.promise;
+    await page.updateComplete;
+    expect(close().disabled).toBe(true);
+    expectText(page).not.toContain(other.title);
+    expect(callsTo(source, "portal.close").map(([, params]) => params.id)).toEqual([
+      portal.id,
+      other.id,
+    ]);
+    if (outcome === "failure") {
+      firstClose.reject(new Error("First app still open"));
+      await waitForText(page, "First app still open");
+      expect(close().disabled).toBe(false);
+    } else {
+      firstClose.resolve({ closed: true });
+      await waitForText(page, "Ask the agent to start a portal:");
+    }
+    expectText(page).not.toContain(other.title);
+  },
+);
+it("retains a close failure on the same portal across selection", async () => {
+  const other = { ...portal, id: "second-worker", title: "Second app" };
+  const source = createContext(["portal.list", "portal.close"], async (method) => {
+    if (method === "portal.close") {
+      throw new Error("First app still open");
+    }
+    return { portals: [portal, other] };
+  });
+  const { page } = await mountPage(source.context);
+  await waitForFrame(page);
+  page.querySelector<HTMLButtonElement>(".portals-preview__close")!.click();
+  await waitForText(page, "First app still open");
+  const select = (index: number) =>
+    page.querySelectorAll<HTMLButtonElement>(".portals-rail__item")[index]!.click();
+  select(1);
+  await waitForTitle(page, other.title);
+  expectText(page).not.toContain("First app still open");
+  select(0);
+  await waitForText(page, "First app still open");
+});
+it("reports a failed confirmation without closing and lets the operator retry", async () => {
+  const source = closeContext({ closed: true });
+  showConfirmDialog.mockRejectedValueOnce(new Error("Could not load confirmation"));
+  const { page } = await mountPage(source.context);
+  await waitForFrame(page);
+  const close = () => page.querySelector<HTMLButtonElement>(".portals-preview__close")!;
+  close().click();
+  await waitForText(page, "Could not load confirmation");
+  expect(callsTo(source, "portal.close")).toHaveLength(0);
+  close().click();
+  await waitForRequest(source, "portal.close", { id: portal.id });
+});
+
+it("displays a reopen failure only for the affected permanent portal", async () => {
+  const closed = [
+    { name: "first", title: "First app", port: 3000 },
+    { name: "second", title: "Second app", port: 3001 },
+  ];
+  let closedPermanent = closed;
+  const source = createContext(["portal.list", "portal.open"], async (method) => {
+    if (method === "portal.open") {
+      throw new Error("First app failed to reopen");
+    }
+    return { portals: [], closedPermanent };
+  });
+  const { page } = await mountPage(source.context);
+  await waitForText(page, "Reopen");
+  const button = Array.from(page.querySelectorAll("button")).find((element) =>
+    element.textContent?.includes("Reopen"),
+  );
+  expect(button).toBeDefined();
+  button!.click();
+  await waitForText(page, "First app failed to reopen");
+  await updatePage(page, { routePortalId: "second" });
+  await waitForText(page, "Second app is closed");
+  expectText(page).not.toContain("First app failed to reopen");
+  await updatePage(page, { routePortalId: "first" });
+  await waitForText(page, "First app failed to reopen");
+  // A list observed after another client reopens the app retires the prior error.
+  closedPermanent = closed.filter((entry) => entry.name !== "first");
+  source.emitPortals([]);
+  await waitForSolid(() => expect(page.textContent).not.toContain("First app failed to reopen"));
+  closedPermanent = closed;
+  source.emitPortals([]);
+  await waitForText(page, "First app is closed");
+  expectText(page).not.toContain("First app failed to reopen");
+});
 it("requires write access instead of opening a portal without credentials", async () => {
   const source = createContext(
     ["portal.list"],

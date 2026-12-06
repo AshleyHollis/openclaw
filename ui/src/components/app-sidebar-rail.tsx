@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, lazy, Loading, Show, onSettled } from "solid-js";
+import { createMemo, createSignal, For, lazy, Show, onSettled } from "solid-js";
 import {
   SESSION_ICON_GLYPH_IDS,
   SESSION_ICON_SVG_DATA_URL_PREFIX,
@@ -41,6 +41,7 @@ import {
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { personActivityLink, personActivityRouting } from "./person-activity-link.ts";
 import { SessionIconGraphic } from "./session-icon-glyph-solid.tsx";
+import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
 import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
@@ -441,7 +442,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       onOpenChange={setPagesMenuOpen}
       ref={(handle) => (pagesMenu = handle)}
     >
-      <Loading>
+      <SidebarViewBoundary fallback={<span aria-hidden="true" />}>
         <SidebarPagesMenu
           host={host}
           portalCurrent={portalCurrent}
@@ -452,7 +453,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
             }
           }}
         />
-      </Loading>
+      </SidebarViewBoundary>
     </Popover>,
   ];
 }
@@ -534,14 +535,14 @@ function renderRailPin(
     ) : entry.type === "route" ? (
       host.sidebarMenus.renderRoute(entry.route, host, triggerRef)
     ) : entry.type === "portal" ? (
-      <Loading>
+      <SidebarViewBoundary fallback={<span aria-hidden="true" />}>
         <PortalPinLink
           host={host}
           portalKey={entry.key}
           current={portalCurrent(entry.key)}
           triggerRef={triggerRef}
         />
-      </Loading>
+      </SidebarViewBoundary>
     ) : (
       <Show
         when={session()}

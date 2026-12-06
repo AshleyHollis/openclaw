@@ -71,7 +71,7 @@ export function createPortals(
     closedPermanent: ClosedPermanentPortal[];
     /** The closed permanent portal being reopened, by config name. */
     reopeningName: string | null;
-    reopenFailure: string | null;
+    reopenFailure: { name: string; message: string } | null;
     selectedPortalId: string | null;
     loading: boolean;
     loaded: boolean;
@@ -79,8 +79,8 @@ export function createPortals(
     listReady: boolean;
     listRead: { result: Promise<void> };
     error: string | null;
-    closeFailure: { portalId: string; message: string } | null;
-    closingPortalId: string | null;
+    closeFailures: Map<string, string>;
+    closingPortalIds: Set<string>;
     portalProbeState: PortalProbeState | null;
     pendingEnvironment: EnvironmentSummary | null;
     environmentRead: { result: Promise<void> };
@@ -105,8 +105,8 @@ export function createPortals(
     listReady: false,
     listRead: { result: Promise.resolve() },
     error: null,
-    closeFailure: null,
-    closingPortalId: null,
+    closeFailures: new Map(),
+    closingPortalIds: new Set(),
     portalProbeState: null,
     pendingEnvironment: null,
     environmentRead: { result: Promise.resolve() },
@@ -347,7 +347,7 @@ export function createPortals(
     state.listReady = false;
     state.error = null;
     portalProbeCache.clear();
-    state.closeFailure = null;
+    state.closeFailures.clear();
     state.portalProbeState = null;
   }
 
@@ -361,7 +361,7 @@ export function createPortals(
     environmentLoading = false;
     pollEnvironment(false);
     state.loading = false;
-    state.closingPortalId = null;
+    state.closingPortalIds.clear();
     state.reopeningName = null;
     if (state.portalProbeState?.status === "probing") {
       state.portalProbeState = null;
@@ -374,6 +374,10 @@ export function createPortals(
   ) {
     state.portals = [...portals];
     state.closedPermanent = [...closedPermanent];
+    const failedReopen = state.reopenFailure;
+    if (failedReopen && !closedPermanent.some((entry) => entry.name === failedReopen.name)) {
+      state.reopenFailure = null;
+    }
     const previousPortalId = state.selectedPortalId;
     const routePortalId = presentation().routePortalId;
     // A deep link selects exactly one app, including when that app is closed or gone.
@@ -387,7 +391,11 @@ export function createPortals(
     state.selectedPortalId = selectedPortalId;
     state.loaded = true;
     state.error = null;
-    state.closeFailure = null;
+    for (const id of state.closeFailures.keys()) {
+      if (!portals.some((portal) => portal.id === id)) {
+        state.closeFailures.delete(id);
+      }
+    }
     const selectedPortal = portals.find((portal) => portal.id === selectedPortalId);
     if (selectedPortal) {
       ensurePortalProbe(selectedPortal, selectedPortalId !== previousPortalId);
@@ -577,52 +585,53 @@ export function createPortals(
     },
     /** Asks first, like other destructive actions; a reconnect while asking drops the request. */
     async closePortal(portal: PortalSummary) {
-      if (!state.canClosePortal || state.closingPortalId) {
+      if (!state.canClosePortal || state.closingPortalIds.has(portal.id)) {
         return;
       }
       const scope = lifecycle.capture();
       if (!scope) {
         return;
       }
-      const confirmed = await showConfirmDialog({
-        title: t("portalsPage.closePromptTitle", { title: portal.title }),
-        message: t(
-          portal.permanent ? "portalsPage.closePermanentPromptBody" : "portalsPage.closePromptBody",
-        ),
-        confirmLabel: t("portalsPage.closeConfirm"),
-        danger: true,
-        canConfirm: () => state.canClosePortal,
-      });
-      if (
-        !confirmed ||
-        !lifecycle.isCurrent(scope) ||
-        !state.canClosePortal ||
-        state.closingPortalId
-      ) {
-        return;
-      }
-      state.closingPortalId = portal.id;
-      state.error = null;
-      state.closeFailure = null;
-      notify();
-      const current = () => lifecycle.isCurrent(scope) && state.closingPortalId === portal.id;
+      let closing = false;
       try {
-        await scope.client.request<PortalCloseResult>("portal.close", {
-          id: portal.id,
+        const confirmed = await showConfirmDialog({
+          title: t("portalsPage.closePromptTitle", { title: portal.title }),
+          message: t(
+            portal.permanent
+              ? "portalsPage.closePermanentPromptBody"
+              : "portalsPage.closePromptBody",
+          ),
+          confirmLabel: t("portalsPage.closeConfirm"),
+          danger: true,
+          canConfirm: () => state.canClosePortal,
         });
+        if (
+          !confirmed ||
+          !lifecycle.isCurrent(scope) ||
+          !state.canClosePortal ||
+          state.closingPortalIds.has(portal.id)
+        ) {
+          return;
+        }
+        state.closingPortalIds.add(portal.id);
+        closing = true;
+        state.error = null;
+        state.closeFailures.delete(portal.id);
+        notify();
+        await scope.client.request<PortalCloseResult>("portal.close", { id: portal.id });
         if (lifecycle.isCurrent(scope)) {
           await loadPortals(true);
         }
       } catch (error) {
-        if (current()) {
-          state.closeFailure = {
-            portalId: portal.id,
-            message: t("portalsPage.closeFailed", { error: formatUiError(error) }),
-          };
+        if (lifecycle.isCurrent(scope) && (closing || !state.closingPortalIds.has(portal.id))) {
+          state.closeFailures.set(
+            portal.id,
+            t("portalsPage.closeFailed", { error: formatUiError(error) }),
+          );
         }
       } finally {
-        if (current()) {
-          state.closingPortalId = null;
+        if (closing && lifecycle.isCurrent(scope)) {
+          state.closingPortalIds.delete(portal.id);
         }
         notify();
       }
@@ -643,9 +652,10 @@ export function createPortals(
         }
       } catch (error) {
         if (lifecycle.isCurrent(scope)) {
-          state.reopenFailure = t("portalsPage.reopenFailed", {
-            error: formatUiError(error),
-          });
+          state.reopenFailure = {
+            name: entry.name,
+            message: t("portalsPage.reopenFailed", { error: formatUiError(error) }),
+          };
         }
       } finally {
         if (lifecycle.isCurrent(scope)) {

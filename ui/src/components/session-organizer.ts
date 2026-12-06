@@ -1,7 +1,6 @@
 import {
   parseSidebarEntry,
   serializeSidebarEntry,
-  type PersistedSidebarRoute,
   type SidebarZoneEntry,
 } from "../app-navigation.ts";
 import {
@@ -141,27 +140,6 @@ export class SessionOrganizer {
     writeSidebarRouteDragData(event.dataTransfer, serialized);
     this.draggingSidebarEntry = serialized;
     this.sidebarZoneDragActive = this.isSidebarZoneDragCompatible(event.dataTransfer);
-    this.notify();
-  }
-
-  startSidebarRouteDrag(event: DragEvent, route: PersistedSidebarRoute) {
-    if (!event.dataTransfer) {
-      return;
-    }
-    writeSidebarRouteDragData(event.dataTransfer, route);
-    this.draggingSidebarEntry = serializeSidebarEntry({ type: "route", route });
-    this.sidebarZoneDragActive = true;
-    this.notify();
-  }
-
-  startSidebarPluginDrag(event: DragEvent, key: string) {
-    if (!event.dataTransfer) {
-      return;
-    }
-    const entry = serializeSidebarEntry({ type: "plugin", key });
-    writeSidebarRouteDragData(event.dataTransfer, entry);
-    this.draggingSidebarEntry = entry;
-    this.sidebarZoneDragActive = true;
     this.notify();
   }
 

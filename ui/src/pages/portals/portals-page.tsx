@@ -172,7 +172,8 @@ function PortalPreview(props: {
 }) {
   const state = () => props.model.state();
   const embedded = () => props.model.presentation().embedded;
-  const closeDisabled = () => !state().canClosePortal || Boolean(state().closingPortalId);
+  const closeDisabled = () =>
+    !state().canClosePortal || state().closingPortalIds.has(props.portal.id);
   const desktop = () => embedded() && !props.mobile;
   const menuId = createUniqueId();
   const identityLabels: HTMLElement[] = [];
@@ -196,9 +197,7 @@ function PortalPreview(props: {
     return () => observer.disconnect();
   });
   const portalUrl = () => props.portal.url ?? "";
-  const previewError = () =>
-    state().error ??
-    (state().closeFailure?.portalId === props.portal.id ? state().closeFailure?.message : null);
+  const previewError = () => state().error ?? state().closeFailures.get(props.portal.id);
   const origin = () => new URL(props.portal.publicUrl).origin;
   const canLaunch = () => Boolean(props.portal.tokenQuery && portalUrl());
   const displayUrl = () => {
@@ -528,6 +527,10 @@ function PortalPreview(props: {
 /** A closed permanent portal: what happened and a one-click Reopen, also behind its rail pin. */
 function ClosedPortal(props: { model: PortalsModel; entry: ClosedPermanentPortal }) {
   const state = () => props.model.state();
+  const failure = () => {
+    const current = state().reopenFailure;
+    return current?.name === props.entry.name ? current.message : undefined;
+  };
   return (
     <section class="portals-preview" aria-label={props.entry.title}>
       <div class="portals-preview__notice" role="status">
@@ -535,9 +538,9 @@ function ClosedPortal(props: { model: PortalsModel; entry: ClosedPermanentPortal
           {t("portalsPage.closedTitle", { title: props.entry.title })}
         </div>
         <p>{t("portalsPage.closedBody")}</p>
-        <Show when={state().reopenFailure}>
+        <Show when={failure()}>
           <InlineAlert tone="danger" role="alert">
-            {state().reopenFailure}
+            {failure()}
           </InlineAlert>
         </Show>
         <button
