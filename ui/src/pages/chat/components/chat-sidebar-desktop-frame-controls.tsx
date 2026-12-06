@@ -43,23 +43,26 @@ export function DesktopFrameControls(
       !props.layout.open ||
       props.layout.expanded ||
       isSidebarNewTabActive(props.layout) ||
-      !side ||
-      !(
-        (mainSlot === "conversation" && side.slot === "desktop") ||
-        (mainSlot === "desktop" && side.slot === "conversation")
-      )
+      !side
     ) {
-      // Dashboard owns its floating action; this menu swaps only Chat and Desktop.
       return undefined;
     }
     const main = props.panelDefinitions.find((definition) => definition.slot === mainSlot);
     const active = props.panelDefinitions.find((definition) => definition.slot === side.slot);
-    return main && active
-      ? {
-          panelId: side.id,
-          label: t("chat.sidePanel.swap", { main: main.label, side: active.label }),
-        }
-      : undefined;
+    const tool =
+      mainSlot === "conversation" ? active : side.slot === "conversation" ? main : undefined;
+    if (
+      !main ||
+      !active ||
+      !tool ||
+      (tool.slot !== "desktop" && !(tool.available && tool.slot.startsWith("plugin:")))
+    ) {
+      return undefined;
+    }
+    return {
+      panelId: side.id,
+      label: t("chat.sidePanel.swap", { main: main.label, side: active.label }),
+    };
   });
   // Replacing content siblings reparents the retained position group and drops its focus.
   const positionEntries: MenuEntry[] = [
