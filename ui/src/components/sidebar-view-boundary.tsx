@@ -39,7 +39,7 @@ export function SidebarViewBoundary(
     <Errored fallback={(error, reset) => <SidebarViewError error={error()} reset={reset} />}>
       <Loading
         fallback={
-          props.fallback ?? (
+          props.fallback === undefined ? (
             <div
               class="sidebar-view-loading sidebar-recent-sessions__list"
               role="status"
@@ -55,6 +55,8 @@ export function SidebarViewBoundary(
                 )}
               </Repeat>
             </div>
+          ) : (
+            props.fallback
           )
         }
       >
