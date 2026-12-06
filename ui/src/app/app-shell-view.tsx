@@ -29,7 +29,7 @@ import {
   ShellComponentBoundary,
   ShellRequestedComponent,
 } from "./app-shell-component-boundary.tsx";
-import type { ShellOwnedElements } from "./app-shell-components.ts";
+import { shellComponentForAction, type ShellOwnedElements } from "./app-shell-components.ts";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
@@ -112,6 +112,14 @@ export function ApplicationShell(props: {
     props.host.shellRevision();
     pluginRevision();
     return readShellView(props.host);
+  });
+  const workspaceDockRequest = createMemo(() => {
+    props.host.shellRevision();
+    const action = props.host.pendingShellAction;
+    const component = action && shellComponentForAction(action);
+    return action && component && WORKSPACE_DOCKS.some((dock) => dock === component)
+      ? { action, component }
+      : undefined;
   });
   // A page with a sidebar opens it at once after a page without one. Its next collapse
   // change clears this, so the explicit toggle keeps its motion.
@@ -555,7 +563,18 @@ export function ApplicationShell(props: {
             WORKSPACE_DOCKS.some((component) => props.host.isShellComponentRequested(component)))
           }
         >
-          <ShellComponentBoundary label="workspace panels">
+          <ShellComponentBoundary
+            label="workspace panels"
+            request={workspaceDockRequest()?.action}
+            showLoading={Boolean(workspaceDockRequest())}
+            retryStale={(canReload) => props.host.retryPendingLazyAction(canReload)}
+            onClose={() => {
+              const request = workspaceDockRequest();
+              if (request) {
+                props.host.cancelShellComponentRequest(request.component);
+              }
+            }}
+          >
             <ShellDocks
               host={props.host}
               elements={props.host.elements}
