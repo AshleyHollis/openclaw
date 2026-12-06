@@ -238,7 +238,7 @@ describe("cron method validation", () => {
       id,
       name: "Fictional reminder",
       enabled: false,
-      schedule: { kind: "at", at: "2099-01-01T00:00:00.000Z" },
+      schedule: { kind: "every", everyMs: 60_000 },
       payload: { kind: "systemEvent", text: "Fictional reminder" },
       sessionTarget: "main",
       wakeMode: "next-heartbeat",
@@ -246,21 +246,19 @@ describe("cron method validation", () => {
     try {
       const [created, retry] = await Promise.all([add(job), add(job)]);
       const replies = [created, retry];
-      expect(replies.filter((reply) => reply.mock.calls[0]?.[0] === true)).toHaveLength(1);
-      expectCronReply(
-        expectDefined(
-          replies.find((reply) => reply.mock.calls[0]?.[0] === true),
-          "created job",
-        ),
-        expect.objectContaining({ id, name: job.name }),
-      );
-      expectResponseError(
-        expectDefined(
-          replies.find((reply) => reply.mock.calls[0]?.[0] === false),
-          "duplicate job",
-        ),
-        { code: "INVALID_REQUEST", messageIncludes: "cron job already exists" },
-      );
+      expect(
+        replies.map((reply) => reply.mock.calls[0]).sort((a, b) => Number(a[0]) - Number(b[0])),
+      ).toEqual([
+        [
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("cron job already exists"),
+          }),
+        ],
+        [true, expect.objectContaining({ id, name: job.name }), undefined],
+      ]);
       expectResponseError(await add({ ...job, id: "not-a-uuid" }), {
         code: "INVALID_REQUEST",
         messageIncludes: "id",

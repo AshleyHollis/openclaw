@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { fileURLToPath } from "node:url";
 import { build, type Rolldown } from "vite";
 import { describe, expect, it } from "vitest";
 import {
@@ -7,7 +8,8 @@ import {
   controlUiStableChunkName,
 } from "../../config/control-ui-chunking.ts";
 
-const modulePath = (relative: string) => new URL(relative, import.meta.url).pathname;
+const modulePath = (relative: string) =>
+  fileURLToPath(new URL(relative, import.meta.url)).replaceAll("\\", "/");
 
 function importClosure(importsFor: (file: string) => readonly string[]) {
   return (fileName: string) => {
