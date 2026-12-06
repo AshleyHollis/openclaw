@@ -220,9 +220,10 @@ describe("cron method validation", () => {
       runIsolatedAgentJob: vi.fn(),
     });
     const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
+    const addHandler = expectDefined(cronHandlers["cron.add"], "cron.add handler");
     const add = async (params: Record<string, unknown>) => {
       const respond = vi.fn();
-      await cronHandlers["cron.add"]({
+      await addHandler({
         req: { type: "req", id: "explicit-cron-id", method: "cron.add", params },
         params,
         respond,
