@@ -312,7 +312,9 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     const normalizedPosition = resolveNonNegativeIntegerOption(input.position, Number.NaN);
     const notes = normalizeNotes(input.notes);
     const agentId = normalizeOptionalString(input.agentId);
-    const sessionKey = normalizeOptionalString(input.sessionKey);
+    // Source admission authenticates the transcript Session before publication.
+    // Workboard assigns an execution Session when the operator starts the card.
+    const sessionKey = options.source ? undefined : normalizeOptionalString(input.sessionKey);
     const runId = normalizeRunId(input.runId);
     const sourceUrl = normalizeOptionalString(input.sourceUrl);
     const normalizedExecution = normalizeExecution(input.execution);

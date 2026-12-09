@@ -407,12 +407,21 @@ it("carries authenticated external public dispatch custody through actual card C
       },
     };
     try {
-      const created = await f.publicInvoke<{ card: { id: string } }>(
-        "workboard.cards.create",
-        f.input,
-        options,
-      );
-      expect(created.card.id).toBeTruthy();
+      const input = { ...f.input, notes: "Fictional approved plan with its source reference" };
+      const created = await f.publicInvoke<{
+        card: { id: string; notes?: string; sessionKey?: string; runId?: string; status: string };
+      }>("workboard.cards.create", input, options);
+      expect(created.card).toMatchObject({
+        id: expect.any(String),
+        status: "todo",
+        notes: input.notes,
+      });
+      expect(created.card.sessionKey).toBeUndefined();
+      expect(created.card.runId).toBeUndefined();
+      const listed = await f.invoke<{ cards: (typeof created.card)[] }>("workboard.cards.list", {});
+      expect(listed.cards).toHaveLength(1);
+      expect(listed.cards[0]).toMatchObject(created.card);
+      expect(listed.cards[0]?.sessionKey).toBeUndefined();
       expect(stages).toEqual(new Set(["transaction", "commit"]));
       expect(writerBusy(f.sourcePath)).toBe(false);
     } finally {
