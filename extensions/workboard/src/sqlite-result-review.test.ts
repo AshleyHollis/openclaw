@@ -202,7 +202,11 @@ describe("durable Workboard result review owner", () => {
       const resolved = k.resultReviews.resolve(request.id, 1, 3, "reviewed", 4);
       expect(resolved?.request).toMatchObject({ status: "reviewed", revision: 2, resolvedAt: 4 });
       expect(resolved?.card).toMatchObject({ status: "done", updatedAt: 4 });
-      expect(k.resultReviews.resolve(request.id, 1, 4, "withdrawn", 5)).toBeUndefined();
+      const reopened = f.open();
+      expect(reopened.resultReviews.resolve(request.id, 1, 3, "reviewed", 5)).toEqual(resolved);
+      expect(reopened.resultReviews.resolve(request.id, 2, 3, "reviewed", 5)).toBeUndefined();
+      expect(reopened.resultReviews.resolve(request.id, 1, 4, "reviewed", 5)).toBeUndefined();
+      expect(reopened.resultReviews.resolve(request.id, 1, 3, "withdrawn", 5)).toBeUndefined();
       expect(
         k.resultReviews.register(card.id, { version: 1, card: completed }, 2, request),
       ).toMatchObject({ inserted: false });

@@ -39,7 +39,7 @@ import type {
   WorkboardSourceCardResult,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
-import { readResultReviewRecord } from "./result-review-record.js";
+import { readResultReviewRecord, readStoredResultReviewRecord } from "./result-review-record.js";
 import {
   blobToBase64,
   jsonValue,
@@ -138,7 +138,7 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
     this.db.prepare(compiled.sql).run(...compiled.parameters.map(bindNull));
   }
 
-  getResultReview(id: string): WorkboardResultReviewRequest | undefined {
+  private getStoredResultReview(id: string) {
     if (!this.hasResultReviewSchema()) {
       return undefined;
     }
@@ -149,7 +149,13 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
         .selectAll()
         .where("id", "=", id),
     );
-    return row ? readResultReviewRecord(parseJson(requiredString(row, "request_json"))) : undefined;
+    return row
+      ? readStoredResultReviewRecord(parseJson(requiredString(row, "request_json")))
+      : undefined;
+  }
+
+  getResultReview(id: string): WorkboardResultReviewRequest | undefined {
+    return this.getStoredResultReview(id)?.request;
   }
 
   listResultReviews(scope: {
@@ -176,7 +182,10 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
     );
   }
 
-  private saveResultReview(request: WorkboardResultReviewRequest): void {
+  private saveResultReview(
+    request: WorkboardResultReviewRequest,
+    resolutionExpectedUpdatedAt?: number,
+  ): void {
     const row = {
       id: request.id,
       tenant: request.tenant,
@@ -185,7 +194,7 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
       status: request.status,
       revision: request.revision,
       created_at: request.createdAt,
-      request_json: JSON.stringify(request),
+      request_json: JSON.stringify({ ...request, resolutionExpectedUpdatedAt }),
     };
     this.executeReviewWrite(
       getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
@@ -326,25 +335,34 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
       throw new Error("invalid result review decision");
     }
     return runSqliteImmediateTransactionSync(this.db, () => {
-      const request = this.getResultReview(id);
-      if (
-        !request ||
-        request.status !== "pending" ||
-        request.revision !== expectedRevision ||
-        !this.matchesUpdatedAt(request.cardId, expectedUpdatedAt)
-      ) {
+      const stored = this.getStoredResultReview(id);
+      if (!stored) {
         return undefined;
       }
+      const { request, resolutionExpectedUpdatedAt } = stored;
       const current = this.lookup(request.cardId)?.card;
       if (
         !current ||
-        (decision === "reviewed" &&
-          (current.status !== "review" ||
-            (current.execution?.sessionKey ?? current.sessionKey) !== request.sessionKey ||
-            (current.execution?.runId ?? current.runId) !== request.runId)) ||
         current.metadata?.archivedAt ||
         (current.metadata?.automation?.tenant ?? "") !== request.tenant ||
         (current.metadata?.automation?.boardId ?? "default") !== request.boardId
+      ) {
+        return undefined;
+      }
+      if (request.status !== "pending") {
+        return request.status === decision &&
+          request.revision === expectedRevision + 1 &&
+          resolutionExpectedUpdatedAt === expectedUpdatedAt
+          ? { request, card: current }
+          : undefined;
+      }
+      if (
+        request.revision !== expectedRevision ||
+        current.updatedAt !== expectedUpdatedAt ||
+        (decision === "reviewed" &&
+          (current.status !== "review" ||
+            (current.execution?.sessionKey ?? current.sessionKey) !== request.sessionKey ||
+            (current.execution?.runId ?? current.runId) !== request.runId))
       ) {
         return undefined;
       }
@@ -388,7 +406,7 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
         revision: request.revision + 1,
         resolvedAt: updatedAt,
       };
-      this.saveResultReview(resolved);
+      this.saveResultReview(resolved, expectedUpdatedAt);
       insertCard(this.db, card);
       return { request: resolved, card };
     });

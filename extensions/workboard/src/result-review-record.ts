@@ -40,6 +40,7 @@ const request = z.strictObject({
   createdAt: timestamp,
   expiresAt: z.null(),
   resolvedAt: timestamp.nullable(),
+  resolutionExpectedUpdatedAt: z.number().int().positive().optional(),
   result: z.strictObject({
     summary: z.string(),
     proof: z.array(proof),
@@ -48,6 +49,14 @@ const request = z.strictObject({
 });
 
 // Retained snapshots must be validated without normalizing or repairing their bytes.
+export function readStoredResultReviewRecord(value: unknown): {
+  request: WorkboardResultReviewRequest;
+  resolutionExpectedUpdatedAt?: number;
+} {
+  const { resolutionExpectedUpdatedAt, ...publicRequest } = request.parse(value);
+  return { request: publicRequest, resolutionExpectedUpdatedAt };
+}
+
 export function readResultReviewRecord(value: unknown): WorkboardResultReviewRequest {
-  return request.parse(value);
+  return readStoredResultReviewRecord(value).request;
 }
