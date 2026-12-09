@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { WorkboardCard, WorkboardResultReviewRequest } from "@openclaw/workboard-contract";
 import { describe, expect, it } from "vitest";
+import { readResultReviewRecord } from "./result-review-record.js";
 import { createWorkboardSqliteKernel } from "./sqlite-store-kernel.js";
 
 const card: WorkboardCard = {
@@ -197,11 +198,36 @@ describe("durable Workboard result review owner", () => {
       const k = f.open();
       k.cards.register(card.id, { version: 1, card });
       k.resultReviews.register(card.id, { version: 1, card: completed }, 2, request);
+      // Existing databases have the review table but no private retry column.
+      const legacy = new DatabaseSync(f.dbPath);
+      try {
+        const columns = legacy.prepare("PRAGMA table_info(workboard_result_reviews)").all();
+        if (columns.some(({ name }) => name === "resolution_expected_updated_at")) {
+          legacy.exec(
+            "ALTER TABLE workboard_result_reviews DROP COLUMN resolution_expected_updated_at",
+          );
+        }
+      } finally {
+        legacy.close();
+      }
+      expect(k.resultReviews.get(request.id)).toEqual(request);
       expect(k.resultReviews.resolve(request.id, 2, 3, "reviewed", 4)).toBeUndefined();
       expect(k.resultReviews.resolve(request.id, 1, 2, "reviewed", 4)).toBeUndefined();
       const resolved = k.resultReviews.resolve(request.id, 1, 3, "reviewed", 4);
       expect(resolved?.request).toMatchObject({ status: "reviewed", revision: 2, resolvedAt: 4 });
       expect(resolved?.card).toMatchObject({ status: "done", updatedAt: 4 });
+      const rollbackReader = new DatabaseSync(f.dbPath, { readOnly: true });
+      try {
+        const retained = rollbackReader
+          .prepare("SELECT request_json FROM workboard_result_reviews WHERE id = ?")
+          .get(request.id);
+        expect(typeof retained?.request_json).toBe("string");
+        const snapshot = JSON.parse(String(retained?.request_json));
+        expect(snapshot).toStrictEqual(resolved?.request);
+        expect(readResultReviewRecord(snapshot)).toStrictEqual(resolved?.request);
+      } finally {
+        rollbackReader.close();
+      }
       const reopened = f.open();
       expect(reopened.resultReviews.resolve(request.id, 1, 3, "reviewed", 5)).toEqual(resolved);
       expect(reopened.resultReviews.resolve(request.id, 2, 3, "reviewed", 5)).toBeUndefined();

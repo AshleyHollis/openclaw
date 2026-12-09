@@ -77,6 +77,12 @@ export function ensureWorkboardResultReviewSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS workboard_result_reviews_card_idx
       ON workboard_result_reviews(tenant, board_id, card_id, created_at);
   `);
+  // Older hosts validate request_json strictly. Store retry lineage separately.
+  if (!tableColumns(db, "workboard_result_reviews").has("resolution_expected_updated_at")) {
+    db.exec(
+      "ALTER TABLE workboard_result_reviews ADD COLUMN resolution_expected_updated_at INTEGER",
+    );
+  }
 }
 
 function ensureWorkboardSchema(db: DatabaseSync): void {
