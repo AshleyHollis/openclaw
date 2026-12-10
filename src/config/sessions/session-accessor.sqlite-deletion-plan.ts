@@ -347,7 +347,7 @@ export function readValidatedSessionDeletionTarget(
 }
 
 export function hasOnlyEmptyCurrentGeneration(
-  database: OpenClawAgentDatabase,
+  database: Pick<OpenClawAgentDatabase, "db">,
   entry: SessionEntry,
   target: DeleteSessionEntryLifecycleParams["target"],
 ): boolean {
