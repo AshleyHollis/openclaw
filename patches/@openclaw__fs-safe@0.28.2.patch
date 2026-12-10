@@ -1,0 +1,139 @@
+diff --git a/dist/atomic.d.ts b/dist/atomic.d.ts
+index 9a8084ea71d00f785aee4ff3ef60ee8227dfbb7d..8f40bccae60ccecb2a490f1d3c990a80182a2239 100644
+--- a/dist/atomic.d.ts
++++ b/dist/atomic.d.ts
+@@ -5,3 +5,4 @@ export type { ReplaceFileAtomicRestoreCleanup, ReplaceFileAtomicRestoreFailureDe
+ export { writeTextAtomic, type WriteTextAtomicOptions } from "./text-atomic.js";
+ export { replaceDirectoryAtomic, type ReplaceDirectoryAtomicOptions } from "./replace-directory.js";
+ export { movePathWithCopyFallback, type MovePathPublicationReceipt, type MovePathWithCopyFallbackOptions, } from "./move-path.js";
++export { publishDirectoryNoReplace, type PublishDirectoryNoReplaceOptions, type PublishDirectoryNoReplaceReceipt } from "./publish-directory.js";
+diff --git a/dist/atomic.js b/dist/atomic.js
+index c04426f56277d484339b3ce4898b1ef25d96b575..bc13aca0f5344acad03c985c4850414b1067c549 100644
+--- a/dist/atomic.js
++++ b/dist/atomic.js
+@@ -2,3 +2,4 @@ export { replaceFileAtomic, replaceFileAtomicSync, } from "./replace-file.js";
+ export { writeTextAtomic } from "./text-atomic.js";
+ export { replaceDirectoryAtomic } from "./replace-directory.js";
+ export { movePathWithCopyFallback, } from "./move-path.js";
++export { publishDirectoryNoReplace } from "./publish-directory.js";
+diff --git a/dist/publish-directory.d.ts b/dist/publish-directory.d.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..91119c66746ca89775134cfddf8acd3745cc824b
+--- /dev/null
++++ b/dist/publish-directory.d.ts
+@@ -0,0 +1,20 @@
++export type PublishDirectoryNoReplaceOptions = Readonly<{
++    stagedDir: string;
++    targetDir: string;
++    /** The durable identity captured before publication, not a fresh observation. */
++    expectedIdentity: Readonly<{
++        dev: bigint;
++        ino: bigint;
++    }>;
++    assertBeforeMutation?: () => void;
++}>;
++export type PublishDirectoryNoReplaceReceipt = Readonly<{
++    status: "published";
++    targetDir: string;
++    identity: Readonly<{
++        dev: bigint;
++        ino: bigint;
++    }>;
++}>;
++/** Publish a previously prepared sibling directory without replacing any target. */
++export declare function publishDirectoryNoReplace(options: PublishDirectoryNoReplaceOptions): PublishDirectoryNoReplaceReceipt;
+diff --git a/dist/publish-directory.js b/dist/publish-directory.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7e4d2c82235b5383baa328e34c95c44fd9c9460
+--- /dev/null
++++ b/dist/publish-directory.js
+@@ -0,0 +1,89 @@
++import fs from "node:fs";
++import path from "node:path";
++import { inspectDirectoryIdentitySync } from "./directory-guard.js";
++import { FsSafeError } from "./errors.js";
++import { requireNativeBinding } from "./native.js";
++import { admitStandalonePublicationPath } from "./windows-path-alias.js";
++function basename(value) {
++    const name = path.basename(value);
++    if (!name || name === "." || name === ".." || name.includes("\0")) {
++        throw new FsSafeError("invalid-path", "directory publication requires one basename");
++    }
++    return name;
++}
++/** Publish a previously prepared sibling directory without replacing any target. */
++export function publishDirectoryNoReplace(options) {
++    if (process.platform !== "linux" && process.platform !== "darwin") {
++        throw new FsSafeError("unsupported-platform", "native directory publication requires Linux or macOS");
++    }
++    const stagedDir = path.resolve(admitStandalonePublicationPath(options.stagedDir));
++    const targetDir = path.resolve(admitStandalonePublicationPath(options.targetDir));
++    const parent = path.dirname(stagedDir);
++    if (parent !== path.dirname(targetDir) || stagedDir === targetDir) {
++        throw new FsSafeError("invalid-path", "directory publication requires distinct sibling paths");
++    }
++    const stagedName = basename(stagedDir);
++    const targetName = basename(targetDir);
++    const expected = options.expectedIdentity;
++    if (typeof expected?.dev !== "bigint" || typeof expected.ino !== "bigint" ||
++        expected.dev < 0n || expected.ino < 0n ||
++        (options.assertBeforeMutation !== undefined && typeof options.assertBeforeMutation !== "function")) {
++        throw new FsSafeError("invalid-path", "directory publication requires an exact identity and synchronous guard");
++    }
++    const binding = requireNativeBinding("renameNoReplaceWithIdentity");
++    if (typeof binding.renameNoReplaceWithIdentity !== "function") {
++        throw new FsSafeError("helper-unavailable", "directory publication requires native identity-aware rename");
++    }
++    const parentFd = fs.openSync(parent, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
++    let published = false;
++    let operationError;
++    try {
++        const held = fs.fstatSync(parentFd, { bigint: true });
++        inspectDirectoryIdentitySync(parent, held);
++        inspectDirectoryIdentitySync(stagedDir, expected);
++        options.assertBeforeMutation?.();
++        // No await occurs between the last identity check and native publication.
++        inspectDirectoryIdentitySync(parent, held);
++        inspectDirectoryIdentitySync(stagedDir, expected);
++        try {
++            binding.renameNoReplaceWithIdentity(parentFd, stagedName, parentFd, targetName, expected.dev, expected.ino);
++        }
++        catch (error) {
++            const code = error?.code;
++            if (code === "EEXIST" || code === "ENOTEMPTY") {
++                throw new FsSafeError("already-exists", "directory publication target exists", { cause: error });
++            }
++            throw error;
++        }
++        published = true;
++        inspectDirectoryIdentitySync(targetDir, expected);
++        inspectDirectoryIdentitySync(parent, held);
++        fs.fsyncSync(parentFd);
++        return Object.freeze({ status: "published", targetDir, identity: Object.freeze({ ...expected }) });
++    }
++    catch (error) {
++        operationError = error;
++        if (published) {
++            throw new FsSafeError("helper-failed", "directory was published but final verification or sync failed", {
++                cause: error, details: { publication: "published" },
++            });
++        }
++        throw error;
++    }
++    finally {
++        try {
++            fs.closeSync(parentFd);
++        }
++        catch (error) {
++            if (published) {
++                throw new FsSafeError("helper-failed", "directory was published but parent close failed", {
++                    cause: operationError ? new AggregateError([operationError, error]) : error,
++                    details: { publication: "published" },
++                });
++            }
++            if (operationError)
++                throw new AggregateError([operationError, error], "directory publication and parent close failed");
++            throw error;
++        }
++    }
++}

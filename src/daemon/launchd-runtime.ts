@@ -1,15 +1,21 @@
-/** launchctl state parsing, inspection, and bootstrap primitives. */
+import { spawnSync } from "node:child_process";
 import fs from "node:fs/promises";
-import {
-  parseStrictInteger,
-  parseStrictPositiveInteger,
-} from "@openclaw/normalization-core/number-coercion";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { isStringArray, isStringRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../infra/tcp-port.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
+import {
+  hasCommandProcessCleanupError,
+  ignoreNonCleanupCommandError,
+} from "../process/exec-result.js";
 import { sleep } from "../utils.js";
 import { GATEWAY_SERVICE_KIND } from "./constants.js";
 import { resolveGatewayServiceProbeHosts } from "./gateway-service-probe-hosts.js";
+import { parseLaunchctlJob, type LaunchctlPrintInfo } from "./launchctl-job.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
@@ -20,7 +26,10 @@ import {
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import {
   LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS,
+  decodeLaunchdPlistMetadata,
   readLaunchAgentProgramArgumentsFromFile,
+  resolveLaunchAgentProgramArguments,
+  resolveGeneratedEnvWrapperLayout,
 } from "./launchd-plist.js";
 import {
   resolveLaunchAgentPlistPath,
@@ -30,19 +39,256 @@ import {
   formatSystemLaunchDaemonOwnershipSummary,
   inspectSystemLaunchDaemonOwnership,
 } from "./launchd-system.js";
-import { parseKeyValueOutput } from "./runtime-parse.js";
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import {
   ServiceInspectionError,
   type ServiceInspectionReason,
 } from "./service-inspection-error.js";
+import { resolveServiceManagerEnv } from "./service-process-env.js";
 import type { GatewayServiceRuntime } from "./service-runtime.js";
 import type {
   GatewayServiceCommandConfig,
+  GatewayServiceControlArgs,
   GatewayServiceEnv,
   GatewayServiceEnvArgs,
   GatewayServiceReadOptions,
+  GatewayServiceState,
 } from "./service-types.js";
+
+/** Operation-local facts; never serialized into a command fingerprint or used as control authority. */
+export type LoadedLaunchAgentState = GatewayServiceState & {
+  launchAgent?: {
+    readonly target: string;
+    readonly sourcePath: string;
+    readonly program: string;
+    readonly programArguments: readonly string[];
+    readonly workingDirectory?: string;
+    readonly environment: Readonly<Record<string, string>>;
+  };
+};
+
+function parseLoadedLaunchAgentEnvironment(
+  block: string,
+  entryPattern = /^\t\t([A-Za-z_][A-Za-z0-9_]*) => (.*)\n$/s,
+): Map<string, string> {
+  const environment = new Map<string, string>();
+  // launchctl prints values verbatim, then writes one newline before the next entry or brace.
+  for (const entry of block.split(/(?=^\t\t\S+ => )/m).filter(Boolean)) {
+    const match = entryPattern.exec(entry);
+    if (!match || environment.has(match[1]!)) {
+      throw new Error("Loaded LaunchAgent environment is unavailable.");
+    }
+    environment.set(match[1]!, match[2]!);
+  }
+  return environment;
+}
+
+function withLaunchAgentEnvironmentMetadata(
+  environment: Record<string, string>,
+  loaded: Readonly<Record<string, string>>,
+  label: string,
+): Record<string, string> {
+  const expected = { ...environment };
+  // launchd-current-service recognizes this native label marker. It is not a user override.
+  if (!Object.hasOwn(environment, "XPC_SERVICE_NAME") && loaded.XPC_SERVICE_NAME === label) {
+    expected.XPC_SERVICE_NAME = label;
+  }
+  // launchd adds logging metadata even when the plist declares no environment.
+  if (!Object.hasOwn(environment, "OSLogRateLimit") && loaded.OSLogRateLimit !== undefined) {
+    expected.OSLogRateLimit = loaded.OSLogRateLimit;
+  }
+  return expected;
+}
+
+function launchAgentPrintMatchesEnvironment(
+  block: string,
+  environment: Record<string, string>,
+  label: string,
+): boolean {
+  const keys = Object.keys(environment);
+  // The scanner splits on a non-whitespace key followed by " => ". Only widen
+  // the snapshot grammar when every staged key has a boundary it can recognize.
+  const comparableKeys = keys.every((key) => key.length > 0 && !/[\s=]/.test(key));
+  const observed = parseLoadedLaunchAgentEnvironment(
+    block,
+    comparableKeys ? /^\t\t([^\s=]+) => (.*)\n$/s : undefined,
+  );
+  const expected = withLaunchAgentEnvironmentMetadata(
+    environment,
+    Object.fromEntries(observed),
+    label,
+  );
+  const remaining = new Set(keys);
+  let offset = 0;
+  // launchctl prints values verbatim. Consume each staged entry whole so a line
+  // inside its value cannot introduce another variable at the comparison boundary.
+  for (const key of observed.keys()) {
+    if (!Object.hasOwn(expected, key)) {
+      continue;
+    }
+    const entry = `\t\t${key} => ${expected[key]}\n`;
+    if (block.startsWith(entry, offset)) {
+      offset += entry.length;
+      remaining.delete(key);
+    }
+  }
+  return offset === block.length && remaining.size === 0;
+}
+
+/** kickstart retains the loaded arguments and inline environment. */
+export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs = 2_000): boolean {
+  const label = resolveLaunchAgentLabel(env);
+  const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
+  const options = {
+    env: resolveServiceManagerEnv(),
+    encoding: "utf8" as const,
+    timeout: Math.max(1, Math.min(timeoutMs, 2_000)),
+  };
+  const loaded = spawnSync("launchctl", ["print", target], options);
+  const plist =
+    loaded.status === 0 && !loaded.error
+      ? spawnSync(
+          "/usr/bin/plutil",
+          ["-convert", "json", "-o", "-", "--", resolveLaunchAgentPlistPath(env)],
+          options,
+        )
+      : undefined;
+  if (!plist || plist.error || plist.status !== 0) {
+    return false;
+  }
+  try {
+    const job = parseLaunchctlJob(loaded.stdout, target);
+    const definition = safeParseJsonRecord(plist.stdout);
+    const args = definition?.ProgramArguments;
+    // Only a known difference reloads; otherwise kickstart, which needs no readable plist.
+    if (!isStringArray(args) || !args.length || !job.arguments?.length) {
+      return false;
+    }
+    if (!isDeepStrictEqual(args, job.arguments)) {
+      return true;
+    }
+    const environment = definition?.EnvironmentVariables ?? {};
+    return (
+      job.environment !== undefined &&
+      isStringRecord(environment) &&
+      !launchAgentPrintMatchesEnvironment(job.environment, environment, label)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Observe the discovered job's loaded command and runtime without granting lifecycle authority. */
+export async function readLoadedLaunchAgentState(
+  env: GatewayServiceEnv,
+  options: { plistPath?: string; timeoutMs?: number } = {},
+): Promise<LoadedLaunchAgentState> {
+  const label = resolveLaunchAgentLabel(env);
+  const expectedPath = options.plistPath ?? resolveLaunchAgentPlistPath(env);
+  // Global LaunchAgents also have system file scope, but still run in the GUI domain.
+  const domain =
+    path.dirname(expectedPath) === "/Library/LaunchDaemons"
+      ? "system"
+      : resolveLaunchAgentGuiDomain();
+  const target = `${domain}/${label}`;
+  const result = await execLaunchctl(["print", target], options.timeoutMs ?? 5_000);
+  const empty: GatewayServiceState = {
+    installed: false,
+    loadState: { status: "not-loaded" },
+    running: false,
+    env,
+    command: null,
+    runtime: { status: "stopped" },
+  };
+  if (isLaunchctlNotLoaded(result)) {
+    return empty;
+  }
+  if (result.code !== 0) {
+    throw new Error(`Cannot inspect launchd job ${target}: ${formatLaunchctlResultDetail(result)}`);
+  }
+  const job = parseLaunchctlJob(result.stdout, target);
+  const sourcePath = job.fields.get("path");
+  if (!sourcePath || !path.isAbsolute(sourcePath)) {
+    throw new Error("Loaded LaunchAgent definition path is unavailable.");
+  }
+  const program = job.fields.get("program");
+  if (!program || !path.isAbsolute(program) || !job.arguments?.length) {
+    throw new Error("Loaded LaunchAgent command is unavailable.");
+  }
+  const args = [program, ...job.arguments.slice(1)];
+  const layout = resolveGeneratedEnvWrapperLayout(
+    args,
+    resolveLaunchAgentEnvironmentReadOptions(env, label),
+  );
+  const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
+  const command: GatewayServiceCommandConfig = {
+    programArguments: layout ? args.slice(layout.commandStartIndex) : args,
+    ...(job.fields.get("working directory")
+      ? { workingDirectory: job.fields.get("working directory") }
+      : {}),
+    ...(Object.keys(environment).length ? { environment } : {}),
+    sourcePath,
+  };
+  const parsed = job.runtime;
+  const running = parsed.state === "running" || (parsed.pid !== undefined && parsed.pid > 1);
+  return {
+    installed: true,
+    loadState: { status: "loaded" },
+    running,
+    env: mergeGatewayServiceEnv(env, command),
+    command,
+    runtime: { ...parsed, status: running ? "running" : "stopped" },
+    launchAgent: {
+      target,
+      sourcePath,
+      program,
+      programArguments: job.arguments,
+      workingDirectory: command.workingDirectory,
+      environment,
+    },
+  };
+}
+
+/** A selected package no-restart exemption still requires its current, unchanged definition. */
+export async function readCorrespondingLaunchAgentCommand(
+  env: GatewayServiceEnv,
+  observation: NonNullable<LoadedLaunchAgentState["launchAgent"]>,
+  timeoutMs: number,
+): Promise<GatewayServiceCommandConfig | null> {
+  const label = resolveLaunchAgentLabel(env);
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  if (
+    observation.target !== `${resolveLaunchAgentGuiDomain()}/${label}` ||
+    path.resolve(observation.sourcePath) !== path.resolve(plistPath)
+  ) {
+    return null;
+  }
+  const plist = await decodeLaunchdPlistMetadata(await fs.readFile(plistPath), timeoutMs);
+  const args = plist?.ProgramArguments;
+  const environment = plist?.EnvironmentVariables ?? {};
+  if (
+    !isStringArray(args) ||
+    !isStringRecord(environment) ||
+    (plist?.Program ?? args[0]) !== observation.program
+  ) {
+    return null;
+  }
+  if (
+    !isDeepStrictEqual(args, observation.programArguments) ||
+    (plist?.WorkingDirectory || undefined) !== observation.workingDirectory ||
+    !isDeepStrictEqual(
+      withLaunchAgentEnvironmentMetadata(environment, observation.environment, label),
+      observation.environment,
+    )
+  ) {
+    return null;
+  }
+  return resolveLaunchAgentProgramArguments(plist, plistPath, {
+    ...resolveLaunchAgentEnvironmentReadOptions(env, label),
+    requireEffective: true,
+    timeoutMs,
+  });
+}
 
 export async function readLaunchAgentProgramArguments(
   env: GatewayServiceEnv,
@@ -53,13 +299,13 @@ export async function readLaunchAgentProgramArguments(
     ...resolveLaunchAgentEnvironmentReadOptions(env, label),
     ...options,
   });
-  if (!command && options?.requireEffective) {
+  if (!command && options?.requireEffective && !options.allowMissingDefinition) {
     // A removed plist can leave its job registered; only launchd can prove absence.
     const timeoutMs =
       options.timeoutMs && options.timeoutMs > 0 ? Math.min(options.timeoutMs, 5_000) : 5_000;
     const [probe, system] = await Promise.all([
       probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`, timeoutMs).catch(
-        () => null,
+        ignoreNonCleanupCommandError,
       ),
       inspectSystemLaunchDaemonOwnership(label, { timeoutMs, scanInstalledPlists: false }),
     ]);
@@ -92,7 +338,7 @@ export async function resolveLaunchAgentGatewayContext(env: GatewayServiceEnv): 
   if (serviceKind && serviceKind !== GATEWAY_SERVICE_KIND) {
     return { env, port: null, probeHosts: [] };
   }
-  const command = await readLaunchAgentProgramArguments(env).catch(() => null);
+  const command = await readLaunchAgentProgramArguments(env).catch(ignoreNonCleanupCommandError);
   return {
     env: mergeGatewayServiceEnv(env, command),
     port:
@@ -130,22 +376,24 @@ export async function bootstrapLaunchAgentOrThrow(params: {
   serviceTarget: string;
   plistPath: string;
   actionHint: string;
+  onBootstrapAttempted?: () => void;
   onMutation?: (mode: "enable" | "bootstrap") => void;
   skipEnable?: boolean;
   preserveAutoStart?: boolean;
   preservedEnabled?: boolean;
   assertCurrent?: () => void;
+  deadline?: GatewayServiceControlArgs["deadline"];
   // Opt-in for callers that just issued `bootout` on this label. Only those can
   // race a pending teardown, so start/install/recovery paths keep failing fast
   // on an unrelated EIO instead of waiting out the teardown deadline.
   retryPendingTeardown?: boolean;
-}) {
+}): Promise<"bootstrapped" | "already-loaded"> {
   if (params.preserveAutoStart) {
     params.assertCurrent?.();
     const label = params.serviceTarget.slice(params.domain.length + 1);
     let enabled = params.preservedEnabled;
     if (enabled === undefined) {
-      const state = await execLaunchctl(["print-disabled", params.domain]);
+      const state = await execLaunchctl(["print-disabled", params.domain], params.deadline);
       if (state.code !== 0) {
         throw new Error(`launchctl print-disabled failed: ${formatLaunchctlResultDetail(state)}`);
       }
@@ -153,7 +401,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     }
     params.assertCurrent?.();
     if (!enabled) {
-      const enable = await execLaunchctl(["enable", params.serviceTarget]);
+      const enable = await execLaunchctl(["enable", params.serviceTarget], params.deadline);
       if (enable.code !== 0) {
         throw new Error(`launchctl enable failed: ${formatLaunchctlResultDetail(enable)}`);
       }
@@ -168,7 +416,7 @@ export async function bootstrapLaunchAgentOrThrow(params: {
     if (!enabled) {
       try {
         params.assertCurrent?.();
-        const disable = await execLaunchctl(["disable", params.serviceTarget]);
+        const disable = await execLaunchctl(["disable", params.serviceTarget], params.deadline);
         if (disable.code !== 0) {
           throw new Error(
             `LaunchAgent disabled policy could not be restored: ${formatLaunchctlResultDetail(disable)}`,
@@ -178,34 +426,35 @@ export async function bootstrapLaunchAgentOrThrow(params: {
         failures.push(error);
       }
     }
-    if (failures.length === 1) {
-      throw failures[0];
+    throwCollectedErrors(failures, "LaunchAgent bootstrap and disabled-policy restoration failed.");
+    if (boot.status === "rejected") {
+      throw boot.reason;
     }
-    if (failures.length > 1) {
-      throw new AggregateError(
-        failures,
-        "LaunchAgent bootstrap and disabled-policy restoration failed.",
-      );
-    }
-    return;
+    return boot.value;
   }
 
   // `disable` state survives bootout and plist rewrites; explicit start/repair
   // paths must clear it before asking launchd to load the job again.
   if (!params.skipEnable) {
     params.assertCurrent?.();
-    const enable = await execLaunchctl(["enable", params.serviceTarget]);
+    const enable = await execLaunchctl(["enable", params.serviceTarget], params.deadline);
     if (enable.code === 0) {
       params.onMutation?.("enable");
     }
   }
-  const teardownDeadline = Date.now() + LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_TIMEOUT_MS;
+  const teardownDeadline = performance.now() + LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_TIMEOUT_MS;
+  let onFirstAttempt = params.onBootstrapAttempted;
   for (;;) {
     params.assertCurrent?.();
-    const boot = await execLaunchctl(["bootstrap", params.domain, params.plistPath]);
+    onFirstAttempt?.();
+    onFirstAttempt = undefined;
+    const boot = await execLaunchctl(
+      ["bootstrap", params.domain, params.plistPath],
+      params.deadline,
+    );
     if (boot.code === 0) {
       params.onMutation?.("bootstrap");
-      return;
+      return "bootstrapped";
     }
     const detail = (boot.stderr || boot.stdout).trim();
     if (isUnsupportedGuiDomain(detail)) {
@@ -215,59 +464,36 @@ export async function bootstrapLaunchAgentOrThrow(params: {
           domain: params.domain,
           actionHint: params.actionHint,
         }),
+        { cause: boot },
       );
     }
     if (boot.termination === "exit" && isLaunchctlOperationAlreadyInProgress(detail)) {
-      const state = await probeLaunchAgentState(params.serviceTarget);
+      const state = await probeLaunchAgentState(
+        params.serviceTarget,
+        params.deadline?.remainingMs(),
+      );
       if (state.state === "running" || state.state === "stopped") {
         params.onMutation?.("bootstrap");
-        return;
+        return "already-loaded";
       }
     }
-    const remainingMs = teardownDeadline - Date.now();
+    const remainingMs = teardownDeadline - performance.now();
     if (
       !params.retryPendingTeardown ||
       !isLaunchctlBootstrapPendingTeardown(boot) ||
       remainingMs <= 0
     ) {
-      throw new Error(`launchctl bootstrap failed: ${detail}`);
+      throw new Error(`launchctl bootstrap failed: ${detail}`, { cause: boot });
     }
-    await sleep(Math.min(LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_POLL_MS, remainingMs));
+    await sleep(
+      Math.min(
+        LAUNCH_AGENT_BOOTSTRAP_TEARDOWN_POLL_MS,
+        remainingMs,
+        params.deadline?.remainingMs() ?? Infinity,
+      ),
+      params.deadline?.signal,
+    );
   }
-}
-type LaunchctlPrintInfo = {
-  state?: string;
-  pid?: number;
-  lastExitStatus?: number;
-  lastExitReason?: string;
-};
-
-export function parseLaunchctlPrint(output: string): LaunchctlPrintInfo {
-  const entries = parseKeyValueOutput(output, "=");
-  const info: LaunchctlPrintInfo = {};
-  const state = entries.state;
-  if (state) {
-    info.state = state;
-  }
-  const pidValue = entries.pid;
-  if (pidValue) {
-    const pid = parseStrictPositiveInteger(pidValue);
-    if (pid !== undefined) {
-      info.pid = pid;
-    }
-  }
-  const exitStatusValue = entries["last exit status"];
-  if (exitStatusValue) {
-    const status = parseStrictInteger(exitStatusValue);
-    if (status !== undefined) {
-      info.lastExitStatus = status;
-    }
-  }
-  const exitReason = entries["last exit reason"];
-  if (exitReason) {
-    info.lastExitReason = exitReason;
-  }
-  return info;
 }
 
 export function parseLaunchAgentEnabled(output: string, label: string): boolean {
@@ -349,12 +575,11 @@ export async function readLaunchAgentRuntime(
       },
     };
   }
+  const plistExists = await launchAgentPlistExists(env);
   if (probe.state === "not-loaded") {
-    const plistExists = await launchAgentPlistExists(env);
     return plistExists ? { status: "stopped" } : { status: "unknown", missingUnit: true };
   }
   if (probe.state === "unknown") {
-    const plistExists = await launchAgentPlistExists(env);
     const missingGuiSession = plistExists && isUnsupportedGuiDomain(probe.detail ?? "");
     return {
       status: "unknown",
@@ -364,7 +589,6 @@ export async function readLaunchAgentRuntime(
     };
   }
   const parsed = probe.runtime;
-  const plistExists = await launchAgentPlistExists(env);
   return {
     status: probe.state,
     state: parsed.state,
@@ -436,12 +660,13 @@ export async function probeLaunchAgentState(
       inspectionReason: launchctlInspectionReason(probe, serviceTarget),
     };
   }
-  const runtime = parseLaunchctlPrint(probe.stdout || probe.stderr || "");
-  if (
-    normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
-    (typeof runtime.pid === "number" && runtime.pid > 1)
-  ) {
-    return { state: "running", runtime };
+  try {
+    const { runtime } = parseLaunchctlJob(probe.stdout || probe.stderr || "", serviceTarget);
+    const running =
+      normalizeLowercaseStringOrEmpty(runtime.state) === "running" ||
+      (typeof runtime.pid === "number" && runtime.pid > 1);
+    return { state: running ? "running" : "stopped", runtime };
+  } catch (error) {
+    return { state: "unknown", detail: formatErrorMessage(error) };
   }
-  return { state: "stopped", runtime };
 }

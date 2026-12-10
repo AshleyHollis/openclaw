@@ -1,11 +1,13 @@
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import {
+  isSilentAssistantTranscriptMessage,
   parseAssistantTextSignature,
   readAssistantTextBlocksForPhase,
 } from "../shared/chat-message-content.js";
 import { isToolHistoryBlockType } from "./chat-display-projection.canvas.js";
 import {
   isAssistantTextContentType,
+  markChatHistoryDisplayTruncated,
   truncateChatHistoryText,
 } from "./chat-display-projection.helpers.js";
 
@@ -13,13 +15,11 @@ export function projectAssistantCommentaryFallbacks(
   message: unknown,
   maxChars: number,
 ): { fallbacks: unknown[]; message: unknown } {
-  if (!message || typeof message !== "object") {
-    return { fallbacks: [], message };
-  }
   const entry = readRecord(message);
   if (
     !entry ||
     entry.role !== "assistant" ||
+    isSilentAssistantTranscriptMessage(entry) ||
     !Array.isArray(entry.content) ||
     entry.stopReason === "error" ||
     typeof entry.errorMessage === "string"
@@ -97,12 +97,7 @@ export function projectAssistantCommentaryFallbacks(
     }
     const projected = truncateChatHistoryText(text.join("\n"), maxChars);
     const projectedMeta = projected.truncated
-      ? {
-          ...transcriptMeta,
-          truncated: true,
-          reason:
-            typeof transcriptMeta?.reason === "string" ? transcriptMeta.reason : "display-cap",
-        }
+      ? markChatHistoryDisplayTruncated(transcriptMeta)
       : transcriptMeta
         ? { ...transcriptMeta }
         : undefined;
@@ -123,16 +118,16 @@ export function projectAssistantCommentaryFallbacks(
   if (commentaryContent.size === 0) {
     return { fallbacks, message };
   }
+  const remainingContent = entry.content.filter((block) => !commentaryContent.has(block));
   const remaining: Record<string, unknown> = {
     ...entry,
-    content: entry.content.filter((block) => !commentaryContent.has(block)),
+    content: remainingContent,
   };
   if (
     projectedUnphasedText &&
-    Array.isArray(remaining.content) &&
-    remaining.content.some((block) => isToolHistoryBlockType(readRecord(block)?.type))
+    remainingContent.some((block) => isToolHistoryBlockType(readRecord(block)?.type))
   ) {
-    remaining.content = remaining.content.filter((block) => !commentaryBlocks.has(block));
+    remaining.content = remainingContent.filter((block) => !commentaryBlocks.has(block));
     delete remaining.phase;
   }
   return { fallbacks, message: remaining };

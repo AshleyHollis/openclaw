@@ -1,10 +1,27 @@
 import { describe, expect, it } from "vitest";
+import { CRON_AGENT_SELECTION_REQUIRED_MESSAGE } from "../../cron/agent-id.js";
+import { assertSupportedJobSpec } from "../../cron/service/jobs-validation.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
 
 describe("isCronInvalidRequestError", () => {
-  it("classifies invalid caller-supplied cron job ids", () => {
-    expect(isCronInvalidRequestError(new Error("invalid cron task run job id"))).toBe(true);
-    expect(isCronInvalidRequestError(new Error("cron job already exists: reserved-id"))).toBe(true);
+  it.each([
+    { sessionTarget: "main", payload: { kind: "command" } },
+    { sessionTarget: "isolated", payload: { kind: "systemEvent" } },
+    { sessionTarget: "current", payload: { kind: "systemEvent" } },
+    { sessionTarget: "session:agent:main:conversation", payload: { kind: "script" } },
+  ] as const)("classifies target/payload guidance as invalid input: $sessionTarget", (job) => {
+    let error: unknown;
+    try {
+      assertSupportedJobSpec(job);
+    } catch (cause) {
+      error = cause;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(isCronInvalidRequestError(error)).toBe(true);
+  });
+
+  it("classifies unresolved agent ownership as an actionable invalid request", () => {
+    expect(isCronInvalidRequestError(new Error(CRON_AGENT_SELECTION_REQUIRED_MESSAGE))).toBe(true);
   });
 
   it.each([

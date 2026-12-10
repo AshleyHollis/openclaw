@@ -2,6 +2,8 @@
 export type {
   SessionCatalog,
   SessionCatalogCapabilities,
+  SessionCatalogProfileRelation,
+  SessionCatalogSourceProfileRelation,
   SessionCatalogDescriptor,
   SessionCatalogHost,
   SessionCatalogLocator,
@@ -13,6 +15,8 @@ export type {
   SessionsCatalogArchiveResult,
   SessionsCatalogContinueParams,
   SessionsCatalogContinueResult,
+  SessionsCatalogImportParams,
+  SessionsCatalogImportResult,
   SessionsCatalogListParams,
   SessionsCatalogListResult,
   SessionsCatalogHostEvent,

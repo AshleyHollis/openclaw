@@ -1,236 +1,146 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSignal } from "solid-js";
+import { afterEach, expect, it, vi } from "vitest";
 import type {
   ControlUiBootstrapConfig,
   ControlUiEnvironment,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import "../components/app-topbar.ts";
-import "../components/sidebar-agent-card.ts";
+import { renderSidebarAgentCard } from "../components/app-sidebar-render.tsx";
+import { AppSidebarOwner, type AppSidebarElement } from "../components/app-sidebar.tsx";
 import { setupSidebarTest } from "../test-helpers/app-sidebar-setup.ts";
+import { createContext, createGateway, createSessions } from "../test-helpers/app-sidebar.ts";
+import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { mountSolid } from "../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { makeBootRoster } from "./bootstrap.test-support.ts";
 import { createApplicationConfigCapability } from "./config.ts";
-import { applyControlUiPresentation } from "./control-ui-environment-presentation.runtime.ts";
+import * as documentHead from "./control-ui-document-head.ts";
 
-const servedFavicon =
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path id="site-compass" d="M32 8 40 32 32 56 24 32Z"/></svg>';
-
-function isFaviconRequest(input: RequestInfo | URL): boolean {
-  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  return url.endsWith("/favicon.svg");
+const root = document.documentElement;
+const bootstrap = { basePath: "", assistantName: "OpenClaw", assistantAvatar: "O" };
+const edge = { label: "edge", color: "amber" } as const;
+function icon(href: string, type: string) {
+  const link = document.head.appendChild(document.createElement("link"));
+  link.id = type === "image/svg+xml" ? "openclaw-favicon-svg" : "openclaw-favicon-png";
+  Object.assign(link, { rel: "icon", href, type });
+  return link;
 }
-
-type EnvironmentElement = HTMLElement & {
-  environment?: ControlUiEnvironment | null;
-  subtitle?: string;
-  agentName?: string;
-  avatarText?: string;
-  updateComplete: Promise<boolean>;
-};
+function setupConfig(...updates: Partial<ControlUiBootstrapConfig>[]) {
+  root.style.setProperty("--control-ui-environment-amber", "#f59e0b");
+  const fetchMock = vi.fn<typeof fetch>();
+  const responses = updates.map((update) => ({ ...bootstrap, ...update }));
+  fetchMock.mockImplementation(async (input) =>
+    String(input).endsWith("/favicon.svg")
+      ? new Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path d="M0 0h32v32H0z"/></svg>',
+        )
+      : Response.json(responses.shift()),
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return createApplicationConfigCapability({ resourceBasePath: "" });
+}
+async function refresh(config: ReturnType<typeof createApplicationConfigCapability>) {
+  await config.refresh();
+  await vi.dynamicImportSettled();
+}
+function expectStyle(property: string, value: string) {
+  expect(root.style.getPropertyValue(property)).toBe(value);
+}
 
 afterEach(() => {
   vi.unstubAllGlobals();
   document.body.replaceChildren();
-  document.head.querySelectorAll('link[rel="icon"]').forEach((link) => link.remove());
-  document.documentElement.removeAttribute("data-openclaw-environment");
-  document.documentElement.style.removeProperty("--control-ui-environment-color");
-  document.documentElement.style.removeProperty("--control-ui-environment-ink");
-  document.documentElement.style.removeProperty("--control-ui-environment-amber");
-  document.documentElement.style.removeProperty("--ring");
-  document.documentElement.style.removeProperty("--accent");
+  documentHead.controlUiDocumentHead().favicons.forEach((link) => link.remove());
+  documentHead.initializeControlUiDocumentHead();
+  root.removeAttribute("data-openclaw-environment");
+  root.style.removeProperty("--control-ui-environment-color");
+  root.style.removeProperty("--control-ui-environment-ink");
+  root.style.removeProperty("--control-ui-environment-amber");
+  root.style.removeProperty("--ring");
+  root.style.removeProperty("--accent");
 });
 
-describe("Control UI environment presentation", () => {
-  setupSidebarTest();
+setupSidebarTest();
 
-  it("keeps the served favicon artwork when an environment is configured", async () => {
-    const favicon = document.createElement("link");
-    favicon.rel = "icon";
-    favicon.type = "image/svg+xml";
-    favicon.href = "/favicon.svg";
-    document.head.append(favicon);
-    document.documentElement.style.setProperty("--control-ui-environment-amber", "#f59e0b");
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response(servedFavicon)),
-    );
+it("renders and clears environment presentation, including the sidebar badge and avatar ring", async () => {
+  document.title = "OpenClaw Control";
+  const favicon = icon("/favicon.svg", "image/svg+xml");
+  const png = icon("/favicon-32.png", "image/png");
+  documentHead.initializeControlUiDocumentHead();
 
-    applyControlUiPresentation({ environment: { label: "Life", color: "amber" } });
+  const config = setupConfig({ environment: edge, seamColor: "#123456" }, {});
+  const [cardEnvironment, setCardEnvironment] = createSignal<ControlUiEnvironment | null>(null);
+  const context = {
+    ...createContext(
+      createGateway(createTestGatewayClient(async () => ({}))),
+      createSessions("main", []),
+      makeBootRoster({ agents: [{ id: "main", name: "OpenClaw" }] }),
+    ),
+    get config() {
+      cardEnvironment();
+      return config;
+    },
+  };
+  const sidebarProps = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
+  sidebarProps.sidebarAgentsMode = "chip";
+  const host = new AppSidebarOwner(context, sidebarProps);
+  const { container: sidebar } = mountSolid(() => renderSidebarAgentCard(host));
+  expect(document.querySelector(".control-ui-environment-stripe")).toBeNull();
+  expect(document.querySelector(".control-ui-environment-pill")).toBeNull();
+  expect(favicon.getAttribute("href")).toBe("/favicon.svg");
 
-    await vi.waitFor(() => {
-      expect(decodeURIComponent(favicon.href)).toContain('id="site-compass"');
-      expect(decodeURIComponent(favicon.href)).not.toContain('d="M60 10C30');
-    });
-    applyControlUiPresentation({ environment: null });
+  await refresh(config);
+  setCardEnvironment(config.current.environment);
+
+  expect(document.querySelector(".control-ui-environment-stripe")).not.toBeNull();
+  expectStyle("--control-ui-environment-color", "var(--control-ui-environment-amber)");
+  expectStyle("--ring", "#ffffff");
+  await waitForSolid(() =>
+    expect(sidebar.querySelector(".control-ui-environment-pill")?.textContent).toBe("edge"),
+  );
+  expect(sidebar.querySelector(".sidebar-agent-card__avatar--environment")).not.toBeNull();
+  await vi.waitFor(() => {
+    expect(favicon.href).toContain("data:image/svg+xml,");
+    const icon = decodeURIComponent(favicon.href);
+    expect(icon).toContain("#f59e0b");
+    expect(icon).toContain("M0 0h32v32H0z");
   });
+  expect(png.type).toBe("image/png");
+  expect(document.title).toBe("OpenClaw Control · edge");
+  expect(root.hasAttribute("data-openclaw-environment")).toBe(true);
 
-  it("renders a matching stripe, favicon, avatar ring, and sidebar/topbar pills only when configured", async () => {
-    const favicon = document.createElement("link");
-    favicon.rel = "icon";
-    favicon.type = "image/svg+xml";
-    favicon.href = "/favicon.svg";
-    document.head.append(favicon);
-    document.documentElement.style.setProperty("--control-ui-environment-amber", "#f59e0b");
+  await refresh(config);
+  expect(config.current.environment).toBeNull();
+  expect(document.querySelector(".control-ui-environment-stripe")).toBeNull();
+  expect([favicon, png].map((link) => [link.getAttribute("href"), link.type])).toEqual([
+    ["/favicon.svg", "image/svg+xml"],
+    ["/favicon-32.png", "image/png"],
+  ]);
+  expectStyle("--control-ui-environment-color", "");
+  expectStyle("--control-ui-environment-ink", "");
+  expect(document.title).toBe("OpenClaw Control");
+  expect(root.hasAttribute("data-openclaw-environment")).toBe(false);
+});
 
-    const sidebar = document.createElement("openclaw-sidebar-agent-card") as EnvironmentElement;
-    sidebar.agentName = "OpenClaw";
-    sidebar.avatarText = "O";
-    sidebar.subtitle = "Assistant";
-    const topbar = document.createElement("openclaw-app-topbar") as EnvironmentElement;
-    document.body.append(sidebar, topbar);
-    await Promise.all([sidebar.updateComplete, topbar.updateComplete]);
+it("clears seam-only presentation when bootstrap becomes unset", async () => {
+  const config = setupConfig({ seamColor: "#123456" }, {});
+  await refresh(config);
+  expectStyle("--ring", "#ffffff");
+  expectStyle("--accent", "#123456");
+  await refresh(config);
+  expectStyle("--ring", "");
+  expectStyle("--accent", "");
+});
 
-    expect(document.querySelector(".control-ui-environment-stripe")).toBeNull();
-    expect(document.querySelector(".control-ui-environment-pill")).toBeNull();
-    expect(favicon.getAttribute("href")).toBe("/favicon.svg");
+it("applies public document environment metadata before authenticated bootstrap", async () => {
+  root.setAttribute("data-openclaw-environment", JSON.stringify({ label: "team", color: "amber" }));
+  document.title = "OpenClaw Control";
 
-    const environment = { label: "edge", color: "amber" } as const;
-    const payload: ControlUiBootstrapConfig = {
-      basePath: "",
-      assistantName: "OpenClaw",
-      assistantAvatar: "O",
-      environment,
-      seamColor: "#123456",
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async (input: RequestInfo | URL) =>
-          new Response(isFaviconRequest(input) ? servedFavicon : JSON.stringify(payload)),
-      ),
-    );
-    const config = createApplicationConfigCapability({ resourceBasePath: "" });
-    await config.refresh();
-    await vi.dynamicImportSettled();
-    sidebar.environment = config.current.environment;
-    topbar.environment = config.current.environment;
-    await Promise.all([sidebar.updateComplete, topbar.updateComplete]);
+  const config = createApplicationConfigCapability({ resourceBasePath: "" });
+  await vi.dynamicImportSettled();
 
-    expect(document.querySelector(".control-ui-environment-stripe")).not.toBeNull();
-    expect(document.documentElement.style.getPropertyValue("--control-ui-environment-color")).toBe(
-      "var(--control-ui-environment-amber)",
-    );
-    expect(document.documentElement.style.getPropertyValue("--ring")).toBe("#123456");
-    expect(sidebar.querySelector(".control-ui-environment-pill")?.textContent).toBe("edge");
-    expect(sidebar.querySelector(".sidebar-agent-card__avatar--environment")).not.toBeNull();
-    expect(topbar.querySelector(".control-ui-environment-pill")?.textContent).toBe("edge");
-    await vi.waitFor(() => expect(favicon.href).toContain("data:image/svg+xml,"));
-    expect(decodeURIComponent(favicon.href)).toContain('id="site-compass"');
-    expect(decodeURIComponent(favicon.href)).toContain("#f59e0b");
-  });
-
-  it("clears environment presentation when a configured bootstrap refresh becomes unset", async () => {
-    document.title = "OpenClaw Control";
-    document.documentElement.style.setProperty("--control-ui-environment-amber", "#f59e0b");
-
-    const svgFavicon = document.createElement("link");
-    svgFavicon.rel = "icon";
-    svgFavicon.setAttribute("href", "/favicon.svg");
-    svgFavicon.setAttribute("type", "image/svg+xml");
-    document.head.append(svgFavicon);
-
-    const bootstrap: ControlUiBootstrapConfig = {
-      basePath: "",
-      assistantName: "OpenClaw",
-      assistantAvatar: "O",
-    };
-    let bootstrapReads = 0;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        if (isFaviconRequest(input)) {
-          return new Response(servedFavicon);
-        }
-        return new Response(
-          JSON.stringify(
-            bootstrapReads++ === 0
-              ? { ...bootstrap, environment: { label: "edge", color: "amber" } }
-              : bootstrap,
-          ),
-        );
-      }),
-    );
-    const config = createApplicationConfigCapability({ resourceBasePath: "" });
-
-    await config.refresh();
-    await vi.dynamicImportSettled();
-
-    expect(document.querySelector(".control-ui-environment-stripe")).not.toBeNull();
-    await vi.waitFor(() =>
-      expect(svgFavicon.getAttribute("href")).toContain("data:image/svg+xml,"),
-    );
-    expect(decodeURIComponent(svgFavicon.href)).toContain('id="site-compass"');
-    expect(document.title).toBe("OpenClaw Control · edge");
-    expect(document.documentElement.hasAttribute("data-openclaw-environment")).toBe(true);
-
-    await config.refresh();
-    await vi.dynamicImportSettled();
-
-    expect(config.current.environment).toBeNull();
-    expect(document.querySelector(".control-ui-environment-stripe")).toBeNull();
-    expect(svgFavicon.getAttribute("href")).toBe("/favicon.svg");
-    expect(svgFavicon.getAttribute("type")).toBe("image/svg+xml");
-    expect(document.documentElement.style.getPropertyValue("--control-ui-environment-color")).toBe(
-      "",
-    );
-    expect(document.documentElement.style.getPropertyValue("--control-ui-environment-ink")).toBe(
-      "",
-    );
-    expect(document.title).toBe("OpenClaw Control");
-    expect(document.documentElement.hasAttribute("data-openclaw-environment")).toBe(false);
-  });
-
-  it("clears seam-color presentation when a seam-only bootstrap refresh becomes unset", async () => {
-    const bootstrap: ControlUiBootstrapConfig = {
-      basePath: "",
-      assistantName: "OpenClaw",
-      assistantAvatar: "O",
-    };
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn<typeof fetch>()
-        .mockResolvedValueOnce(new Response(JSON.stringify({ ...bootstrap, seamColor: "#123456" })))
-        .mockResolvedValueOnce(new Response(JSON.stringify(bootstrap))),
-    );
-    const config = createApplicationConfigCapability({ resourceBasePath: "" });
-
-    await config.refresh();
-    await vi.dynamicImportSettled();
-
-    expect(document.documentElement.style.getPropertyValue("--ring")).toBe("#123456");
-    expect(document.documentElement.style.getPropertyValue("--accent")).toBe("#123456");
-
-    await config.refresh();
-    await vi.dynamicImportSettled();
-
-    for (const property of [
-      "--ring",
-      "--accent",
-      "--accent-hover",
-      "--accent-muted",
-      "--accent-subtle",
-      "--accent-glow",
-      "--primary",
-      "--focus",
-      "--focus-ring",
-      "--focus-glow",
-    ]) {
-      expect(document.documentElement.style.getPropertyValue(property)).toBe("");
-    }
-  });
-
-  it("applies public document environment metadata before authenticated bootstrap", async () => {
-    document.documentElement.setAttribute(
-      "data-openclaw-environment",
-      JSON.stringify({ label: "team", color: "amber" }),
-    );
-    document.title = "OpenClaw Control";
-
-    const config = createApplicationConfigCapability({ resourceBasePath: "" });
-    await vi.dynamicImportSettled();
-
-    expect(config.current.environment).toEqual({ label: "team", color: "amber" });
-    expect(document.querySelector(".control-ui-environment-stripe")).not.toBeNull();
-    expect(document.title).toBe("OpenClaw Control · team");
-  });
+  expect(config.current.environment).toEqual({ label: "team", color: "amber" });
+  expect(document.querySelector(".control-ui-environment-stripe")).not.toBeNull();
+  expect(document.title).toBe("OpenClaw Control · team");
 });

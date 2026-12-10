@@ -31,9 +31,11 @@ openclaw devices list
 openclaw devices approve <requestId>
 ```
 
+The printed approval commands preserve the active profile or container context.
+
 ## Options
 
-- `--remote`: prefer `gateway.remote.url`; falls back to `gateway.tailscale.mode=serve|funnel` if that URL is unset. Ignores `device-pair` plugin `publicUrl`.
+- `--remote`: prefer `gateway.remote.url` and remote credentials; fall back to Tailscale Serve/Funnel when the remote URL is unset. Ignores `device-pair` plugin `publicUrl`; explicit `--url` or `--public-url` still takes precedence.
 - `--url <url>`: override the gateway URL used in the payload
 - `--public-url <url>`: override the public URL used in the payload
 - `--token <token>`: override the gateway token the bootstrap flow authenticates against
@@ -62,9 +64,18 @@ the limited profile because a network observer could capture and race the bearer
 bootstrap token. Configure `wss://` or Tailscale Serve, then generate a new code
 to get full access.
 
+## Gateway certificate
+
+For a direct TLS connection to a running local Gateway, `openclaw qr` checks
+that the Gateway serves the configured certificate before printing a code. If
+you replaced the certificate and key while automatic reload was off, the old
+certificate is still in use. Restart the Gateway when you're ready to use the
+replacement, then run `openclaw qr` again. When the Gateway is stopped, the CLI
+can still prepare a code using the configured certificate.
+
 ## Gateway URL resolution
 
-Mobile pairing fails closed for Tailscale/public `ws://` gateway URLs: use Tailscale Serve/Funnel or a `wss://` gateway URL for those. Private LAN addresses and `.local` Bonjour hosts remain supported over plain `ws://`, with limited operator access as described above.
+Mobile pairing rejects Tailscale/public `ws://` gateway URLs: use Tailscale Serve/Funnel or a `wss://` gateway URL for those. Private LAN addresses and `.local` Bonjour hosts remain supported over plain `ws://`, with limited operator access as described above.
 
 The QR command advertises Tailscale URLs only when OpenClaw owns the route through `gateway.tailscale.mode=serve|funnel`. Legacy external Serve routes that target the ordinary Gateway listener are not advertised because that listener rejects Tailscale-shaped proxy ingress.
 
@@ -76,7 +87,21 @@ confirm it is stale, clear only its root handler, configure
 the Gateway. Custom Serve ports and retired named-Service routes require the
 same manual cleanup; Doctor prints the relevant guidance.
 
-With `--remote`, one of `gateway.remote.url` or `gateway.tailscale.mode=serve|funnel` is required.
+Unless `--url` or `--public-url` is supplied, `--remote` requires either
+`gateway.remote.url` or `gateway.tailscale.mode=serve|funnel` before URL resolution
+runs. `gateway.publicOrigin` alone does not satisfy that prerequisite.
+
+URL selection preserves existing routes: an explicit pairing override, a
+preferred remote URL, Tailscale Serve/Funnel, a non-preferred remote URL, then
+bind-derived addresses. For local QR setup, `gateway.publicOrigin` is the final
+fallback before the loopback-only error. Without `--remote`, the configured
+`plugins.entries.device-pair.config.publicUrl` supplies the override.
+Unlike QR setup, [cloud enrollment](/gateway/cloud-workers) explicitly asks the
+same resolver to prefer public ingress over discovery for fresh cloud workers.
+
+QR setup, join codes, and cloud enrollment preserve context paths in fully
+qualified URLs. The device-pair plugin's `/pair` command retains its historical
+origin-only URLs, including when the configured `publicUrl` contains a path.
 
 ## Auth resolution (no `--remote`)
 

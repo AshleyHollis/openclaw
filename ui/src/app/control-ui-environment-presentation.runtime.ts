@@ -1,9 +1,15 @@
+import type { AgentTabIconShape } from "../../../packages/gateway-protocol/src/schema/tab-icon.ts";
 import {
   CONTROL_UI_ENVIRONMENT_ATTRIBUTE,
   type ControlUiEnvironment,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import { currentThemeBranding, neutralMarkSvg } from "../components/neutral-mark.ts";
+import { getOrCreatePromise } from "../../../src/shared/lazy-promise.js";
+import { neutralMarkSvg } from "../components/neutral-mark-svg.ts";
+import { controlUiDocumentHead } from "./control-ui-document-head.ts";
 import { applyControlUiOperatorSeamColor } from "./control-ui-presentation.ts";
+import { currentThemeBranding } from "./theme-branding.ts";
+
+let environmentStripe: HTMLElement | undefined;
 
 export function applyControlUiPresentation(params: {
   environment: ControlUiEnvironment | null;
@@ -25,7 +31,8 @@ export function applyControlUiPresentation(params: {
     root.removeAttribute(CONTROL_UI_ENVIRONMENT_ATTRIBUTE);
     root.style.removeProperty("--control-ui-environment-color");
     root.style.removeProperty("--control-ui-environment-ink");
-    document.querySelector(".control-ui-environment-stripe")?.remove();
+    environmentStripe?.remove();
+    environmentStripe = undefined;
     syncControlUiFavicon();
     return;
   }
@@ -38,11 +45,11 @@ export function applyControlUiPresentation(params: {
     "--control-ui-environment-ink",
     `var(--control-ui-environment-${environment.color}-ink)`,
   );
-  if (!document.querySelector(".control-ui-environment-stripe")) {
-    const stripe = document.createElement("div");
-    stripe.className = "control-ui-environment-stripe";
-    stripe.setAttribute("aria-hidden", "true");
-    document.body.prepend(stripe);
+  if (!environmentStripe?.isConnected) {
+    environmentStripe = document.createElement("div");
+    environmentStripe.className = "control-ui-environment-stripe";
+    environmentStripe.setAttribute("aria-hidden", "true");
+    document.body.prepend(environmentStripe);
   }
   if (!document.title.endsWith(` · ${environment.label}`)) {
     document.title = `${document.title} · ${environment.label}`;
@@ -54,9 +61,28 @@ export function applyControlUiPresentation(params: {
 type ControlUiFaviconStatus = "attention" | "working" | "done" | "disconnected" | "idle";
 
 let faviconStatus: ControlUiFaviconStatus = "idle";
+let faviconImage: HTMLImageElement | null = null;
+let faviconShape: AgentTabIconShape = "square";
+
+/** Decoded personal artwork is always rasterized here, including when idle. */
+export function applyControlUiFaviconImage(
+  image: HTMLImageElement | null,
+  shape: AgentTabIconShape = "square",
+): void {
+  if (faviconImage === image && faviconShape === shape) {
+    return;
+  }
+  faviconImage = image;
+  faviconShape = shape;
+  // Decoded personal images never enter the cached default-source loader.
+  syncControlUiFavicon();
+}
 let faviconPalette: ReturnType<typeof resolveFaviconPalette> | undefined;
 const faviconSources = new Map<string, Promise<FaviconSource>>();
-const faviconRequests = new WeakMap<HTMLLinkElement, { signature: string }>();
+const faviconRequests = new WeakMap<
+  HTMLLinkElement,
+  { signature: string; image: HTMLImageElement | null }
+>();
 
 export function invalidateControlUiFaviconPalette(): void {
   faviconPalette = undefined;
@@ -94,7 +120,7 @@ function resolveFaviconPalette() {
     ? style.getPropertyValue(`--control-ui-environment-${environment.color}`).trim()
     : "";
   const artwork =
-    currentThemeBranding().mascot === "none"
+    currentThemeBranding().brandIcon !== "claw"
       ? neutralMarkSvg({
           fill: style.getPropertyValue("--primary").trim(),
           glyph: style.getPropertyValue("--primary-foreground").trim(),
@@ -109,19 +135,22 @@ function resolveFaviconPalette() {
     disconnected: "--muted",
     idle: "",
   }[faviconStatus];
-  const statusColor = token ? style.getPropertyValue(token).trim() : "";
+  const color = token ? style.getPropertyValue(token).trim() : "";
   const ring = style.getPropertyValue("--bg").trim();
-  return { baseSvg, environmentColor, statusColor, ring };
+  return { baseSvg, environmentColor, color, ring };
+}
+
+export function controlUiFaviconBaseSvg(): string | null {
+  return (faviconPalette ??= resolveFaviconPalette()).baseSvg;
 }
 
 export function syncControlUiFavicon(): void {
-  const { baseSvg, environmentColor, statusColor, ring } = (faviconPalette ??=
-    resolveFaviconPalette());
-  if (!environmentColor && !statusColor) {
+  const { baseSvg, environmentColor, color, ring } = (faviconPalette ??= resolveFaviconPalette());
+  if (!environmentColor && !color) {
     faviconSources.clear();
   }
-  for (const icon of document.querySelectorAll<HTMLLinkElement>('link[rel="icon"]')) {
-    if (!baseSvg && !environmentColor && !statusColor) {
+  for (const icon of controlUiDocumentHead().favicons) {
+    if (!faviconImage && !baseSvg && !environmentColor && !color) {
       faviconRequests.delete(icon);
       if (icon.dataset.openclawOriginalFavicon) {
         restoreFavicon(icon, JSON.parse(icon.dataset.openclawOriginalFavicon));
@@ -129,7 +158,7 @@ export function syncControlUiFavicon(): void {
       }
       continue;
     }
-    // Snapshot only the static asset; theme branding is rebuilt from the palette.
+    // Snapshot the site artwork before applying theme branding or indicators.
     icon.dataset.openclawOriginalFavicon ??= JSON.stringify([
       icon.getAttribute("href"),
       icon.getAttribute("type"),
@@ -137,19 +166,22 @@ export function syncControlUiFavicon(): void {
     const original: [string | null, string | null] = JSON.parse(
       icon.dataset.openclawOriginalFavicon,
     );
-    const href = baseSvg ?? original[0];
-    const type = baseSvg ? "image/svg+xml" : original[1];
-    const signature = JSON.stringify([href, type, environmentColor, statusColor, ring]);
-    if (faviconRequests.get(icon)?.signature === signature) {
+    const image = faviconImage;
+    const href = image?.src ?? baseSvg ?? original[0];
+    const type = image || baseSvg ? "image/svg+xml" : original[1];
+    const shape = image ? faviconShape : "square";
+    const signature = JSON.stringify([href, type, environmentColor, color, ring, shape]);
+    const previous = faviconRequests.get(icon);
+    if (previous?.signature === signature && previous.image === image) {
       continue;
     }
-    const request = { signature };
+    const request = { signature, image };
     faviconRequests.set(icon, request);
-    if ((!environmentColor && !statusColor) || !href) {
+    if ((!environmentColor && !color && !image) || !href) {
       restoreFavicon(icon, [href, type]);
       continue;
     }
-    void composeFavicon(href, type, environmentColor, statusColor, ring).then(
+    void composeFavicon(href, type, environmentColor, color, ring, image, shape).then(
       (result) => {
         // Asset decoding may finish after idle, a palette change, or a context teardown.
         if (icon.isConnected && faviconRequests.get(icon) === request) {
@@ -160,7 +192,11 @@ export function syncControlUiFavicon(): void {
       (error: unknown) => {
         if (faviconRequests.get(icon) === request) {
           faviconRequests.delete(icon);
-          restoreFavicon(icon, [href, type]);
+          if (image) {
+            applyControlUiFaviconImage(null);
+          } else {
+            restoreFavicon(icon, [href, type]);
+          }
           console.warn("[openclaw] favicon status could not be composed", error);
         }
       },
@@ -178,6 +214,7 @@ async function loadSource(href: string, type: string | null): Promise<FaviconSou
     if (!response.ok) {
       throw new Error(`Favicon loading failed (${response.status})`);
     }
+    // Validate the fetched SVG's parser document, which is separate from the application's DOM.
     const parsed = new DOMParser().parseFromString(await response.text(), "image/svg+xml");
     const svg = parsed.documentElement;
     if (
@@ -199,21 +236,23 @@ async function composeFavicon(
   href: string,
   type: string | null,
   environmentColor: string,
-  statusColor: string,
+  color: string,
   ring: string,
+  image: HTMLImageElement | null,
+  shape: AgentTabIconShape,
 ) {
-  const key = JSON.stringify([href, type]);
-  let pending = faviconSources.get(key);
-  if (!pending) {
-    pending = loadSource(href, type);
-    faviconSources.set(key, pending);
-    void pending.catch(() => {
-      if (faviconSources.get(key) === pending) {
-        faviconSources.delete(key);
-      }
-    });
-  }
-  const source = await pending;
+  const dots = [
+    { x: 6.5, y: 6.5, radius: 4, color: environmentColor, width: 1.5 },
+    { x: 25.5, y: 25.5, radius: 5, color, width: 2 },
+  ].filter((dot) => dot.color);
+  const source: FaviconSource = image
+    ? { image }
+    : await getOrCreatePromise(
+        faviconSources,
+        JSON.stringify([href, type]),
+        () => loadSource(href, type),
+        { cacheRejections: false },
+      );
   if ("svg" in source) {
     const svg = new DOMParser().parseFromString(
       `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 32 32" width="32" height="32"/>`,
@@ -226,21 +265,15 @@ async function composeFavicon(
     artwork.setAttribute("width", "32");
     artwork.setAttribute("height", "32");
     svg.prepend(artwork);
-    for (const [cx, cy, radius, color, strokeWidth] of [
-      [6.5, 6.5, 4, environmentColor, 1.5],
-      [25.5, 25.5, 5, statusColor, 2],
-    ] as const) {
-      if (!color) {
-        continue;
-      }
-      const dot = svg.ownerDocument.createElementNS(SVG_NAMESPACE, "circle");
-      dot.setAttribute("cx", String(cx));
-      dot.setAttribute("cy", String(cy));
-      dot.setAttribute("r", String(radius));
-      dot.setAttribute("fill", color);
-      dot.setAttribute("stroke", ring);
-      dot.setAttribute("stroke-width", String(strokeWidth));
-      svg.append(dot);
+    for (const dot of dots) {
+      const circle = svg.ownerDocument.createElementNS(SVG_NAMESPACE, "circle");
+      circle.setAttribute("cx", String(dot.x));
+      circle.setAttribute("cy", String(dot.y));
+      circle.setAttribute("r", String(dot.radius));
+      circle.setAttribute("fill", dot.color);
+      circle.setAttribute("stroke", ring);
+      circle.setAttribute("stroke-width", String(dot.width));
+      svg.append(circle);
     }
     return {
       href: `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`,
@@ -254,21 +287,34 @@ async function composeFavicon(
   if (!context) {
     throw new Error("Favicon canvas unavailable");
   }
-  context.drawImage(source.image, 0, 0, 32, 32);
-  for (const [cx, cy, radius, color, strokeWidth] of [
-    [6.5, 6.5, 4, environmentColor, 1.5],
-    [25.5, 25.5, 5, statusColor, 2],
-  ] as const) {
-    if (!color) {
-      continue;
-    }
+  context.save();
+  if (shape !== "square") {
     context.beginPath();
-    context.arc(cx, cy, radius, 0, Math.PI * 2);
-    context.fillStyle = color;
+    context.roundRect(0, 0, 32, 32, shape === "circle" ? 16 : 8);
+    context.clip();
+  }
+  const fit = shape === "square" ? Math.min : Math.max;
+  const scale = fit(32 / source.image.naturalWidth, 32 / source.image.naturalHeight);
+  const width = source.image.naturalWidth * scale;
+  const height = source.image.naturalHeight * scale;
+  context.drawImage(source.image, (32 - width) / 2, (32 - height) / 2, width, height);
+  context.restore();
+  for (const dot of dots) {
+    context.beginPath();
+    context.arc(dot.x, dot.y, dot.radius, 0, Math.PI * 2);
+    context.fillStyle = dot.color;
     context.fill();
     context.strokeStyle = ring;
-    context.lineWidth = strokeWidth;
+    context.lineWidth = dot.width;
     context.stroke();
   }
-  return { href: canvas.toDataURL("image/png"), type: "image/png" };
+  const png = canvas.toDataURL("image/png");
+  if (!image) {
+    return { href: png, type: "image/png" };
+  }
+  // Firefox batches icon candidates and prefers SVG over PNG, even when that
+  // SVG was a default briefly restored before the personal image decoded. Keep
+  // personal artwork SVG-preferred too; only our rasterized bytes are embedded.
+  const svg = `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 32 32" width="32" height="32"><image width="32" height="32" href="${png}"/></svg>`;
+  return { href: `data:image/svg+xml,${encodeURIComponent(svg)}`, type: "image/svg+xml" };
 }

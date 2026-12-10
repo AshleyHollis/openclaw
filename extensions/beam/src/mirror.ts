@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
 import { resolveSessionAgentIdsStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
+import type { OpenClawPluginServiceV2 } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
-import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
-import type { SessionCatalogTranscriptItem } from "openclaw/plugin-sdk/session-catalog";
+import { readResponseWithLimit } from "openclaw/plugin-sdk/response-limit-runtime";
+import type {
+  SessionCatalogLocator,
+  SessionCatalogTranscriptItem,
+} from "openclaw/plugin-sdk/session-catalog";
 import {
   listActiveSessionCatalogs,
   type ActiveSessionCatalog,
@@ -14,8 +18,9 @@ import {
   GuardedFetchRedirectError,
   ssrfPolicyFromHttpBaseUrlAllowedOrigin,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { asFiniteNumber, isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { clampNumber, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import {
   BEAM_MAX_BODY_BYTES,
   BEAM_MAX_ITEM_CHARS,
@@ -47,14 +52,6 @@ const MIRROR_BODY_BUDGET_BYTES = BEAM_MAX_BODY_BYTES - 2_048;
 const MIRROR_WARN_INTERVAL_MS = 5 * 60_000;
 const MIRROR_UPLOAD_TIMEOUT_MS = 15_000;
 
-type BeamMirrorConfig = {
-  endpoint: string;
-  token?: unknown;
-  catalogs: string[];
-  pollSeconds: number;
-  activeWindowMinutes: number;
-};
-
 function isLoopbackHostname(hostname: string): boolean {
   const bare = hostname.replace(/^\[|\]$/g, "");
   return bare === "localhost" || bare === "127.0.0.1" || bare === "::1";
@@ -68,17 +65,13 @@ const MIRROR_KEYS = new Set([
   "activeWindowMinutes",
 ]);
 
-function boundedNumber(value: unknown, fallback: number, min: number, max: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return fallback;
-  }
-  return Math.min(max, Math.max(min, value));
+function resolveMirrorAgentId(config: ReturnType<PluginRuntime["config"]["current"]>): string {
+  // Selection only reads the live snapshot. Both discovery and dispatch must resolve the same owner.
+  return resolveSessionAgentIdsStrict({ config: config as OpenClawConfig }).defaultAgentId;
 }
 
 /** Returns the mirror config, undefined when mirroring is not configured, or an error string. */
-export function parseBeamMirrorConfig(
-  config: ReturnType<PluginRuntime["config"]["current"]>,
-): BeamMirrorConfig | undefined | string {
+export function parseBeamMirrorConfig(config: ReturnType<PluginRuntime["config"]["current"]>) {
   const mirror = config.plugins?.entries?.beam?.config?.mirror;
   if (mirror === undefined) {
     return undefined;
@@ -87,10 +80,8 @@ export function parseBeamMirrorConfig(
     return `${MIRROR_CONFIG_PATH} must be a closed object with endpoint/token/catalogs/pollSeconds/activeWindowMinutes`;
   }
   const endpoint = typeof mirror.endpoint === "string" ? mirror.endpoint.trim() : "";
-  let parsedEndpoint: URL;
-  try {
-    parsedEndpoint = new URL(endpoint);
-  } catch {
+  const parsedEndpoint = URL.parse(endpoint);
+  if (!parsedEndpoint) {
     return `${MIRROR_CONFIG_PATH}.endpoint must be an absolute URL`;
   }
   // Bearer credentials and transcripts must never cross the network in the
@@ -107,19 +98,25 @@ export function parseBeamMirrorConfig(
   if (
     !Array.isArray(mirror.catalogs) ||
     mirror.catalogs.length === 0 ||
-    mirror.catalogs.some((id) => typeof id !== "string" || !id.trim())
+    !mirror.catalogs.every((id): id is string => typeof id === "string" && id.trim().length > 0)
   ) {
     return `${MIRROR_CONFIG_PATH}.catalogs must explicitly list the catalog ids to mirror`;
   }
-  const catalogs = mirror.catalogs.map((id) => (id as string).trim().toLowerCase());
+  // The Gateway materializes refs to strings and leaves unavailable refs as objects.
+  // null means configured but unavailable; undefined keeps tokenless receivers supported.
+  const token =
+    mirror.token === undefined
+      ? undefined
+      : typeof mirror.token === "string" && mirror.token.trim()
+        ? mirror.token.trim()
+        : null;
   return {
     endpoint,
-    ...(mirror.token !== undefined ? { token: mirror.token } : {}),
-    catalogs,
-    pollSeconds: boundedNumber(mirror.pollSeconds, DEFAULT_POLL_SECONDS, 10, 3_600),
-    activeWindowMinutes: boundedNumber(
-      mirror.activeWindowMinutes,
-      DEFAULT_ACTIVE_WINDOW_MINUTES,
+    token,
+    catalogs: mirror.catalogs.map((id) => id.trim().toLowerCase()),
+    pollSeconds: clampNumber(asFiniteNumber(mirror.pollSeconds) ?? DEFAULT_POLL_SECONDS, 10, 3_600),
+    activeWindowMinutes: clampNumber(
+      asFiniteNumber(mirror.activeWindowMinutes) ?? DEFAULT_ACTIVE_WINDOW_MINUTES,
       1,
       10_080,
     ),
@@ -136,13 +133,9 @@ export function beamMirrorId(catalogId: string, hostId: string, threadId: string
 /**
  * Reduce newest-first catalog items to chronological Beam uploads. Only user/agent
  * message text crosses the wire; reasoning, tool calls, tool results, and raw
- * payloads collapse into compact counts. Redact credentials before clipping so
- * the character boundary cannot hide the suffix needed to recognize a secret.
+ * payloads collapse into compact counts.
  */
-export function buildBeamMirrorItems(items: readonly SessionCatalogTranscriptItem[]): {
-  items: BeamTranscriptItem[];
-  truncated: boolean;
-} {
+function buildBeamMirrorItems(items: readonly SessionCatalogTranscriptItem[]) {
   const out: BeamTranscriptItem[] = [];
   const dropped = new Map<string, number>();
   let truncated = items.some((item) => item.truncated);
@@ -162,9 +155,8 @@ export function buildBeamMirrorItems(items: readonly SessionCatalogTranscriptIte
     const text = item.text?.trim();
     if ((item.type === "userMessage" || item.type === "agentMessage") && text) {
       flush();
-      const redacted = redactToolPayloadText(text);
-      const clipped = truncateUtf16Safe(redacted, BEAM_MAX_ITEM_CHARS);
-      truncated ||= clipped.length < redacted.length;
+      const clipped = truncateUtf16Safe(text, BEAM_MAX_ITEM_CHARS);
+      truncated ||= clipped.length < text.length;
       out.push({ type: item.type, text: clipped });
       continue;
     }
@@ -176,7 +168,7 @@ export function buildBeamMirrorItems(items: readonly SessionCatalogTranscriptIte
 }
 
 /** Drop oldest items until the payload fits the receiver's item and byte caps. */
-export function fitBeamMirrorUpload(upload: BeamUpload): BeamUpload {
+function fitBeamMirrorUpload(upload: BeamUpload): BeamUpload {
   const items = upload.items.slice(-BEAM_MAX_ITEMS);
   const fitted: BeamUpload = { ...upload, items };
   let bytes = Buffer.byteLength(JSON.stringify(fitted), "utf8");
@@ -192,11 +184,10 @@ export function fitBeamMirrorUpload(upload: BeamUpload): BeamUpload {
   return { ...fitted, items: items.slice(start) };
 }
 
-type BeamMirrorCandidate = {
-  catalogId: string;
-  hostId: string;
+type BeamMirrorCandidate = SessionCatalogLocator & {
+  agentId: string;
+  beamId: string;
   modelProvider?: string;
-  threadId: string;
   title: string;
   recencyAt: number;
 };
@@ -219,60 +210,41 @@ function sourceModelForMirror(
 }
 
 function mirrorCandidateKey(candidate: BeamMirrorCandidate): string {
-  return `${candidate.catalogId}\0${candidate.hostId}\0${candidate.threadId}`;
+  return JSON.stringify([
+    candidate.catalogId,
+    candidate.hostId,
+    candidate.threadId,
+    candidate.agentId,
+    candidate.sourceHomeId ?? null,
+  ]);
 }
 
 type TrackedMirrorSession = {
   candidate: BeamMirrorCandidate;
   fingerprint: string;
   expiresAt: number;
-};
-
-type BeamMirrorRunner = {
-  tick: () => Promise<void>;
-  stop: () => Promise<void>;
+  retired?: true;
 };
 
 export function createBeamMirrorRunner(params: {
   runtime: { config: Pick<PluginRuntime["config"], "current"> };
   logger: { warn: (message: string) => void; info: (message: string) => void };
-  env?: NodeJS.ProcessEnv;
-  fetchFn?: typeof fetch;
   now?: () => number;
-  listCatalogs?: () => ActiveSessionCatalog[];
-}): BeamMirrorRunner {
-  const env = params.env ?? process.env;
+  signal: AbortSignal;
+}) {
   const now = params.now ?? Date.now;
-  const listCatalogs = params.listCatalogs ?? listActiveSessionCatalogs;
   const tracked = new Map<string, TrackedMirrorSession>();
-  const controller = new AbortController();
-  const { signal } = controller;
+  const { signal } = params;
   let lastWarnAt = 0;
   let warnedProcessHomeIsolation = false;
   let endpoint = "";
   let redirectBlocked = false;
-  let activeTick: Promise<void> | undefined;
-  let stopPromise: Promise<void> | undefined;
   const stopError = new Error("Beam mirror stopped");
 
   // Catalog work cannot be cancelled, so detach its late result after stop.
   // Guarded transport cleanup remains joined to the active scan in upload().
-  const raceCatalog = async <T>(operation: Promise<T>): Promise<T> => {
-    let rejectAbort: (error: Error) => void;
-    const aborted = new Promise<never>((_, reject) => {
-      rejectAbort = reject;
-    });
-    const abort = () => rejectAbort(stopError);
-    signal.addEventListener("abort", abort, { once: true });
-    try {
-      if (signal.aborted) {
-        abort();
-      }
-      return await Promise.race([operation, aborted]);
-    } finally {
-      signal.removeEventListener("abort", abort);
-    }
-  };
+  const raceCatalog = <T>(operation: Promise<T>): Promise<T> =>
+    racePromiseWithAbortSignal(operation, signal, () => stopError);
 
   // Retry state keeps a bounded sender-owned superset until the receiver's TTL.
   // The extra capacity prevents independent clocks from dropping a live row.
@@ -280,21 +252,17 @@ export function createBeamMirrorRunner(params: {
     key: string,
     candidate: BeamMirrorCandidate,
     fingerprint: string,
+    retired = false,
   ) => {
-    tracked.set(key, { candidate, fingerprint, expiresAt: now() + BEAM_RETENTION_MS });
-    if (tracked.size <= MIRROR_RETRY_CAP) {
-      return;
-    }
-    // Never discard the upload just accepted by the receiver, even after a clock rollback.
-    let oldest: [string, TrackedMirrorSession] | undefined;
-    for (const item of tracked) {
-      if (item[0] !== key && (!oldest || item[1].expiresAt < oldest[1].expiresAt)) {
-        oldest = item;
-      }
-    }
-    if (oldest) {
-      tracked.delete(oldest[0]);
-    }
+    tracked.delete(key);
+    tracked.set(key, {
+      candidate,
+      fingerprint,
+      expiresAt: now() + BEAM_RETENTION_MS,
+      ...(retired ? { retired: true } : {}),
+    });
+    // At capacity, retry order is best effort; retain the just-acknowledged upload.
+    pruneMapToMaxSize(tracked, MIRROR_RETRY_CAP);
   };
 
   const warnThrottled = (message: string) => {
@@ -304,16 +272,33 @@ export function createBeamMirrorRunner(params: {
     }
   };
 
-  const upload = async (token: string | undefined, payload: BeamUpload): Promise<boolean> => {
+  const upload = async (
+    payload: BeamUpload,
+    candidate: BeamMirrorCandidate,
+  ): Promise<boolean | "retired"> => {
     if (signal.aborted || redirectBlocked) {
       return false;
     }
+    // Check consent again at dispatch; a pending read may have outlived its agent
+    // or catalog selection even when the receiver and credential still match.
+    const config = params.runtime.config.current();
+    const current = parseBeamMirrorConfig(config);
+    if (
+      !current ||
+      typeof current === "string" ||
+      current.token === null ||
+      current.endpoint !== endpoint ||
+      !current.catalogs.includes(candidate.catalogId) ||
+      resolveMirrorAgentId(config) !== candidate.agentId
+    ) {
+      return false;
+    }
+    const token = current.token;
 
     let guarded: Awaited<ReturnType<typeof fetchWithSsrFGuard>>;
     try {
       guarded = await fetchWithSsrFGuard({
         url: endpoint,
-        fetchImpl: params.fetchFn,
         timeoutMs: MIRROR_UPLOAD_TIMEOUT_MS,
         signal,
         policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(endpoint),
@@ -348,6 +333,29 @@ export function createBeamMirrorRunner(params: {
     const { response, release } = guarded;
     try {
       signal.throwIfAborted();
+      if (response.status === 409) {
+        const receipt: unknown = JSON.parse(
+          (
+            await readResponseWithLimit(response, 4096, {
+              signal,
+              timeoutMs: MIRROR_UPLOAD_TIMEOUT_MS,
+            })
+          ).toString("utf8"),
+        );
+        if (
+          isRecord(receipt) &&
+          receipt.beamId === payload.beamId &&
+          isRecord(receipt.handoff) &&
+          receipt.handoff.owner === "gateway" &&
+          typeof receipt.handoff.id === "string" &&
+          /^[a-f0-9]{32}$/.test(receipt.handoff.id)
+        ) {
+          params.logger.info(
+            "Beam source retired at the receiver; continue its logical conversation in Team.",
+          );
+          return "retired";
+        }
+      }
       if (!response.ok) {
         warnThrottled(`beam mirror upload failed (${response.status}) for ${payload.source}`);
       }
@@ -361,20 +369,23 @@ export function createBeamMirrorRunner(params: {
   };
 
   const buildUpload = async (
-    agentId: string,
     catalog: ActiveSessionCatalog,
     candidate: BeamMirrorCandidate,
     completed: boolean,
   ): Promise<BeamUpload> => {
     const transcript = await raceCatalog(
       catalog.read({
-        agentId,
+        agentId: candidate.agentId,
+        ...(candidate.sourceHomeId !== undefined ? { sourceHomeId: candidate.sourceHomeId } : {}),
         hostId: candidate.hostId,
         threadId: candidate.threadId,
         limit: MIRROR_READ_LIMIT,
       }),
     );
     signal.throwIfAborted();
+    if (transcript.hostId !== candidate.hostId || transcript.threadId !== candidate.threadId) {
+      throw new Error("catalog returned a different source");
+    }
     const reduced = buildBeamMirrorItems(transcript.items);
     const sourceModel = sourceModelForMirror(candidate.modelProvider, transcript.items);
     const items = reduced.items.length
@@ -382,9 +393,9 @@ export function createBeamMirrorRunner(params: {
       : [{ type: "other" as const, text: "no shareable messages yet" }];
     return fitBeamMirrorUpload({
       version: 1,
-      beamId: beamMirrorId(candidate.catalogId, candidate.hostId, candidate.threadId),
+      beamId: candidate.beamId,
       source: candidate.catalogId,
-      title: truncateUtf16Safe(redactToolPayloadText(candidate.title), 160),
+      title: truncateUtf16Safe(candidate.title, 160),
       updatedAt: new Date(candidate.recencyAt || now()).toISOString(),
       completed,
       ...(sourceModel ? { sourceModel } : {}),
@@ -398,6 +409,7 @@ export function createBeamMirrorRunner(params: {
 
   const scan = async (): Promise<void> => {
     try {
+      signal.throwIfAborted();
       const config = params.runtime.config.current();
       const mirror = parseBeamMirrorConfig(config);
       if (mirror === undefined) {
@@ -415,31 +427,19 @@ export function createBeamMirrorRunner(params: {
       }
       let agentId: string;
       try {
-        agentId = resolveSessionAgentIdsStrict({ config: config as OpenClawConfig }).defaultAgentId;
+        agentId = resolveMirrorAgentId(config);
       } catch (error) {
         warnThrottled(`beam mirror disabled: ${String(error)}`);
         return;
       }
-      let token: string | undefined;
-      if (mirror.token !== undefined) {
-        const resolved = await resolveConfiguredSecretInputString({
-          // The resolver only reads; the plugin runtime exposes a DeepReadonly view.
-          config: config as OpenClawConfig,
-          env,
-          value: mirror.token,
-          path: MIRROR_TOKEN_PATH,
-        });
-        signal.throwIfAborted();
-        if (!resolved.value) {
-          warnThrottled(
-            `beam mirror token unresolved${resolved.unresolvedRefReason ? `: ${resolved.unresolvedRefReason}` : ""}`,
-          );
-          return;
-        }
-        token = resolved.value;
+      if (mirror.token === null) {
+        warnThrottled(
+          `beam mirror paused: ${MIRROR_TOKEN_PATH} credential unavailable; restore it and run openclaw secrets reload`,
+        );
+        return;
       }
       const activeSinceMs = now() - mirror.activeWindowMinutes * 60_000;
-      const catalogs = listCatalogs().filter(
+      const catalogs = listActiveSessionCatalogs().filter(
         (catalog) =>
           // Never mirror the local beam receiver back out: a two-gateway pair
           // would otherwise re-mirror each other's rows forever.
@@ -456,6 +456,10 @@ export function createBeamMirrorRunner(params: {
       }
       const catalogById = new Map(catalogs.map((catalog) => [catalog.id, catalog]));
       const observed = new Map<string, BeamMirrorCandidate>();
+      const observedOrigins = new Map(
+        Array.from(tracked, ([key, entry]) => [entry.candidate.beamId, key] as const),
+      );
+      const fenced = new Set<string>();
       const fullyObservedHosts = new Set<string>();
       for (const catalog of catalogs) {
         signal.throwIfAborted();
@@ -473,15 +477,35 @@ export function createBeamMirrorRunner(params: {
               fullyObservedHosts.add(`${catalog.id}\0${host.hostId}`);
             }
             for (const session of host.sessions) {
+              const legacyId = beamMirrorId(catalog.id, host.hostId, session.threadId);
               const candidate = {
+                agentId,
+                beamId: legacyId,
                 catalogId: catalog.id,
+                ...(session.sourceHomeId !== undefined
+                  ? { sourceHomeId: session.sourceHomeId }
+                  : {}),
                 hostId: host.hostId,
                 modelProvider: session.modelProvider,
                 threadId: session.threadId,
                 title: session.name?.trim() || `${catalog.id} session`,
                 recencyAt: session.recencyAt ?? session.updatedAt ?? 0,
               };
-              observed.set(mirrorCandidateKey(candidate), candidate);
+              const key = mirrorCandidateKey(candidate);
+              const earlier = observedOrigins.get(legacyId);
+              observedOrigins.set(legacyId, key);
+              if (
+                session.exportPolicy?.origin !== "native-local" ||
+                !session.exportPolicy.automatic ||
+                !session.exportPolicy.stableHostThreadIdentity ||
+                (earlier !== undefined && earlier !== key)
+              ) {
+                // An old ID may already name a released conversation. Never mint a
+                // second ID or write through a selection the producer cannot identify.
+                fenced.add(legacyId);
+                continue;
+              }
+              observed.set(key, candidate);
             }
           }
         } catch (error) {
@@ -489,28 +513,39 @@ export function createBeamMirrorRunner(params: {
           warnThrottled(`beam mirror list failed for ${catalog.id}: ${String(error)}`);
         }
       }
+      if (fenced.size > 0) {
+        warnThrottled(
+          "beam mirror skipped sources without an unambiguous automatic export grant; select the source explicitly to create a separate copy",
+        );
+      }
       const selected = [...observed.values()]
-        .filter((candidate) => candidate.recencyAt >= activeSinceMs)
+        .filter(
+          (candidate) => candidate.recencyAt >= activeSinceMs && !fenced.has(candidate.beamId),
+        )
         .toSorted((left, right) => right.recencyAt - left.recencyAt)
         .slice(0, MIRROR_MAX_SESSIONS);
       for (const candidate of selected) {
         signal.throwIfAborted();
         const key = mirrorCandidateKey(candidate);
+        const trackedSource = tracked.get(key);
+        if (trackedSource?.retired && trackedSource.expiresAt > now()) {
+          continue;
+        }
         const catalog = catalogById.get(candidate.catalogId);
         if (!catalog) {
           continue;
         }
         try {
-          const payload = await buildUpload(agentId, catalog, candidate, false);
+          const payload = await buildUpload(catalog, candidate, false);
           signal.throwIfAborted();
           const fingerprint = mirrorFingerprint(payload);
           if (tracked.get(key)?.fingerprint === fingerprint) {
             continue;
           }
-          const uploaded = await upload(token, payload);
+          const uploaded = await upload(payload, candidate);
           signal.throwIfAborted();
           if (uploaded) {
-            trackSuccessfulUpload(key, candidate, fingerprint);
+            trackSuccessfulUpload(key, candidate, fingerprint, uploaded === "retired");
           }
         } catch (error) {
           signal.throwIfAborted();
@@ -523,6 +558,20 @@ export function createBeamMirrorRunner(params: {
       const terminalEntries: Array<[string, TrackedMirrorSession]> = [];
       for (const [key, entry] of tracked) {
         signal.throwIfAborted();
+        if (
+          fenced.has(entry.candidate.beamId) ||
+          entry.candidate.agentId !== agentId ||
+          !mirror.catalogs.includes(entry.candidate.catalogId)
+        ) {
+          tracked.delete(key);
+          continue;
+        }
+        if (entry.retired) {
+          if (entry.expiresAt <= tickNow) {
+            tracked.delete(key);
+          }
+          continue;
+        }
         const candidate = observed.get(key);
         // A listed idle row is conclusive even on a partial page. Only an absent
         // row requires a complete scan, so active overflow never becomes terminal.
@@ -545,9 +594,9 @@ export function createBeamMirrorRunner(params: {
         const catalog = catalogById.get(entry.candidate.catalogId);
         if (catalog) {
           try {
-            const payload = await buildUpload(agentId, catalog, entry.candidate, true);
+            const payload = await buildUpload(catalog, entry.candidate, true);
             signal.throwIfAborted();
-            uploaded = await upload(token, payload);
+            uploaded = (await upload(payload, entry.candidate)) !== false;
             signal.throwIfAborted();
           } catch {
             signal.throwIfAborted();
@@ -566,36 +615,15 @@ export function createBeamMirrorRunner(params: {
     }
   };
 
-  return {
-    tick: () => {
-      if (signal.aborted) {
-        return stopPromise ?? Promise.resolve();
-      }
-      activeTick ??= scan().finally(() => {
-        activeTick = undefined;
-      });
-      return activeTick;
-    },
-    stop: () => {
-      if (!stopPromise) {
-        // Publish ownership before abort listeners run so reentrant shutdown joins this scan.
-        stopPromise = activeTick ?? Promise.resolve();
-        controller.abort();
-      }
-      return stopPromise;
-    },
-  };
+  return { tick: scan };
 }
 
-export function createBeamMirrorService(params: { runtime: PluginRuntime }): {
-  id: string;
-  start: (ctx: { logger: { warn: (m: string) => void; info: (m: string) => void } }) => void;
-  stop: () => Promise<void>;
-} {
-  let interval: ReturnType<typeof setInterval> | undefined;
-  let runner: BeamMirrorRunner | undefined;
+export function createBeamMirrorService(params: {
+  runtime: PluginRuntime;
+}): OpenClawPluginServiceV2 {
   return {
     id: "beam-mirror",
+    apiVersion: 2,
     start(ctx) {
       const mirror = parseBeamMirrorConfig(params.runtime.config.current());
       if (mirror === undefined) {
@@ -605,25 +633,26 @@ export function createBeamMirrorService(params: { runtime: PluginRuntime }): {
         ctx.logger.warn(`beam mirror disabled: ${mirror}`);
         return;
       }
-      runner = createBeamMirrorRunner({ runtime: params.runtime, logger: ctx.logger });
-      // The catalog poll is this service's lifecycle-owned freshness exception:
-      // local coding sessions change outside gateway events, so a bounded
-      // unref'd interval is the only way to observe them.
-      interval = setInterval(() => {
-        void runner?.tick();
-      }, mirror.pollSeconds * 1_000);
-      interval.unref?.();
-      ctx.logger.info(
-        `beam mirror active: ${mirror.catalogs.join(", ")} -> ${new URL(mirror.endpoint).origin}`,
-      );
-      void runner.tick();
-    },
-    stop() {
-      if (interval) {
-        clearInterval(interval);
-        interval = undefined;
+      const active = createBeamMirrorRunner({
+        runtime: params.runtime,
+        logger: ctx.logger,
+        signal: ctx.scheduler.signal,
+      });
+      ctx.scheduler.schedule({
+        id: "mirror",
+        delayMs: 0,
+        everyMs: mirror.pollSeconds * 1_000,
+        run: () => active.tick(),
+      });
+      if (mirror.token === null) {
+        ctx.logger.warn(
+          `beam mirror paused: ${MIRROR_TOKEN_PATH} credential unavailable; restore it and run openclaw secrets reload`,
+        );
+      } else {
+        ctx.logger.info(
+          `beam mirror active: ${mirror.catalogs.join(", ")} -> ${new URL(mirror.endpoint).origin}`,
+        );
       }
-      return runner?.stop() ?? Promise.resolve();
     },
   };
 }
