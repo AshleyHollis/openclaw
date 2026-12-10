@@ -324,6 +324,7 @@ test("provisioning rollback requires the exact store and an empty Session histor
     requireEmptyHistory: true,
   };
   await expectSessionDeleteChanged({ ...request, expectedStorePath: `${storePath}.other` });
+  await expectSessionDeleteChanged({ ...request, expectedStorePath: undefined });
   await replaceTranscriptEvents({ sessionKey: key, sessionId: id, storePath }, [
     { type: "session", id, content: "Retained Session history" },
   ]);

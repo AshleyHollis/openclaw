@@ -2440,6 +2440,7 @@
   },
   "bundleDependencies": [
     "@homebridge/ciao",
+    "@openclaw/fs-safe",
     "acorn",
     "chrome-devtools-mcp",
     "playwright-core"

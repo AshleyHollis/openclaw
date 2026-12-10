@@ -215,6 +215,7 @@ async function deleteGatewaySessionInScope(
       !memory &&
       expectedSessionId &&
       expectedLifecycleRevision &&
+      p.expectedStorePath === storePath &&
       p.expectedSessionUpdatedAt !== undefined
         ? {
             agentId: target.agentId,
