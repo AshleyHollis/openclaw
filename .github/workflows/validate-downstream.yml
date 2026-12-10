@@ -47,7 +47,7 @@ jobs:
           source_commit="$(node -p 'require("./" + process.argv[1]).sourceCommit' "$series")"
           [[ "$source_commit" =~ ^[a-f0-9]{40}$ ]]
           if ! git cat-file -e "$source_commit^{commit}" 2>/dev/null; then
-            git fetch --no-tags --depth=1 --filter=blob:none origin "$source_commit"
+            git fetch --no-tags --depth=1 origin "$source_commit"
           fi
           bash downstream/scripts/check-patch-series.sh "$series"
 
