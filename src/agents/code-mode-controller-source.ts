@@ -95,7 +95,7 @@ export const CODE_MODE_CONTROLLER_SOURCE = String.raw`
     hostObserveNetworkContent();
   }
 
-  
+
   // The counter lives in the VM snapshot. JSON code units are a conservative
   // bound (at most three UTF-8 bytes each), including empty-message overhead.
   let consoleUnits = 0;

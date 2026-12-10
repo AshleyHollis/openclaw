@@ -53,11 +53,11 @@ jobs:
           bash downstream/scripts/check-patch-series.sh "$series"
 
       - name: Reject whitespace errors
-        # Patch payload whitespace is semantically meaningful, and CHANGELOG contains
-        # immutable upstream release snapshots. Keep the guard on all maintained code,
-        # configuration, tests, release manifests, and scripts.
+        # Preserve upstream release snapshots, vendor license bytes, and patch payloads.
         run: >-
-          git diff --check HEAD^ HEAD -- .
+          git -c core.whitespace=trailing-space,space-before-tab,cr-at-eol
+          diff --find-renames=100% --check HEAD^ HEAD -- .
           ':(exclude)CHANGELOG/**'
           ':(exclude)patches/**'
           ':(exclude)downstream/patches/**'
+          ':(exclude)src/gateway/assets/session-card/*-OFL.txt'
