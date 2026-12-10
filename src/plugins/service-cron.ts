@@ -122,6 +122,11 @@ export function createPluginServiceCronGetter(params: {
         if (!normalized) {
           throw new Error("Plugin service cron create input is invalid");
         }
+        if (normalized.id !== undefined && normalized.declarationKey !== undefined) {
+          throw new Error(
+            "Plugin service cron create cannot combine an exact id with a declaration key",
+          );
+        }
         return await cron.add(normalized, { commitGuard });
       },
       update: async (id, patch) => {

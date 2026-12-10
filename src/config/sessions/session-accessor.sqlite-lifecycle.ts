@@ -44,6 +44,7 @@ import type {
   ResetSessionEntryLifecycleResult,
   SqliteSessionReclamationDiagnostics,
 } from "./session-accessor.sqlite-contract.js";
+import { hasOnlyEmptyCurrentGeneration } from "./session-accessor.sqlite-deletion-plan.js";
 import {
   runSqliteSessionDeletionTransaction as runOpenClawAgentWriteTransaction,
   withSqliteSessionDeletions,
@@ -82,6 +83,28 @@ import { applySessionResetInDatabase } from "./session-reset.kernel.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 // Single-target lifecycle owner: reset, guarded delete, and trusted rollback.
+
+/** Refuse unsafe provisioning rollback before it can cancel native work. */
+export function inspectSessionEntryEmptyHistory(params: {
+  agentId?: string;
+  expectedLifecycleRevision: string;
+  expectedSessionId: string;
+  expectedUpdatedAt: number;
+  storePath: string;
+  target: DeleteSessionEntryLifecycleParams["target"];
+}): boolean {
+  const scope = resolveSqliteStoreScope(params.storePath, { agentId: params.agentId });
+  const inspected = withOpenClawAgentDatabaseReadOnly((database) => {
+    const entry = readLifecycleTargetSnapshot(database, params.target)[0]?.entry;
+    return (
+      entry?.sessionId === params.expectedSessionId &&
+      entry.lifecycleRevision === params.expectedLifecycleRevision &&
+      entry.updatedAt === params.expectedUpdatedAt &&
+      hasOnlyEmptyCurrentGeneration(database, entry, params.target)
+    );
+  }, toDatabaseOptions(scope));
+  return inspected.found && inspected.value === true;
+}
 
 function collectControllerIdentities(storePath: string): string[] {
   return [...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? [])];

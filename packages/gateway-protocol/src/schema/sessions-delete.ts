@@ -12,6 +12,8 @@ export const SessionsDeleteParamsSchema = closedObject({
   expectedSessionId: Type.Optional(NonEmptyString),
   expectedLifecycleRevision: Type.Optional(NonEmptyString),
   expectedSessionUpdatedAt: Type.Optional(Type.Number({ minimum: 0 })),
+  expectedStorePath: Type.Optional(NonEmptyString),
+  requireEmptyHistory: Type.Optional(Type.Boolean()),
   // Internal control: when false, still unbind thread bindings but skip hook emission.
   emitLifecycleHooks: Type.Optional(Type.Boolean()),
   /**

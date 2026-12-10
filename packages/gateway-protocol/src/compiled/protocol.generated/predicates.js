@@ -1449,7 +1449,7 @@ var External = [
     /(^label$|^autoLabel$|^icon$|^color$|^category$|^boardFace$|^boardPresentation$|^statusNote$|^attention$|^ttlMinutes$|^archived$|^pinned$|^sidebarRoot$|^snoozedUntil$|^unread$|^contextWindow$|^thinkingLevel$|^cyberAccessProgram$|^fastMode$|^toolOverrides$|^verboseLevel$|^traceLevel$|^reasoningLevel$|^responseUsage$|^elevatedLevel$|^execHost$|^execSecurity$|^execAsk$|^execNode$|^permissionMode$|^communication$|^sandboxMode$|^nativeRuntimeConsent$|^model$|^agentRuntime$|^completionOwnerSessionKey$|^inheritedToolPolicyVersion$|^inheritedToolAllow$|^inheritedToolDeny$|^sendPolicy$|^groupActivation$)/u,
     /(^key$|^agentId$|^pluginId$|^namespace$|^value$|^unset$)/u,
     /(^key$|^agentId$|^reason$|^expectedSessionId$)/u,
-    /(^key$|^agentId$|^deleteTranscript$|^expectedSessionId$|^expectedLifecycleRevision$|^expectedSessionUpdatedAt$|^emitLifecycleHooks$|^archivedOnly$)/u,
+    /(^key$|^agentId$|^deleteTranscript$|^expectedSessionId$|^expectedLifecycleRevision$|^expectedSessionUpdatedAt$|^expectedStorePath$|^requireEmptyHistory$|^emitLifecycleHooks$|^archivedOnly$)/u,
     /(^key$|^agentId$|^owner$)/u,
     /(^type$|^id$)/u,
     /(^key$|^agentId$|^expectedSessionId$|^hidden$)/u,
@@ -16663,6 +16663,12 @@ var External = [
     (value.expectedSessionUpdatedAt === void 0 ||
       !("expectedSessionUpdatedAt" in value) ||
       check_650(value.expectedSessionUpdatedAt)) &&
+    (value.expectedStorePath === void 0 ||
+      !("expectedStorePath" in value) ||
+      check_63(value.expectedStorePath)) &&
+    (value.requireEmptyHistory === void 0 ||
+      !("requireEmptyHistory" in value) ||
+      check_181(value.requireEmptyHistory)) &&
     (value.emitLifecycleHooks === void 0 ||
       !("emitLifecycleHooks" in value) ||
       check_181(value.emitLifecycleHooks)) &&

@@ -18,6 +18,7 @@ import {
 } from "../../config/sessions.js";
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
+import { inspectSessionEntryEmptyHistory } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -206,6 +207,30 @@ async function deleteGatewaySessionInScope(
       errorShape(ErrorCodes.INVALID_REQUEST, `Session ${key} changed before deletion. Retry.`, {
         details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
       });
+    if (p.expectedStorePath !== undefined && p.expectedStorePath !== storePath) {
+      return { ok: false, error: sessionChangedError() };
+    }
+    const emptyHistoryExpectation =
+      p.requireEmptyHistory &&
+      !memory &&
+      expectedSessionId &&
+      expectedLifecycleRevision &&
+      p.expectedSessionUpdatedAt !== undefined
+        ? {
+            agentId: target.agentId,
+            expectedLifecycleRevision,
+            expectedSessionId,
+            expectedUpdatedAt: p.expectedSessionUpdatedAt,
+            storePath,
+            target,
+          }
+        : undefined;
+    if (
+      p.requireEmptyHistory &&
+      (!emptyHistoryExpectation || !inspectSessionEntryEmptyHistory(emptyHistoryExpectation))
+    ) {
+      return { ok: false, error: sessionChangedError() };
+    }
     const resolveEntryError = (entry: SessionEntry | undefined) => {
       const deletablePluginOwnedSession =
         normalizeOptionalString(entry?.pluginOwnerId) !== undefined &&
@@ -378,6 +403,12 @@ async function deleteGatewaySessionInScope(
               ) {
                 throw new SessionDeletionError(sessionChangedError());
               }
+              if (
+                emptyHistoryExpectation &&
+                !inspectSessionEntryEmptyHistory(emptyHistoryExpectation)
+              ) {
+                throw new SessionDeletionError(sessionChangedError());
+              }
             },
             context,
             storePath,
@@ -496,6 +527,7 @@ async function deleteGatewaySessionInScope(
               expectedLifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,
               expectedUpdatedAt: memory ? undefined : postCleanupEntry?.updatedAt,
+              requireEmptyHistory: p.requireEmptyHistory,
               storePath,
               target: { canonicalKey: target.canonicalKey, storeKeys: target.storeKeys },
             };

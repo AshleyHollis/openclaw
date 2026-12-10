@@ -161,6 +161,21 @@ it("reads and conditionally updates one exact Cron job by its public config revi
   await expect(getWithRevision(id)).resolves.toEqual(second);
 });
 
+it("rejects a declaration key on an exact service create without changing the existing job", async () => {
+  const { cron } = await createScheduler();
+  const { service } = await startService(() => cron);
+  const declared = createJob();
+  const existing = await service.add(declared);
+  await expect(
+    service.add({
+      ...declared,
+      name: "Must not replace the declaration",
+      id: "4827ac26-ec0b-45c7-9f54-df3bf5e2e855",
+    }),
+  ).rejects.toThrow("cannot combine an exact id with a declaration key");
+  expect(await cron.readJob(existing.id)).toMatchObject({ id: existing.id, name: declared.name });
+});
+
 it.each(["service stop", "scheduler replacement"] as const)(
   "rejects reads and writes queued before %s without changing stored rows",
   async (retirement) => {

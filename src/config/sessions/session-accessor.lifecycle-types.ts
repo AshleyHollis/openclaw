@@ -128,6 +128,8 @@ export type DeleteSessionEntryLifecycleParams = {
   expectedLifecycleRevision?: string;
   /** Optional persisted revision guard checked under the storage writer lock. */
   expectedUpdatedAt?: number;
+  /** Provisioning rollback may remove only the exact unused Session generation. */
+  requireEmptyHistory?: boolean;
   /** Fail when the underlying store cannot confirm a durable write. */
   requireWriteSuccess?: boolean;
   /** Explicit store target for SQLite session ownership. */
