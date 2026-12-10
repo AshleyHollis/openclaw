@@ -2,6 +2,17 @@
 
 This directory contains the public, reproducible overlay used to build the OpenClaw image for the TerraMaster NAS. It deliberately contains no NAS credentials, deployment credentials, Discord tokens, model credentials, or private infrastructure state.
 
+Start downstream release work from the current remote `main`. Integrate the
+reviewed upstream stable source and the applicable fork changes through a pull
+request. Preserve the fork's review and build controls, and record how each
+retained customization is implemented or superseded.
+
+Merge the reviewed executable source before release rehearsal. Build production
+artifacts from the exact pushed revisions in the protected CI lane. Record the
+source SHAs, build runs, and immutable digests. Use feature-branch builds for PR
+checks, and use the same qualified main-built artifacts for rehearsal and
+cutover. Include these requirements in prompts that hand off release work.
+
 The current source integration is based on upstream tag `v2026.9.6` at commit
 `eb377ac59e6c9fd6c7705028034812becf00271b`. The retained downstream delta was
 replayed from the verified private patch with SHA-256
