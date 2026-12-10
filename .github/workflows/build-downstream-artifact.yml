@@ -456,6 +456,7 @@ jobs:
           cache-mode: "off"
 
       - name: Build exact runtime package using the existing owner
+        id: runtime-package
         env:
           SOURCE_SHA: ${{ inputs.runtime_source_sha }}
         run: |
@@ -478,6 +479,7 @@ jobs:
           NODE
 
       - name: Verify the bundled filesystem publication helper
+        id: installed-sdk
         run: |
           set -euo pipefail
           stage="$(mktemp -d)"
@@ -492,24 +494,25 @@ jobs:
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
           import { lstatSync, mkdirSync } from 'node:fs';
-          import { publishDirectoryNoReplace } from 'openclaw/plugin-sdk/file-access-runtime';
+          import { publishDurableDirectoryNoReplace } from 'openclaw/plugin-sdk/file-access-runtime';
           mkdirSync('staged');
           mkdirSync('occupied');
           const { dev, ino } = lstatSync('staged', { bigint: true });
           const expectedIdentity = { dev, ino };
           assert.throws(
-            () => publishDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'occupied', expectedIdentity }),
+            () => publishDurableDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'occupied', expectedIdentity }),
             { code: 'already-exists' },
           );
-          const receipt = publishDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'published', expectedIdentity });
+          const receipt = publishDurableDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'published', expectedIdentity });
           assert.equal(receipt.status, 'published');
           assert.deepEqual(receipt.identity, expectedIdentity);
           NODE
 
       - name: Retain candidate package and source receipt
+        if: ${{ !cancelled() && steps.runtime-package.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: nas-runtime-package-${{ inputs.runtime_source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ steps.installed-sdk.outcome == 'success' && 'nas-runtime-package' || 'nas-runtime-diagnostic' }}-${{ inputs.runtime_source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             artifacts/nas-runtime-package/openclaw-current.tgz
             artifacts/nas-runtime-package/package-candidate.json
