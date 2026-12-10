@@ -436,6 +436,7 @@ jobs:
           set -euo pipefail
           [[ "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ ]]
           [[ "$PUBLISH" == "false" ]]
+          [[ "$GITHUB_REF" == "refs/heads/main" && "$SOURCE_SHA" == "$GITHUB_SHA" ]]
 
       # Keep tooling separate from the selected runtime. The resolver verifies
       # branch reachability and builds that exact source in a detached worktree.
@@ -459,7 +460,7 @@ jobs:
           SOURCE_SHA: ${{ inputs.runtime_source_sha }}
         run: |
           set -euo pipefail
-          node scripts/resolve-openclaw-package-candidate.mjs \
+          node --import tsx scripts/resolve-openclaw-package-candidate.mts \
             --source ref --package-ref "$SOURCE_SHA" \
             --output-dir artifacts/nas-runtime-package \
             --output-name openclaw-current.tgz \
@@ -474,6 +475,35 @@ jobs:
           if (receipt.sha256 !== sha256) throw new Error('runtime archive mismatch');
           console.log(JSON.stringify({ status: 'runtime-packaged', releaseQualified: false,
             sourceSha: receipt.packageSourceSha, sha256, version: receipt.version }));
+          NODE
+
+      - name: Verify the bundled filesystem publication helper
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          trap 'rm -rf "$stage"' EXIT
+          tar -xzf artifacts/nas-runtime-package/openclaw-current.tgz -C "$stage" \
+            package/node_modules/@openclaw/fs-safe
+          cmp node_modules/@openclaw/fs-safe/dist/publish-directory.js \
+            "$stage/package/node_modules/@openclaw/fs-safe/dist/publish-directory.js"
+          npm install --prefix "$stage" --install-strategy=nested --omit=dev \
+            --ignore-scripts --no-audit --no-fund "$PWD/artifacts/nas-runtime-package/openclaw-current.tgz"
+          cd "$stage"
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { lstatSync, mkdirSync } from 'node:fs';
+          import { publishDirectoryNoReplace } from 'openclaw/plugin-sdk/file-access-runtime';
+          mkdirSync('staged');
+          mkdirSync('occupied');
+          const { dev, ino } = lstatSync('staged', { bigint: true });
+          const expectedIdentity = { dev, ino };
+          assert.throws(
+            () => publishDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'occupied', expectedIdentity }),
+            { code: 'already-exists' },
+          );
+          const receipt = publishDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'published', expectedIdentity });
+          assert.equal(receipt.status, 'published');
+          assert.deepEqual(receipt.identity, expectedIdentity);
           NODE
 
       - name: Retain candidate package and source receipt

@@ -1,8 +1,3 @@
-/**
- * Shared media generation list/status actions.
- *
- * Builds provider list output, active-task status, and duplicate-guard responses for image/video/music tools.
- */
 import {
   listMediaGenerationProviderModels,
   synthesizeMediaGenerationCatalogEntries,
@@ -11,12 +6,62 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { getProviderEnvVarsCore } from "../../secrets/provider-env-vars.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
-import { isCapabilityProviderConfigured } from "./media-tool-shared.js";
+import type { AnyAgentTool } from "./common.js";
+import { isCapabilityProviderConfiguredAsync, resolveGenerateAction } from "./media-tool-shared.js";
+import { prepareToolAuthProfileStore } from "./model-config.helpers.js";
 
-type MediaGenerateActionResult = {
+export type MediaGenerateActionResult = {
   content: Array<{ type: "text"; text: string }>;
   details: Record<string, unknown>;
 };
+
+type MediaGenerateProviderAuth = {
+  workspaceDir?: string;
+  agentDir?: string;
+  authStore?: AuthProfileStore;
+};
+
+export function createMediaGenerateExecute(params: {
+  options?: Parameters<typeof prepareToolAuthProfileStore>[0] & {
+    workspaceDir?: string;
+    agentSessionKey?: string;
+    requesterAgentId?: string;
+  };
+  customAction?: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<MediaGenerateActionResult> | undefined;
+  list: (
+    auth: MediaGenerateProviderAuth,
+  ) => MediaGenerateActionResult | Promise<MediaGenerateActionResult>;
+  status: (sessionKey?: string, agentId?: string) => Promise<MediaGenerateActionResult>;
+  generate: (
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<MediaGenerateActionResult>;
+}): AnyAgentTool["execute"] {
+  return async (_toolCallId, rawArgs: Record<string, unknown>, signal) => {
+    const args = rawArgs;
+    const customResult = params.customAction?.(args, signal);
+    if (customResult !== undefined) {
+      return customResult;
+    }
+    const action = resolveGenerateAction(args);
+    const options = params.options;
+    if (action === "list") {
+      const authStore = await prepareToolAuthProfileStore(options);
+      signal?.throwIfAborted();
+      return params.list({
+        workspaceDir: options?.workspaceDir,
+        agentDir: options?.agentDir,
+        authStore,
+      });
+    }
+    return action === "status"
+      ? params.status(options?.agentSessionKey, options?.requesterAgentId)
+      : params.generate(args, signal);
+  };
+}
 
 type TaskStatusTextBuilder<Task> = (task: Task, params?: { duplicateGuard?: boolean }) => string;
 type MediaGenerateTaskStatusParams<Task> = {
@@ -32,20 +77,10 @@ type MediaGenerateProvider = {
   defaultModel?: string;
   models?: readonly string[];
   capabilities: unknown;
+  capabilitiesByModel?: Readonly<Record<string, unknown>>;
   catalogByModel?: Readonly<Record<string, { capabilities?: unknown; modes?: readonly string[] }>>;
   isConfigured?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => boolean;
-};
-
-type MediaGenerateListProviderDetails<TProvider extends MediaGenerateProvider> = {
-  id: string;
-  label?: string;
-  defaultModel?: string;
-  models: string[];
-  modes: string[];
-  configured: boolean;
-  authEnvVars: string[];
-  capabilities: TProvider["capabilities"];
-  catalog: ReturnType<typeof synthesizeMediaGenerationCatalogEntries<TProvider["capabilities"]>>;
+  isConfiguredAsync?: (ctx: { cfg?: OpenClawConfig; agentDir?: string }) => Promise<boolean>;
 };
 
 type MediaGenerateCapabilitySummaryOptions = {
@@ -53,11 +88,34 @@ type MediaGenerateCapabilitySummaryOptions = {
   includeModes?: boolean;
 };
 
-/** Common tool result shape for media generation list/status actions. */
-export type { MediaGenerateActionResult };
+export function createMediaGenerateProviderListAction<T extends MediaGenerateProvider>(
+  params: Pick<
+    Parameters<typeof createMediaGenerateProviderListActionResult<T>>[0],
+    "kind" | "emptyText" | "listModes" | "summarizeCapabilities"
+  > & { listProviders: (params: { config?: OpenClawConfig }) => T[] },
+) {
+  return (config?: OpenClawConfig, options?: MediaGenerateProviderAuth) =>
+    createMediaGenerateProviderListActionResult({
+      ...params,
+      ...options,
+      cfg: config,
+      providers: params.listProviders({ config }),
+    });
+}
 
-/** Builds a provider list result with config/auth status and synthetic catalog entries. */
-export function createMediaGenerateProviderListActionResult<
+/**
+ * Snapshots provider metadata into plain JSON values so list results stay
+ * serializable after plugin provider resources are released. Plugin-bound
+ * proxies reject later reads once their consumer closes, and structuredClone
+ * cannot materialize them; the JSON round-trip also drops non-JSON values that
+ * would otherwise break later serialization.
+ */
+function snapshotProviderMetadata<T>(value: T): T {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- Plugin-bound proxies cannot be materialized by structuredClone; the JSON round-trip is the serialization contract.
+  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T); // SAFETY: JSON round-trip preserves the JSON-serializable subset of T's shape.
+}
+
+export async function createMediaGenerateProviderListActionResult<
   TProvider extends MediaGenerateProvider,
 >(params: {
   kind: MediaGenerationCatalogKind;
@@ -73,7 +131,7 @@ export function createMediaGenerateProviderListActionResult<
     options?: MediaGenerateCapabilitySummaryOptions,
   ) => string;
   formatAuthHint?: (provider: { id: string; authEnvVars: readonly string[] }) => string | undefined;
-}): MediaGenerateActionResult {
+}): Promise<MediaGenerateActionResult> {
   if (params.providers.length === 0) {
     return {
       content: [{ type: "text", text: params.emptyText }],
@@ -81,8 +139,8 @@ export function createMediaGenerateProviderListActionResult<
     };
   }
 
-  const providerDetails: Array<MediaGenerateListProviderDetails<TProvider>> = params.providers.map(
-    (provider) => {
+  const providerDetails = await Promise.all(
+    params.providers.map(async (provider) => {
       const modes = params.listModes(provider);
       const models = listMediaGenerationProviderModels(provider);
       return {
@@ -91,7 +149,7 @@ export function createMediaGenerateProviderListActionResult<
         ...(provider.defaultModel ? { defaultModel: provider.defaultModel } : {}),
         models,
         modes,
-        configured: isCapabilityProviderConfigured({
+        configured: await isCapabilityProviderConfiguredAsync({
           providers: params.providers,
           provider,
           cfg: params.cfg,
@@ -101,6 +159,9 @@ export function createMediaGenerateProviderListActionResult<
         }),
         authEnvVars: getProviderEnvVarsCore(provider.id),
         capabilities: provider.capabilities,
+        ...(provider.capabilitiesByModel
+          ? { capabilitiesByModel: provider.capabilitiesByModel }
+          : {}),
         // Catalog entries are generated for model browser/search without invoking provider code.
         catalog: synthesizeMediaGenerationCatalogEntries({
           kind: params.kind,
@@ -108,28 +169,32 @@ export function createMediaGenerateProviderListActionResult<
           modes,
         }),
       };
-    },
+    }),
   );
 
   const lines = providerDetails.flatMap((details, index) => {
-    const provider = params.providers.at(index);
-    if (!provider) {
-      return [];
-    }
-    const authHints = getProviderEnvVarsCore(provider.id);
+    const provider = params.providers[index]!;
+    const authHints = details.authEnvVars;
     const capabilities = params.summarizeCapabilities(provider);
     const modelLine = details.models.length > 0 ? details.models.join(", ") : "unknown";
     const authHint =
       params.formatAuthHint?.({ id: details.id, authEnvVars: authHints }) ??
       (authHints.length > 0 ? `set ${authHints.join(" / ")} to use ${details.id}/*` : undefined);
     const modelCapabilityLines = details.catalog.flatMap((entry) => {
-      if (!provider.catalogByModel?.[entry.model]) {
+      const hasCatalogOverride = Boolean(
+        provider.catalogByModel && Object.hasOwn(provider.catalogByModel, entry.model),
+      );
+      const hasCapabilitiesOverride = Boolean(
+        provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
+      );
+      if (!hasCatalogOverride && !hasCapabilitiesOverride) {
         return [];
       }
       const modelProvider = {
         ...provider,
         capabilities: entry.capabilities ?? provider.capabilities,
-      } as TProvider;
+        capabilitiesByModel: undefined,
+      };
       const modelCapabilities = params.summarizeCapabilities(modelProvider, {
         modes: entry.modes,
         includeModes: false,
@@ -153,12 +218,11 @@ export function createMediaGenerateProviderListActionResult<
     content: [{ type: "text", text: lines.join("\n") }],
     details: {
       kind: params.kind,
-      providers: providerDetails,
+      providers: providerDetails.map(snapshotProviderMetadata),
     },
   };
 }
 
-/** Formats a selected task without reading its store again. */
 export function createMediaGenerateTaskStatusResult<Task>(
   params: Omit<MediaGenerateTaskStatusParams<Task>, "findActiveTask"> & { activeTask?: Task },
 ): MediaGenerateActionResult {
@@ -174,7 +238,6 @@ export function createMediaGenerateTaskStatusResult<Task>(
       };
 }
 
-/** Creates status and duplicate-guard actions from one media-task owner. */
 export function createMediaGenerateTaskActions<Task>(
   params: MediaGenerateTaskStatusParams<Task> & {
     findDuplicateTask: (
@@ -200,7 +263,6 @@ export function createMediaGenerateTaskActions<Task>(
   };
 }
 
-/** Builds duplicate-guard status output for a media generation task type. */
 export async function createMediaGenerateDuplicateGuardResult<Task>(params: {
   sessionKey?: string;
   prompt?: string;

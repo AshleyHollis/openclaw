@@ -13,10 +13,13 @@ source SHAs, build runs, and immutable digests. Use feature-branch builds for PR
 checks, and use the same qualified main-built artifacts for rehearsal and
 cutover. Include these requirements in prompts that hand off release work.
 
-The current source integration is based on upstream tag `v2026.9.6` at commit
+The historical overlay below is based on upstream tag `v2026.9.6` at commit
 `eb377ac59e6c9fd6c7705028034812becf00271b`. The retained downstream delta was
 replayed from the verified private patch with SHA-256
 `7B9951041B9B02C610D105BF2F3A5216294E80D221E5DB95454A8AD57F6DAE17`.
+Use its manifests and workflows to reproduce that release family. Current
+Life production images use the protected Upgrade Control release owner and
+its independently reviewed source and artifact admissions.
 
 The workflow is intentionally split into three trust boundaries:
 

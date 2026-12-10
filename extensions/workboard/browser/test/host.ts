@@ -63,7 +63,6 @@ export function createWorkboardTestHost() {
         return { refresh: vi.fn(async () => publish()), dispose: vi.fn() };
       }),
       open: vi.fn(),
-      openChat: vi.fn(),
       create: vi.fn(async () => null),
       patch: vi.fn(async () => undefined),
     },
@@ -112,18 +111,20 @@ export function createWorkboardTestHost() {
       mountDashboard: () => {
         throw new Error("This test did not install DOM components");
       },
-      mountFileExplorer: () => {
-        throw new Error("This test did not install DOM components");
-      },
     },
     ui: {
       invalidate: vi.fn(),
       registerPage: register("page"),
       registerNavigation: register("navigation"),
+      pinNavigation: vi.fn(),
+      unpinNavigation: vi.fn(),
+      isNavigationPinned: vi.fn(() => false),
       registerPanel: register("panel"),
+      openPanel: vi.fn(),
       registerAction: register("action"),
       registerAccessory: register("accessory"),
       registerWidget: register("widget"),
+      registerInlineView: register("inline"),
       registerReplacement: register("replacement"),
       selectReplacement: vi.fn(),
     },
