@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type * as ChannelOperatorAuthority from "../gateway/channel-operator-authority.js";
 import {
   withArtifactPreservingStateReads,
   withSynchronousArtifactPreservingStateSnapshot,
@@ -52,7 +53,11 @@ export async function createManagedUpdateRequesterAuthority(
   requester: UpdateRequester,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<UpdateRequesterAuthority> {
-  return captureManagedUpdateRequester(requester, env, (auth) => auth.resolveCommandOwnerAuthority);
+  return captureManagedUpdateRequester(
+    requester,
+    env,
+    (auth) => auth.resolveChannelOperatorAdminAuthority,
+  );
 }
 
 /** Reconstruct delegated authority from the source recorded by the original admission. */
@@ -67,7 +72,7 @@ export function createDelegatedUpdateRequesterAuthority(
     : captureManagedUpdateRequester(
         requester,
         env ?? process.env,
-        (auth) => auth.resolveCommandOwnerAuthority,
+        (auth) => auth.resolveChannelOperatorAdminAuthority,
         { projectDoctorConfig: true },
       );
 }
@@ -80,7 +85,7 @@ export async function prepareUpdateRequesterIdentity(
   const identity = await captureManagedUpdateRequester(
     requester,
     env,
-    (auth) => auth.resolveUpdateRequesterIdentityAuthority,
+    (auth) => auth.resolveUpdateChannelOperatorAdminIdentityAuthority,
   );
   return Object.freeze({
     requester: identity.requester,
@@ -127,10 +132,10 @@ async function captureManagedUpdateRequester(
   env: NodeJS.ProcessEnv,
   selectResolver: (
     auth: Pick<
-      typeof import("../auto-reply/command-auth.js"),
-      "resolveCommandOwnerAuthority" | "resolveUpdateRequesterIdentityAuthority"
+      typeof ChannelOperatorAuthority,
+      "resolveChannelOperatorAdminAuthority" | "resolveUpdateChannelOperatorAdminIdentityAuthority"
     >,
-  ) => typeof import("../auto-reply/command-auth.js").resolveCommandOwnerAuthority,
+  ) => typeof ChannelOperatorAuthority.resolveChannelOperatorAdminAuthority,
   options: { projectDoctorConfig?: boolean } = {},
 ): Promise<UpdateRequesterAuthority> {
   // Released drivers knew only configured owners. They must not acquire a newly linked profile
@@ -142,16 +147,17 @@ async function captureManagedUpdateRequester(
       const authorityEnv = { ...env };
       const target = resolveInstallationTarget(authorityEnv);
       const [
+        { captureCommandOwnerIdentity, isConfiguredCommandOwner },
         {
-          isConfiguredCommandOwner,
-          resolveCommandOwnerAuthority,
-          resolveUpdateRequesterIdentityAuthority,
+          resolveChannelOperatorAdminAuthority,
+          resolveUpdateChannelOperatorAdminIdentityAuthority,
         },
         { readCurrentConfigForPolicyCheck },
         { ensureCliPluginRegistryLoaded },
         { PluginLoadFailureError },
       ] = await Promise.all([
-        import("../auto-reply/command-auth.js"),
+        import("../auto-reply/command-owner-facts.js"),
+        import("../gateway/channel-operator-authority.js"),
         // Keep synchronous authority checks on the reader loaded at admission.
         import("../config/io.js"),
         import("../cli/plugin-registry-loader.js"),
@@ -162,6 +168,9 @@ async function captureManagedUpdateRequester(
             import("../commands/doctor/legacy-config-repair.js"),
             import("../plugins/doctor-contract-registry.js"),
             import("../plugins/plugin-setup-module.js"),
+            import("../commands/doctor-automatic-heartbeat-repair.js"),
+            import("../commands/doctor-heartbeat-legacy.js"),
+            import("../config/validation.js"),
           ])
         : undefined;
       const readCurrentConfig = () =>
@@ -173,7 +182,8 @@ async function captureManagedUpdateRequester(
                 if (!isRecord(snapshot.parsed)) {
                   return undefined;
                 }
-                const [repair, registry, setup] = doctor;
+                const [repair, registry, setup, heartbeatRepair, heartbeatLegacy, validation] =
+                  doctor;
                 // Doctor defers repairs of plugins whose source is unavailable, such as during a
                 // pending state migration. Plan the same way: owners are core config.
                 const deferred: string[] = [];
@@ -184,7 +194,22 @@ async function captureManagedUpdateRequester(
                           repair.planLegacyConfigForUpdateChannel(snapshot),
                         )
                       : repair.planLegacyConfigForUpdateChannel(snapshot);
-                    return plan?.changes.length ? plan.config : undefined;
+                    if (plan?.changes.length) {
+                      return plan.config;
+                    }
+                    // Heartbeat retirement stays Doctor-owned and out of the update-channel
+                    // migration chain; project it read-only so owners survive the policy read.
+                    const migrated = heartbeatRepair.normalizeHeartbeatRepairSource(snapshot);
+                    const projected = heartbeatLegacy.tryProjectRetiredHeartbeatConfig(
+                      migrated.sourceConfig,
+                    );
+                    if (projected && !isDeepStrictEqual(projected, snapshot.sourceConfig)) {
+                      const validated = validation.validateConfigObjectRawWithPlugins(projected);
+                      if (validated.ok) {
+                        return validated.config;
+                      }
+                    }
+                    return undefined;
                   } catch (error) {
                     if (
                       !(error instanceof setup.PluginSetupPreparationRequiredError) ||
@@ -205,7 +230,7 @@ async function captureManagedUpdateRequester(
         config: readCurrentConfig(),
       }).catch((error: unknown) => {
         // Post-install Doctor runs these migrations, so their channel plugins cannot load before
-        // its authority check. Owner matching then uses bundled channel metadata (#178291).
+        // its authority check. Owner matching then uses bundled channel metadata.
         if (!(error instanceof PluginLoadFailureError && error.onlyPendingStateMigrations)) {
           throw error;
         }
@@ -216,12 +241,15 @@ async function captureManagedUpdateRequester(
       const authority =
         authorizationSource === "configured-owner"
           ? undefined
-          : selectResolver({
-              resolveCommandOwnerAuthority,
-              resolveUpdateRequesterIdentityAuthority,
-            })(readCurrentConfig(), admittedRequester, {
-              env: authorityEnv,
-            });
+          : captureCommandOwnerIdentity(
+              readCurrentConfig(),
+              admittedRequester,
+              { env: authorityEnv },
+              selectResolver({
+                resolveChannelOperatorAdminAuthority,
+                resolveUpdateChannelOperatorAdminIdentityAuthority,
+              }),
+            );
       return Object.freeze({
         requester: admittedRequester,
         isCurrent: () =>

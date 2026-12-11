@@ -1,4 +1,5 @@
 import type { JSX } from "@solidjs/web";
+import { Show } from "solid-js";
 import type { GatewayControlUiPluginTab } from "../api/gateway.ts";
 import {
   isPluginsHubRoute,
@@ -62,6 +63,13 @@ export function renderSidebarNavLink(params: {
         {params.icon}
       </span>
       <span class="nav-item__text">{params.label}</span>
+      <Show when={params.indicator}>
+        <span
+          class="sidebar-automations__failed"
+          style="position:absolute;inset-block-start:5px;inset-inline-end:5px;margin:0"
+          aria-hidden="true"
+        />
+      </Show>
     </a>
   );
 }

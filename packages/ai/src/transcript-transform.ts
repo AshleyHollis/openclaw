@@ -1,4 +1,13 @@
-import { DEFAULT_MISSING_TOOL_RESULT_TEXT } from "@openclaw/llm-core/types";
+import {
+  DEFAULT_MISSING_TOOL_RESULT_TEXT,
+  escapeRuntimeContextFooter,
+  getRuntimeContextDataRanges,
+  RUNTIME_CONTEXT_HEADER,
+  hasLegacyRuntimeContextEnvelope,
+  isRuntimeContextMessage,
+  labelRuntimeContextContent,
+  setRuntimeContextDataRanges,
+} from "@openclaw/llm-core/types";
 import { isImageWithMediaPayload } from "./media-payload.js";
 import { prepareModelBoundThinkingReplay } from "./providers/anthropic-model-contract.js";
 import {
@@ -14,10 +23,38 @@ import type {
   Model,
   TextContent,
   ToolCall,
+  UserMessage,
 } from "./types.js";
 
 const NON_VISION_USER_IMAGE_PLACEHOLDER = "(image omitted: model does not support images)";
 const NON_VISION_TOOL_IMAGE_PLACEHOLDER = "(tool image omitted: model does not support images)";
+
+/** Project saved runtime system updates with the common runtime-context framing. */
+export function projectLegacyRuntimeContextMessage(message: UserMessage): UserMessage {
+  if (!message.operatorMessage || !isRuntimeContextMessage(message)) {
+    return message;
+  }
+  const text =
+    typeof message.content === "string"
+      ? message.content
+      : message.content.map((block) => block.text).join("");
+  const alreadyFramed = hasLegacyRuntimeContextEnvelope(text);
+  const projected = {
+    ...message,
+    content: alreadyFramed ? message.content : labelRuntimeContextContent(message.content),
+  };
+  delete projected.operatorMessage;
+  const ranges = getRuntimeContextDataRanges(message);
+  if (ranges && !alreadyFramed) {
+    const projectOffset = (offset: number) =>
+      RUNTIME_CONTEXT_HEADER.length + 1 + escapeRuntimeContextFooter(text.slice(0, offset)).length;
+    setRuntimeContextDataRanges(
+      projected,
+      ranges.map(({ start, end }) => ({ start: projectOffset(start), end: projectOffset(end) })),
+    );
+  }
+  return projected;
+}
 
 function replaceImagesWithPlaceholder(
   content: (TextContent | ImageContent)[],
@@ -110,6 +147,7 @@ export function transformMessages<TApi extends Api>(
   messages: Message[],
   model: Model<TApi>,
   normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantHistoryMessage) => string,
+  toolResultOrder: "adjacent" | "recorded" = "adjacent",
 ): Message[] {
   const toolCallIdMap = new Map<string, string>();
   const thinkingReplay = prepareModelBoundThinkingReplay(model);
@@ -118,7 +156,7 @@ export function transformMessages<TApi extends Api>(
   const asyncOwners = new Map<string, AssistantHistoryMessage>();
   const relocated = new Map<AssistantHistoryMessage, Message[]>();
   const movedResults = new Set<Message>();
-  for (const message of messages) {
+  for (const message of toolResultOrder === "adjacent" ? messages : []) {
     if (message.role === "assistant") {
       const sameModel =
         message.provider === model.provider &&
@@ -185,6 +223,9 @@ export function transformMessages<TApi extends Api>(
     if (message.content == null) {
       message = { ...message, content: [] };
     }
+    if (message.role === "user") {
+      message = projectLegacyRuntimeContextMessage(message);
+    }
     if (message.role === "assistant") {
       const failedReplay = resolveFailedAssistantReplay(message, { pairingAware: false });
       message = transformAssistant(
@@ -211,7 +252,7 @@ export function transformMessages<TApi extends Api>(
         }
         // Rebuilt replay results retain their owner's time, including delayed async calls.
         const pending = { call: block, timestamp: message.timestamp ?? 0 };
-        if (block.async) {
+        if (block.async || toolResultOrder === "recorded") {
           pendingAsyncCalls.set(block.id, pending);
           return [];
         }

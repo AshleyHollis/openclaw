@@ -14,7 +14,7 @@ import {
   installationTargetEnv,
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../infra/installation-target-context.js";
-import { omitGatewayAgentCliPath } from "../infra/openclaw-cli-shim.js";
+import { omitGatewayAgentCliPath, omitGatewayIdentityEnv } from "../infra/openclaw-cli-shim.js";
 import { OPENCLAW_CLI_ENV_VAR, buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
 import { mergeProcessEnv, resolveEnvironmentValue } from "../infra/process-env.js";
 import {
@@ -228,6 +228,7 @@ export function resolveExecPreparedRunEnvironment(defaults?: ExecToolDefaults) {
         agentId: defaults?.executionAgentId ?? defaults?.agentId ?? "main",
       })),
     localProcessEnv: installationTargetEnv(getInstallationTarget()),
+    localToolEnv: defaults?.preparedLocalToolEnv,
   };
 }
 
@@ -260,6 +261,7 @@ export function createExecRequestPreparation(params: {
       host,
       workdir: execParams.workdir,
       defaultCwd: params.defaults?.cwd,
+      participationRoot: params.defaults?.participationRoot,
       nodeCwd: params.defaults?.nodeCwd,
       sandbox: params.defaults?.sandbox,
     });
@@ -435,6 +437,7 @@ export function resolvePreparedExecEnvironment(params: {
   localGitConfigParameters?: string;
   managedLocalIdentity?: boolean;
   localProcessEnv?: Readonly<Record<string, string>>;
+  localToolEnv?: Readonly<Record<string, string>>;
   scratchEnv?: Record<string, string>;
   warnings: string[];
 }): {
@@ -446,7 +449,7 @@ export function resolvePreparedExecEnvironment(params: {
   if (params.localProcessEnv && params.host !== "gateway") {
     throw new Error(LOCAL_INSTALLATION_TARGET_UNSUPPORTED);
   }
-  const inheritedBaseEnv = coerceEnv(process.env);
+  const inheritedBaseEnv = omitGatewayIdentityEnv(coerceEnv(process.env));
   const executionContext: SystemRunExecutionContext = {
     senderId: normalizeOptionalString(params.channelContext?.sender?.id),
     chatId: normalizeOptionalString(params.channelContext?.chat?.id),
@@ -611,8 +614,15 @@ export function resolvePreparedExecEnvironment(params: {
             .join(" "),
         }
       : undefined;
-  // Prepared values win locally; nodes sanitize their own base env and reject scrub override keys.
-  const executionEnv = mergeProcessEnv([env, preparedEnv, routingEnv, gitPolicyEnv]);
+  // Node-owned tool settings stay on this host. Approval and remote requests carry only
+  // the caller's requested environment and their existing routing/identity fields.
+  const executionEnv = mergeProcessEnv([
+    env,
+    params.host === "gateway" ? params.localToolEnv : undefined,
+    preparedEnv,
+    routingEnv,
+    gitPolicyEnv,
+  ]);
   const forwardedEnv =
     params.host === "node" || !routingEnv ? requestedEnv : { ...requestedEnv, ...routingEnv };
 

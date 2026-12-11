@@ -21,18 +21,21 @@ import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.j
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
+import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
 import type { EmbeddedContextFile } from "../embedded-agent-helpers/context-file.js";
 import {
   detectAndLoadPromptImages,
   detectImageReferences,
+  formatPromptImageHydrationError,
 } from "../embedded-agent-runner/run/images.js";
 import type { MediaImageLayout } from "../embedded-agent-runner/run/prompt-image-metadata.js";
+import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveImageSanitizationLimits } from "../image-sanitization.js";
 import { resolveDefaultModelForAgent } from "../model-selection.js";
 import type { AgentTool } from "../runtime/index.js";
-import { detectRuntimeShell } from "../shell-utils.js";
+import { resolveRuntimeShell } from "../shell-utils.js";
 import { buildConfiguredAgentSystemPrompt } from "../system-prompt-config.js";
 import { buildSystemPromptParams } from "../system-prompt-params.js";
 import type { SilentReplyPromptMode } from "../system-prompt.types.js";
@@ -80,7 +83,7 @@ export function resolveCliRunQueueKey(params: {
   return params.backendId;
 }
 
-export function buildCliAgentSystemPrompt(params: {
+export async function buildCliAgentSystemPrompt(params: {
   preparedTtsPreferences?: import("../../tts/tts-preferences.js").PreparedTtsPreferences;
   requesterProfileId?: string;
   prepareSessionProjectGuidance?: () => Promise<string | undefined>;
@@ -140,7 +143,14 @@ export function buildCliAgentSystemPrompt(params: {
       node: process.version,
       model: params.modelDisplay,
       defaultModel: defaultModelLabel,
-      shell: detectRuntimeShell(),
+      shell: await resolveRuntimeShell({
+        execHost: resolveExecConfigState({
+          cfg: params.config,
+          agentId: params.agentId,
+          sessionKey: params.sessionKey,
+          sessionEntry: params.preparedSessionEntry,
+        }).host,
+      }),
       channel: params.runtimeChannel,
       chatType: params.runtimeChatType,
       capabilities: params.runtimeCapabilities,
@@ -324,12 +334,15 @@ type CliPromptImageInput = {
   imageOrder?: PromptImageOrderEntry[];
   mediaImageLayout?: MediaImageLayout;
   media?: MediaFact[];
+  /** Steered input: its recorded media facts own image hydration. */
+  userTurnTranscriptRecorder?: Pick<UserTurnTranscriptRecorder, "resolveMessage">;
 };
 
 export async function loadCliPromptImages(params: CliPromptImageInput): Promise<ImageContent[]> {
   const imagePrompt = params.imagePrompt ?? params.prompt;
   const needsHydration =
     params.imagePrompt !== undefined ||
+    params.userTurnTranscriptRecorder !== undefined ||
     Boolean(params.media?.length) ||
     Boolean(params.mediaImageLayout) ||
     (!params.images?.length && detectImageReferences(imagePrompt).length > 0);
@@ -342,15 +355,14 @@ export async function loadCliPromptImages(params: CliPromptImageInput): Promise<
         existingImages: params.images,
         imageOrder: params.imageOrder,
         mediaImageLayout: params.mediaImageLayout,
+        userTurnTranscriptRecorder: params.userTurnTranscriptRecorder,
         maxBytes: MAX_IMAGE_BYTES,
         maxDimensionPx: resolveImageSanitizationLimits(params.config).maxDimensionPx,
         localRoots: params.localRoots,
       })
     : undefined;
   if (imageResult?.failedMediaCount) {
-    throw new Error(
-      `failed to hydrate ${imageResult.failedMediaCount} structured image attachment(s) for CLI input`,
-    );
+    throw new Error(formatPromptImageHydrationError(imageResult, "CLI"));
   }
   return imageResult?.images ?? params.images ?? [];
 }

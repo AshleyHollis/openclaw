@@ -540,7 +540,7 @@ export function createPortals(
         incoming.requestedEnvironmentId !== previousPresentation.requestedEnvironmentId ||
         (!incoming.presented && previousPresentation.presented)
       ) {
-        // Native target/visibility intent releases actions before Solid commits the new view.
+        // Release the previous environment read before Solid commits the new view.
         retirePresentation();
       }
       if (presentationPending) {

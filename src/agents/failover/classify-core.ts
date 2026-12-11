@@ -19,12 +19,14 @@ import {
 } from "../embedded-agent-helpers/image-errors.js";
 import { isModelNotFoundErrorMessage } from "../live-model-errors.js";
 import {
+  classifyAuthWrappedTransientHttpStatusReason,
   classifyCoreFailoverReasonFromErrorType,
   classifyFailoverClassificationFromHttpStatus,
   classifyFailoverReasonFrom402Text,
   classifyFailoverReasonFromCode,
   failoverReasonFromClassification,
   inferSignalStatus,
+  isRefusedProviderRoute,
   isClaudeCliAuthError,
   isExactUnknownNoDetailsError,
   isGenericUnknownStreamErrorMessage,
@@ -148,6 +150,10 @@ function classifyFailoverClassificationFromMessage(
   if (leadingStatus?.code !== 429 && isBillingErrorMessage(raw)) {
     return toReasonClassification("billing");
   }
+  const authWrappedTransientReason = classifyAuthWrappedTransientHttpStatusReason(raw);
+  if (authWrappedTransientReason) {
+    return toReasonClassification(authWrappedTransientReason);
+  }
   if (isPeriodicUsageLimitErrorMessage(raw)) {
     return toReasonClassification(isBillingErrorMessage(raw) ? "billing" : "rate_limit");
   }
@@ -230,6 +236,9 @@ export function classifyFailoverSignalCore(
   if (resolveExecutionApprovalFailureMessage(signal.message)) {
     return null;
   }
+  if (signal.errorType === "usage_limit_reached") {
+    return { kind: "reason", reason: "rate_limit", sameModelRetry: false };
+  }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
   const messageClassification = signal.message
@@ -299,6 +308,9 @@ export function classifyFailoverSignalCore(
       }
     }
   }
+  if (isRefusedProviderRoute(providerPluginReason, signal)) {
+    return toReasonClassification("route_unavailable");
+  }
   const tlsCertificateError = inspectTlsCertificateError(signal);
   if (!providerPluginReason && tlsCertificateError && inferredStatus === undefined) {
     return toReasonClassification("tls_certificate");
@@ -342,7 +354,10 @@ export function classifyFailoverSignalCore(
     effectiveMessageClassification,
     signal.status,
     signal.provider,
-    { preserveProviderSignalClassification: providerPluginReason !== null },
+    {
+      preserveProviderSignalClassification: providerPluginReason !== null,
+      details: signal.details,
+    },
   );
   const classification =
     statusClassification ??

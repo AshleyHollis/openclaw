@@ -331,7 +331,10 @@ with attachments to its native row without comparing text.
 `options.promptOrigin` and
 `options.promptContext` belong to that queued input, with the same contracts as the
 initial prompt: deliver its context through the native private context mechanism,
-and never inherit the running turn's origin. The registration lives as long as the run.
+and never inherit the running turn's origin. Set `acceptsImages: true` on the sink
+when the runtime can deliver `options.images` (base64 data and MIME type, in
+order) to the model; otherwise, input with images waits for the next turn. The
+registration lives as long as the run.
 
 A runtime that can end its current turn without closing the session can offer
 `ctx.registerTurnInterrupt({ interrupt })`; `interrupt(reason)` requests a graceful
@@ -465,9 +468,10 @@ Lifecycle events are intentionally separate from this return union so existing
 plugins can continue to match it exhaustively. Use `parseJsonlLifecycleEvent`
 for backend-owned lifecycle records instead.
 
-Tool events describe work the backend already performed. OpenClaw renders and
-summarizes them, but does not treat them as host tool execution, trusted
-diagnostics, loopback correlation, or message-delivery evidence.
+A native tool start gives the running command the same bounded quiet time as
+other tool calls. Report its result with the same call ID to end that allowance.
+OpenClaw displays these events, but does not treat them as host tool execution,
+trusted diagnostics, loopback correlation, or message-delivery evidence.
 
 ### `classifyErrorCode`: backend-native failure details
 

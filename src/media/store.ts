@@ -27,11 +27,12 @@ import { writeSiblingTempFile } from "../infra/sibling-temp-file.js";
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
-import { getMediaDir } from "./store-path.js";
 import {
   isInboundOriginalDirectory,
   withInboundOriginalMutation,
 } from "./inbound-original-custody.js";
+import { getMediaDir } from "./store-path.js";
+import { deleteInboundImageDerivatives } from "./store.image-derivatives.js";
 import { MEDIA_FILE_MODE, SaveMediaSourceError } from "./store.shared.js";
 
 // Keep the public media-runtime SDK export on its existing store path.
@@ -546,7 +547,7 @@ export async function saveMediaBuffer(
   const readScope = captureChannelReadScope();
   readScope?.assertCurrent();
   const relativePath = resolveMediaRelativePath(id, subdir, "writeSavedMediaBuffer");
-  const inboundMediaRoot = await isInboundOriginalDirectory(getMediaDir(), dir)
+  const inboundMediaRoot = (await isInboundOriginalDirectory(getMediaDir(), dir))
     ? getMediaDir()
     : undefined;
   if (readScope || assertCommitAllowed || inboundMediaRoot) {
@@ -676,7 +677,7 @@ async function writeMediaStream(
     const id = buildSavedMediaId({ baseId, ext, originalFilename });
     return { id, size, contentType: mime };
   };
-  const inboundMediaRoot = await isInboundOriginalDirectory(getMediaDir(), dir)
+  const inboundMediaRoot = (await isInboundOriginalDirectory(getMediaDir(), dir))
     ? getMediaDir()
     : undefined;
   let result: Omit<SavedMedia, "path">;
@@ -767,7 +768,7 @@ export async function readMediaBuffer(
 }
 
 /**
- * Deletes a stored attachment through the pinned media root.
+ * Deletes a stored attachment and its image derivatives through the pinned media root.
  * Errors propagate so the caller owns best-effort cleanup policy.
  */
 export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise<void> {
@@ -784,5 +785,8 @@ export async function deleteMediaBuffer(id: string, subdir = "inbound"): Promise
     await withInboundOriginalMutation(mediaRoot, remove);
   } else {
     await remove();
+  }
+  if (subdir === "inbound") {
+    await deleteInboundImageDerivatives(id);
   }
 }

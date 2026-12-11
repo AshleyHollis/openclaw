@@ -11,10 +11,7 @@ import {
   buildAgentRunBlockedUserMessage,
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
-import {
-  isOpenClawSystemUpdateMessage,
-  resolvePendingRuntimeContextReplay,
-} from "../../internal-runtime-context.js";
+import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
 import { agentSessionDeferThresholdCompaction } from "../../sessions/agent-session-types.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
@@ -101,7 +98,6 @@ export async function runEmbeddedAttemptPromptPhase(
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext, inHistorySystemUpdates },
     transport: {
       effectiveAgentTransport,
       effectiveExtraParams,
@@ -138,9 +134,11 @@ export async function runEmbeddedAttemptPromptPhase(
     operation: attempt.operation,
     trigger: attempt.trigger,
   });
+  // The request boundary is our own client compaction. When it does not own this route,
+  // a provider-owned threshold (Anthropic, OpenAI server compaction) defers client
+  // maintenance, never the hard window guard.
   const providerCompactionAtRequestBoundary = requestBoundaryCompaction !== undefined;
   const previousThresholdDeferral = activeSession[agentSessionDeferThresholdCompaction];
-  // Provider-owned thresholds defer client maintenance, never the hard window guard.
   if (
     providerCompactionAtRequestBoundary ||
     (compactionReplayEnabled &&
@@ -237,8 +235,6 @@ export async function runEmbeddedAttemptPromptPhase(
       replaceSessionMessages: (messages) => {
         activeSession.agent.state.messages = messages;
       },
-      appendOnlyRuntimeContext,
-      inHistorySystemUpdates,
       ...(boundaryTimezone ? { boundaryTimezone } : {}),
       includeBoundaryTimestamp,
       isRawModelRun,
@@ -407,19 +403,11 @@ export async function runEmbeddedAttemptPromptPhase(
         tools: activeSession.agent.state.tools,
         pendingPrompt: promptContext.llmBoundaryPromptForPrecheck,
         pendingImageCount: imageResult.images.length,
-        // The SDK replaces the queued reservation at submission. Transient
-        // installation remains separate because that carrier never enters its queue.
-        ...(appendOnlyRuntimeContext ||
-        (promptContext.runtimeContextMessageForCurrentTurn &&
-          isOpenClawSystemUpdateMessage(promptContext.runtimeContextMessageForCurrentTurn))
-          ? {
-              pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
-                messages: activeSession.messages,
-                pendingContextMessages,
-                persistedUserIdempotencyKey: pendingUserIdempotencyKey,
-              }).pendingContextMessages,
-            }
-          : { pendingContextMessages }),
+        pendingQueuedContextMessages: resolvePendingRuntimeContextReplay({
+          messages: activeSession.messages,
+          pendingContextMessages,
+          persistedUserIdempotencyKey: pendingUserIdempotencyKey,
+        }).pendingContextMessages,
         pendingAdditivePrompt: promptContext.isDispatchedCanonicalFallback
           ? undefined
           : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
@@ -448,7 +436,6 @@ export async function runEmbeddedAttemptPromptPhase(
     }
 
     state = await prepareEmbeddedAttemptPromptPreflight({
-      appendOnlyRuntimeContext,
       compactionReplayEnabled,
       providerCompactionAtRequestBoundary,
       contextEnginePromptAuthority: forkHistoryBounded ? "assembled" : contextEnginePromptAuthority,
@@ -493,6 +480,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 config: attempt.config,
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
+                maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
@@ -598,7 +586,6 @@ export async function runEmbeddedAttemptPromptPhase(
         toolResultMaxChars: promptContext.promptToolResultMaxChars,
         transcriptLeafId,
         transcriptPrompt: promptContext.promptForSession,
-        appendOnlyRuntimeContext,
         promptActiveSession,
         toolResultPromptProjectionState,
         trajectoryRecorder,
@@ -611,6 +598,7 @@ export async function runEmbeddedAttemptPromptPhase(
       attempt,
       error,
       handleMidTurnPrecheckRequest,
+      withdrawnYieldMail: preparedStreamRuntime.stream.withdrawnYieldMail,
       markYieldAborted: () => {
         promptState.yieldAborted = true;
         input.state.terminal = mergeAgentRunAttemptTerminal(input.state.terminal, {

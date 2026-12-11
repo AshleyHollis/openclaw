@@ -17,7 +17,7 @@ import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import { MINIMAX_CLI_PROFILE_ID } from "./auth-profiles/constants.js";
 import { isPendingOAuthRefreshFence } from "./auth-profiles/oauth-refresh-marker.js";
-import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.async.js";
 import { loadPersistedAuthProfileStore } from "./auth-profiles/persisted.js";
 import { clearRuntimeAuthProfileStoreSnapshots } from "./auth-profiles/runtime-snapshots.js";
 import { saveAuthProfileStore } from "./auth-profiles/store-runtime.js";
@@ -173,6 +173,7 @@ it("rotates expiring local OAuth on a warm descriptor-only catalog worker", asyn
     expect(result).toMatchObject({
       status: "ok",
       kind: "catalog",
+      ...(modelId === "rotated-oauth-model" ? { oauthRefreshProviders: [PROVIDER_ID] } : {}),
       ...(modelId
         ? { snapshot: { entries: expect.arrayContaining([catalogEntry(modelId)]) } }
         : {}),
@@ -626,7 +627,7 @@ type CatalogCredentialCase = [
   value: string,
   loader?: { authored: string; env?: NodeJS.ProcessEnv; pending?: boolean; resolved?: boolean },
 ];
-it.each<CatalogCredentialCase>([
+it.for<CatalogCredentialCase>([
   ["config", "synthetic-worker-config-key"],
   ["profile", "synthetic-worker-profile-key"],
   [
@@ -637,7 +638,7 @@ it.each<CatalogCredentialCase>([
   ["config", "$PENDING_KEY", { authored: "$PENDING_KEY", pending: true }],
 ])(
   "preserves %s credential %s (%j) through discovery and the writable plan",
-  async (owner, value, loader) => {
+  async ([owner, value, loader], { signal }) => {
     const provider = "worker-secret-fixture";
     const state = await createOpenClawTestState({ label: "catalog-worker-secrets" });
     async function loadConfig(config: OpenClawConfig, env: NodeJS.ProcessEnv) {
@@ -778,7 +779,7 @@ module.exports = {
                 },
                 inspection: { provider, expectedCredential: expectedAuth, failCatalog },
               },
-              { timeoutMs: 30_000 },
+              { signal, onRequest: async () => ({ input: true, timeoutMs: 30_000 }) },
             );
             if (failCatalog) {
               expect(fs.readdirSync(captureDirectory)).toEqual([]);

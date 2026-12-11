@@ -12,7 +12,6 @@ const WORKBOARD_ALL_BOARDS_FILTER = "__all__";
 
 export type WorkboardRouteData = {
   boardFilter: string;
-  cardTarget?: { cardId: string; tenant?: string };
   canonicalLocation?: RouteLocation;
   search: string;
 };
@@ -30,16 +29,9 @@ export function resolveWorkboardRouteLocation(
   const location = workboardRouteLocation(sourceLocation);
   const pathBoardId = workboardBoardIdFromPath(location.pathname, basePath);
   const params = new URLSearchParams(location.search);
-  const cardId = params.get("p.cardId");
-  const tenant = params.get("p.tenant");
-  const cardTarget = cardId ? { cardId, ...(tenant !== null ? { tenant } : {}) } : undefined;
   const hadLegacyBoard = params.has("board");
   if (!pathBoardId && !hadLegacyBoard) {
-    return {
-      boardFilter: WORKBOARD_ALL_BOARDS_FILTER,
-      search: location.search,
-      ...(cardTarget ? { cardTarget } : {}),
-    };
+    return { boardFilter: WORKBOARD_ALL_BOARDS_FILTER, search: location.search };
   }
   const legacyBoardValue = params.get("board")?.trim() ?? "";
   params.delete("board");
@@ -49,7 +41,6 @@ export function resolveWorkboardRouteLocation(
     (isValidWorkboardBoardId(legacyBoardValue) ? legacyBoardValue : WORKBOARD_ALL_BOARDS_FILTER);
   const route: WorkboardRouteData = {
     boardFilter,
-    ...(cardTarget ? { cardTarget } : {}),
     search: search ? `?${search}` : "",
   };
   if (hadLegacyBoard) {

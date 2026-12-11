@@ -202,7 +202,7 @@ export function prepareAgentWirePayload(
     if (notice) {
       // The runtime event still carries the private diagnostic for the failure receipt.
       const facts = projectChatErrorDetail(observation) ?? {};
-      if (notice.source === "host") {
+      if (notice.source !== "provider") {
         delete facts.providerErrorMessagePreview;
       }
       const {
@@ -235,6 +235,17 @@ export function prepareAgentWirePayload(
         data: { ...event.data, result: { ...result, details: liveDetails } },
       };
     }
+  }
+  if (event.stream === "tool" && event.data.phase === "start" && event.data.followsAssistantText) {
+    const { followsAssistantText: _, ...data } = event.data;
+    const buffer = state.resolveBuffer(clientRunId);
+    payload = {
+      ...payload,
+      data:
+        !buffer.suppress && buffer.text
+          ? { ...data, textLengthBeforeTool: buffer.text.length }
+          : data,
+    };
   }
   if (event.stream === "tool" && event.data.phase === "result") {
     const result = readRecord(payload.data.result);

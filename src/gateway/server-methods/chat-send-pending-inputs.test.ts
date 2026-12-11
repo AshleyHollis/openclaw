@@ -1,4 +1,3 @@
-import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayClientInfo } from "../../../packages/gateway-protocol/src/client-info.js";
@@ -21,6 +20,11 @@ import { prepareSqliteScope } from "../../config/sessions/session-accessor.sqlit
 import { readSessionQueuedInputPage } from "../../config/sessions/session-pending-input-history.js";
 import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../../infra/operator-authority-error.js";
+import {
+  GatewayDrainingError,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/session-controller.message-injection.js";
 import { isSessionRunActiveForKey } from "../../sessions/session-controller.queries.js";
 import {
@@ -35,11 +39,7 @@ import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-cata
 import { refusePendingInputCommit } from "../pending-input-commit.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import * as storeLookup from "../session-utils-store-lookup.js";
-import {
-  dispatchInboundMessageMock,
-  installGatewayTestHooks,
-  writeSessionStore,
-} from "../test-helpers.js";
+import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
 import { registerChatCollectedInputReplayCases } from "./chat-send-collected-input-replay.test-support.js";
 import { registerChatHistoryDeliveryCases } from "./chat-send-history-delivery.test-support.js";
@@ -99,27 +99,21 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
-  it("stages a follow-up when authority reads also cover the default state database", async () => {
-    await using fixture = await createBrowserFollowupFixture({ perAgentStore: true });
-    await writeSessionStore({
-      storePath: path.join(
-        process.env.OPENCLAW_STATE_DIR!,
-        "agents",
-        "main",
-        "sessions",
-        "sessions.json",
-      ),
-      agentId: "main",
-      entries: { earlier: { sessionId: "state-dir-session", updatedAt: Date.now() } },
+  it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
+    await using fixture = await createBrowserFollowupFixture();
+    dispatchInboundMessageMock.mockImplementationOnce(async () => {
+      markGatewayRestartDraining();
+      throw new GatewayDrainingError();
     });
-    expectStarted(await fixture.send());
-    const recorder = await fixture.dispatchedRecorder;
-    expect(await pending(fixture)).toMatchObject({
-      total: 1,
-      items: [{ state: "queued", runId: fixture.params.idempotencyKey }],
-    });
-    recorder.finishPendingInput?.("cancelled", "failed");
-    await fixture.finishDispatch();
+    try {
+      expectStarted(await fixture.send());
+      await fixture.finishDispatch();
+      expect((await pending(fixture)).items).toMatchObject([
+        { runId: fixture.params.idempotencyKey, state: "queued" },
+      ]);
+    } finally {
+      resetGatewayWorkAdmission();
+    }
   });
 
   it("retains pending-input custody while retrying a transient post-ACK projection failure", async () => {
@@ -605,7 +599,7 @@ describe("ordinary chat input admission", () => {
         expect(isRpcSourceActive(active)).toBe(false);
         expect(isRpcSourceQueued(active)).toBe(true);
         active.adapter.abortStopReason = "rpc";
-        requestRpcSourceCancellation(active);
+        requestRpcSourceCancellation(active, undefined);
       });
       const respond = await fixture.send();
       expect(fixture.beforeApprove).toHaveBeenCalledOnce();

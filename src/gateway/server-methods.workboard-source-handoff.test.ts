@@ -9,7 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { dispatchGatewayMethod } from "../plugin-sdk/gateway-method-runtime.js";
 import type { GatewayMethodDispatchOptions } from "../plugin-sdk/gateway-method-runtime.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
-import { patchSessionEntry, upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
+import { upsertSessionEntry } from "../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
   readSessionTranscriptVisibleMessageDelta,

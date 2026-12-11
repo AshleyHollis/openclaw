@@ -6,6 +6,8 @@ import { resolveCronStaggerMs } from "./stagger.js";
 import type { CronActiveHours } from "./types-shared.js";
 import type { CronSchedule } from "./types.js";
 
+export const OUTSIDE_CRON_ACTIVE_HOURS = "Outside this automation's active hours";
+
 export function assertCronActiveHours(active: CronActiveHours): void {
   if (
     !/^([01]\d|2[0-3]):[0-5]\d$/.test(active.start) ||
@@ -57,6 +59,15 @@ export function canCronScheduleReachActiveHours(
 ): boolean {
   if (active.start === active.end) {
     return false;
+  }
+  if (schedule.kind === "every" && schedule.everyMs % 86_400_000 === 0) {
+    // Whole days preserve the UTC clock slot. A delayed run can differ from its anchor.
+    return (
+      !sameTimeZone(activeHoursTimezone(active, userTimezone), "UTC") ||
+      isCronWithinActiveHours(active, runAtMs, userTimezone) ||
+      schedule.anchorMs === undefined ||
+      isCronWithinActiveHours(active, schedule.anchorMs, userTimezone)
+    );
   }
   if (schedule.kind !== "cron" || resolveCronStaggerMs(schedule) !== 0) {
     return true;

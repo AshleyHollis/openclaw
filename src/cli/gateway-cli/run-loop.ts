@@ -981,9 +981,9 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       eagerLifecycleRuntime.markGatewayDraining(drainReason);
     }
     shuttingDown = true;
-    gatewayLog.info(`received ${trigger}; ${isRestart ? "restarting" : "shutting down"}`, {
-      blockers: signal === "SIGUSR2" ? createGatewayActiveWorkSnapshot().counts : undefined,
-    });
+    gatewayLog.info(
+      `received ${trigger}; ${isRestart ? "restarting" : "shutting down"}${signal === "SIGUSR2" ? `; blockers=${JSON.stringify(createGatewayActiveWorkSnapshot().blockers)}` : ""}`,
+    );
     if (isRestart) {
       restartTrace.startGatewayRestartTrace("restart.signal.received", [
         ["signal", signal],
@@ -1025,7 +1025,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     updateSuccessor,
     request,
   });
-  // These handlers own SIGINT/SIGTERM now; retire the startup owner in the same turn.
+  // These handlers own the stop signals now; retire the startup owner in the same turn.
   handOffGatewayStartupSignals();
   const releaseRuntimeRecovery = eagerLifecycleRuntime.registerGatewayRuntimeRecovery({
     decision: restartDecision,

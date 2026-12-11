@@ -10,6 +10,7 @@ import type {
   WorkboardSessionsBoardSpec,
 } from "@openclaw/workboard-contract";
 import type { PreparedSessionTranscriptSourceAdmission } from "openclaw/plugin-sdk/session-transcript-runtime";
+import type { SessionReferenceEdits } from "./sessions-board-references.js";
 
 /**
  * Guard the first accepted write (including CAS retries), then allow its settlement.
@@ -64,7 +65,11 @@ export type WorkboardSessionPlacementWrite = WorkboardSessionPlacement & {
 
 export type WorkboardSessionsBoardStore = {
   get(boardId: string): Promise<WorkboardSessionsBoard>;
-  update(boardId: string, patch: unknown): Promise<WorkboardSessionsBoard>;
+  update(
+    boardId: string,
+    patch: unknown,
+    referenceEdits?: SessionReferenceEdits,
+  ): Promise<WorkboardSessionsBoard>;
   listPlacements(boardId: string): Promise<WorkboardSessionPlacement[]>;
   repairPlacements(): Promise<{ placements: number; boards: number }>;
   writePlacement(
@@ -146,6 +151,7 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
     expectedUpdatedAt: number,
     ownerSlot: WorkboardOwnerSlot,
   ): Promise<WorkboardOwnerClaimResult>;
+  findCardIdsByPrefix(prefix: string): Promise<string[]>;
   listCardStatuses(ids: readonly string[]): Promise<Array<{ id: string; status: string }>>;
   listBoardAggregates(): Promise<WorkboardBoardCardAggregate[]>;
   listStatsAggregates(boardId?: string): Promise<WorkboardCardStatsAggregate[]>;

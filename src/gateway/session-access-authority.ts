@@ -10,6 +10,7 @@ import { sessionChanges } from "../sessions/session-row-changes.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import {
   authorizeCurrentOperatorRoleScopes,
   onOperatorRolePolicyChanged,
@@ -334,31 +335,35 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           currentToolPolicy?.sandboxRequired !== toolPolicy?.sandboxRequired ||
           currentToolPolicy?.sandboxed !== toolPolicy?.sandboxed
         ) {
-          denied("The session's current tool policy does not allow this operation.");
+          denied(operatorRefusalText("tool-policy-denies", "run this operation"));
         }
         const sharing = prepareSessionSharing(
           { cfg: params.context.getRuntimeConfig(), client: policyClient },
           {
             aliases: new Set(profile?.aliases ?? []),
             sessionCap: role?.sessions.others,
+            policy: role,
+            memberAccess: (row, identity) =>
+              projection.memberAccess(row.storePath, row.storeKey, identity),
             isMember: (row, identity) =>
               projection.hasMembership(row.storePath, row.storeKey, identity),
           },
         );
         if (params.policy.mode === "read") {
           const cfg = getReadConfig();
-          const currentRole = resolveOperatorRolePolicy(currentReadClient, cfg);
+          const liveRole = resolveOperatorRolePolicy(currentReadClient, cfg);
           if (
             authorizeCurrentOperatorRoleScopes(currentReadClient, cfg) ||
-            (currentRole &&
-              currentRole.agents !== "*" &&
-              !currentRole.agents.includes(target.agentId)) ||
+            (liveRole && liveRole.agents !== "*" && !liveRole.agents.includes(target.agentId)) ||
             !sharing.canReadTarget(current) ||
             !prepareSessionSharing(
               { cfg, client: currentReadClient },
               {
                 aliases: new Set(profile?.aliases ?? []),
-                sessionCap: currentRole?.sessions.others,
+                sessionCap: liveRole?.sessions.others,
+                policy: liveRole,
+                memberAccess: (row, identity) =>
+                  projection.memberAccess(row.storePath, row.storeKey, identity),
                 isMember: (row, identity) =>
                   projection.hasMembership(row.storePath, row.storeKey, identity),
               },
@@ -376,7 +381,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               expectedProfileId: profileId,
               isCreator: sharing.isCreator,
             })) ||
-          sharing.authorizeTarget(current)
+          sharing.authorizeTarget(current, undefined, false)
         ) {
           denied();
         }

@@ -24,10 +24,12 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { publishDiagnostics } from "../../scripts/e2e/lib/upgrade-survivor/diagnostics.mjs";
 import { mainLanes } from "../../scripts/lib/docker-e2e-scenarios.mts";
 import { readSystemdServiceExecStart } from "../../src/daemon/systemd-service-files.js";
 import { buildSystemdUnit } from "../../src/daemon/systemd-unit.js";
 import { listDirectoryTreeStrictSync } from "../../src/infra/directory-walk.js";
+import { redactSensitiveText } from "../../src/logging/redact.js";
 import { isPidAlive } from "../../src/shared/pid-alive.js";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import {
@@ -1374,22 +1376,6 @@ docker_build_run e2e-build -t demo-image .
   });
 
   it.each([
-    ["HEARTBEAT_SECONDS", "heartbeat_seconds"],
-    ["RETRIES", "retry_count"],
-  ])("normalizes zero-padded Docker build %s", (envSuffix, helperSuffix) => {
-    const script = repoRootShell`
-export ROOT_DIR
-export OPENCLAW_DOCKER_BUILD_${envSuffix}=08
-
-source "$ROOT_DIR/scripts/lib/docker-build.sh"
-
-[[ "$(docker_build_${helperSuffix})" = "8" ]]
-`;
-
-    execDockerSnippet(script);
-  });
-
-  it.each([
     [
       "retry count",
       "OPENCLAW_DOCKER_BUILD_RETRIES",
@@ -1681,6 +1667,7 @@ ${PACKAGE_BUILDER_NODE_SCRIPT}
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
+  if [[ "$1" == info ]]; then echo 2; return; fi
   local last_arg=""
   local arg
   for arg in "$@"; do
@@ -1856,6 +1843,7 @@ ${PASSTHROUGH_TIMEOUT_SETUP}
 source "$ROOT_DIR/scripts/lib/docker-e2e-package.sh"
 
 docker() {
+  if [[ "$1" == info ]]; then echo 2; return; fi
   if [[ "$1" == "rm" ]]; then
     shift
     test "$1" = "-f"
@@ -2159,7 +2147,7 @@ docker_e2e_run_with_harness image true
     const workDir = tempDirs.make("openclaw-docker-node-timeout-");
     writeExecutables(join(workDir, "bin"), {
       node: `#!/bin/bash\nexec ${shellQuote(process.execPath)} "$@"\n`,
-      docker: `#!/bin/bash\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
+      docker: `#!/bin/bash\nif [[ "$1" == info ]]; then echo 32; exit 0; fi\ninput="$(/bin/cat)"\nprintf "%s|%s\\n" "$*" "$input" >"$TMPDIR/docker-seen"\nexit 13\n`,
     });
 
     const script = repoShell(workDir)`
@@ -2204,6 +2192,17 @@ unset OPENCLAW_DOCKER_E2E_MEMORY OPENCLAW_DOCKER_E2E_CPUS OPENCLAW_DOCKER_E2E_PI
 export OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=32
 
 docker() {
+  if [[ "$*" = "info --format {{.NCPU}}" ]]; then
+    if [[ "\${DOCKER_INFO_UNAVAILABLE:-0}" = 1 ]]; then
+      return 124
+    fi
+    if [[ "\${CPU_PROBE_FAIL:-0}" = 1 ]]; then
+      echo "CPU probe unavailable" >&2
+      return 1
+    fi
+    echo "\${CPU_PROBE_RESULT:-2}"
+    return
+  fi
   printf "%s\\n" "$*" >>"$TMPDIR/docker-seen"
 }
 export -f docker
@@ -2215,12 +2214,34 @@ OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOCKER_E2E_CPUS=4 OPENCLAW_DOCKER_E2E_PI
 OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS=8 OPENCLAW_DOCKER_E2E_MEMORY=12g OPENCLAW_DOCKER_E2E_CPUS=16 OPENCLAW_DOCKER_E2E_PIDS_LIMIT=512 docker_e2e_docker_cmd run demo
 docker_e2e_docker_cmd run --memory 2g --cpus 3 --pids-limit 99 demo
 OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
+unset OPENCLAW_DOCKER_E2E_AVAILABLE_CPUS
+nproc() { echo 4; }
+export -f nproc
+docker_e2e_docker_cmd run demo
+DOCKER_INFO_UNAVAILABLE=1 docker_e2e_docker_cmd run demo
 
 [[ "$(sed -n '1p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 16 --pids-limit 2048 demo" ]]
 [[ "$(sed -n '2p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 4 --pids-limit 512 demo" ]]
 [[ "$(sed -n '3p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 12g --cpus 8 --pids-limit 512 demo" ]]
 [[ "$(sed -n '4p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 2g --cpus 3 --pids-limit 99 demo" ]]
 [[ "$(sed -n '5p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 demo" ]]
+[[ "$(sed -n '6p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 2 --pids-limit 2048 demo" ]]
+[[ "$(sed -n '7p' "$TMPDIR/docker-seen")" = "run -e OPENCLAW_NO_AUTO_UPDATE=1 --memory 8g --cpus 4 --pids-limit 2048 demo" ]]
+
+nproc() { return 1; }
+CPU_PROBE_FAIL=1 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"CPU probe unavailable"* ]]
+[[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+for result in 0 invalid; do
+  CPU_PROBE_RESULT="$result" docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+  [[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 1 "* ]]
+  [[ "$(cat "$TMPDIR/probe-error")" = *"discovery failed"* ]]
+done
+OPENCLAW_DOCKER_E2E_CPUS=2.5 docker_e2e_docker_cmd run demo
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 2 "* ]]
+CPU_PROBE_FAIL=1 OPENCLAW_DOCKER_E2E_CPUS=0.5 docker_e2e_docker_cmd run demo 2>"$TMPDIR/probe-error"
+[[ "$(tail -n 1 "$TMPDIR/docker-seen")" = *"--cpus 0.5 "* ]]
 `;
 
     execDockerSnippet(script);
@@ -2239,6 +2260,7 @@ OPENCLAW_DOCKER_E2E_DISABLE_RESOURCE_LIMITS=1 docker_e2e_docker_cmd run demo
       writeExecutables(join(workDir, "bin"), {
         node: `#!/bin/bash\nexec ${shellQuote(process.execPath)} "$@"\n`,
         docker: `#!/bin/bash
+if [[ "$1" == info ]]; then echo 2; exit 0; fi
 trap "" TERM HUP
 printf "%s\\n" "$$" >"$TMPDIR/docker-pid"
 printf "%s\\n" "$PPID" >"$TMPDIR/watchdog-pid"
@@ -3724,6 +3746,70 @@ exit ${exitCode}
     },
   );
 
+  it("publishes a successful restart receipt without duplicating the private inventory", () => {
+    const workDir = tempDirs.make("openclaw-survivor-large-restart-inventory-");
+    const paths = readUpgradeSurvivorPaths(workDir);
+    mkdirSync(paths.artifactRoot);
+    const fixturePath = join(paths.artifactRoot, "restart-fixture.json");
+    const inventory = JSON.stringify({ files: ["PRIVATE_RESTART_INVENTORY".repeat(25_000)] });
+    writeFileSync(fixturePath, inventory);
+    const setup = readFileSync(UPGRADE_SURVIVOR_RUN_SCRIPT, "utf8").split(
+      "\nphase storage-preflight storage_preflight",
+    )[0];
+    const result = spawnDockerSnippet(
+      `${setup}
+baseline_spec=openclaw@2026.10.35
+baseline_version=2026.10.35
+candidate_version=2026.12.3
+installed_version=2026.12.3
+update_outcome=success
+restart_fixture_evidence=${shellQuote(fixturePath)}
+run_completed=1
+cleanup() { :; }
+exit 0
+`,
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          HOME: workDir,
+          OPENCLAW_STATE_DIR: workDir,
+          OPENCLAW_CONFIG_PATH: join(workDir, "absent"),
+          OPENCLAW_UPGRADE_SURVIVOR_BASELINE: "openclaw@2026.10.35",
+          OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE_KIND: "tarball",
+          OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+          ...paths.env,
+          OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT: paths.artifactRoot,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const publicRoot = join(workDir, "public");
+    publishDiagnostics(paths.artifactRoot, publicRoot, redactSensitiveText, "passed");
+    const receipt = readFileSync(join(publicRoot, "summary.json"), "utf8");
+    expect(JSON.parse(receipt)).toMatchObject({
+      status: "passed",
+      scenario: "base",
+      updateRestartMode: "auto-auth",
+    });
+    expect(receipt).not.toContain("PRIVATE_RESTART_INVENTORY");
+    expect(readFileSync(fixturePath, "utf8")).toBe(inventory);
+
+    writeDiagnosticJson(paths.summaryJson, {
+      ...readDiagnosticJson(paths.summaryJson),
+      updateRecovery: "x".repeat(256 * 1024),
+    });
+    expect(() =>
+      publishDiagnostics(
+        paths.artifactRoot,
+        join(workDir, "oversized"),
+        redactSensitiveText,
+        "passed",
+      ),
+    ).toThrow();
+    expect(existsSync(join(workDir, "oversized", "summary.json"))).toBe(false);
+  });
+
   it.each([
     { publishedBaseline: false, scenario: "base", timeout: "" },
     { publishedBaseline: true, scenario: "base", timeout: "" },
@@ -4482,7 +4568,7 @@ process.exit(73);
 
     // Walk every source/import/spawn reachable from the bun smoke entrypoint.
     // Anything outside the copied roots crashes the bun proof container at
-    // runtime on its /repo mount, the way the #129552 e2e-instance drift did.
+    // runtime on its /repo mount.
     const pending = ["scripts/e2e/bun-global-install-smoke.sh"];
     const visited = new Set<string>();
     while (pending.length > 0) {

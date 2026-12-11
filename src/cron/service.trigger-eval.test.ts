@@ -415,6 +415,24 @@ describe("cron trigger evaluation", () => {
     expect(h.cron.getJob(job.id)?.state.triggerEvalCount).toBe(1);
   });
 
+  it("keeps an unchanged watcher armed when once is enabled", async () => {
+    const script = "return { fire: trigger.state === undefined, state: 1 }";
+    const h = await createHarness({
+      evaluateCronTrigger: async ({ state }) => evaluated(state === undefined, { state: 1 }),
+    });
+    const job = await h.cron.add(watcher({ trigger: { script }, delivery: { mode: "none" } }));
+    await runWhenDue(h.cron, job.id);
+    expect(readHistory(h.storePath, job.id)).toHaveLength(1);
+
+    await h.cron.update(job.id, { trigger: { script, once: true } });
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)).toMatchObject({
+      enabled: true,
+      state: { triggerState: 1 },
+    });
+    expect(readHistory(h.storePath, job.id)).toHaveLength(1);
+  });
+
   it("appends the fired trigger message to the main payload and history", async () => {
     const h = await createHarness({
       evaluateCronTrigger: async () =>
@@ -492,19 +510,28 @@ describe("cron trigger evaluation", () => {
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
   });
 
-  it("keeps a once watcher and its cursor until required delivery succeeds", async () => {
+  it("disarms after success when only the polling interval changed during the payload", async () => {
+    const pending = await pendingWatcher({ schedule: { kind: "every", everyMs: 30_000 } });
+    await pending.h.cron.update(pending.jobId, { schedule: { kind: "every", everyMs: 45_000 } });
+    await finishWatcherRun({ ...pending, recover: false });
+    const job = pending.h.cron.getJob(pending.jobId);
+    expect(job?.enabled).toBe(false);
+    expect(job?.state.nextRunAtMs).toBeUndefined();
+  });
+
+  it.each([false, true])("retries failed required delivery (once=%s)", async (once) => {
     const sendCronWebhook = vi
       .fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>()
       .mockResolvedValueOnce({ status: "not-delivered", error: "HTTP 503" })
       .mockResolvedValueOnce({ status: "delivered" });
     const h = await createHarness({
-      evaluateCronTrigger: async () => evaluated(true, { state: "seen" }),
+      evaluateCronTrigger: async ({ state }) => evaluated(state !== "seen", { state: "seen" }),
       runIsolatedAgentJob: async () => ({ status: "ok", summary: "new event" }),
       sendCronWebhook,
     });
     const job = await h.cron.add(
       watcher({
-        trigger: { script: "fire", once: true },
+        trigger: { script: "fire", once },
         state: { triggerState: "unseen" },
         delivery: { mode: "webhook", to: "https://example.invalid/hook" },
       }),
@@ -520,10 +547,15 @@ describe("cron trigger evaluation", () => {
     await runWhenDue(h.cron, job.id);
     expect(readHistory(h.storePath, job.id)[0]?.completionStatus).toBe("succeeded");
     expect(h.cron.getJob(job.id)).toMatchObject({
-      enabled: false,
+      enabled: !once,
       state: { triggerState: "seen" },
     });
-    expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+    if (once) {
+      expect(h.cron.getJob(job.id)?.state.nextRunAtMs).toBeUndefined();
+    } else {
+      await runWhenDue(h.cron, job.id);
+      expect(sendCronWebhook).toHaveBeenCalledTimes(2);
+    }
   });
 
   it("keeps a once trigger armed after malformed evaluator output", async () => {
@@ -659,6 +691,22 @@ describe("cron trigger evaluation", () => {
     expect(stored?.state.triggerState).toEqual({ owner: "latest edit" });
     expect(stored?.state.lastTriggerEvalAtMs).toBeUndefined();
     expect(stored?.state.nextRunAtMs).toEqual(expect.any(Number));
+  });
+
+  it("admits the edited interval at its saved time when the old trigger fails", async () => {
+    const { h, jobId, run, resolve } = await pendingEvaluation({
+      schedule: { kind: "every", everyMs: 45_000 },
+    });
+    const edited = await h.cron.update(jobId, {
+      schedule: { kind: "every", everyMs: 30_000 },
+      trigger: { script: "return { fire: false }" },
+    });
+    vi.setSystemTime(Date.now() + 15_000);
+    resolve({ kind: "error", code: "internal_error", error: "old condition failed" });
+    await run;
+
+    vi.setSystemTime(edited.state.nextRunAtMs!);
+    expect(await h.cron.run(jobId, "due")).toEqual({ ok: true, ran: true });
   });
 
   it("reports a missing evaluator as an execution error", async () => {

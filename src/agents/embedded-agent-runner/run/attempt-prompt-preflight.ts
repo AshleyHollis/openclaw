@@ -73,6 +73,7 @@ export async function handleEmbeddedAttemptMidTurnPrecheck(input: {
     route: request.route,
     pressure: request.pressure,
     source: "mid-turn" as const,
+    ...(request.engineCompactionRequested ? { engineCompactionRequested: true as const } : {}),
     ...buildPreflightRecoveryBudgetSnapshot(request),
   };
   const logMidTurnPrecheck = (route: string, extra?: string) => {
@@ -130,7 +131,6 @@ export async function handleEmbeddedAttemptMidTurnPrecheck(input: {
 }
 
 export async function prepareEmbeddedAttemptPromptPreflight(input: {
-  appendOnlyRuntimeContext?: boolean;
   attempt: AttemptPromptPreflightParams &
     Pick<EmbeddedRunAttemptParams, "model" | "runtimePlan" | "authProfileId">;
   compactionReplayEnabled: boolean;
@@ -153,7 +153,6 @@ export async function prepareEmbeddedAttemptPromptPreflight(input: {
 }): Promise<AttemptPromptPreflightState> {
   const { attempt } = input;
   const boundaryOptions = {
-    appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
     ...(input.timezone ? { timezone: input.timezone } : {}),
     ...(input.includeBoundaryTimestamp ? {} : { includeTimestamp: false }),
   };

@@ -32,10 +32,9 @@ export {
   tempFile,
 } from "@openclaw/fs-safe/advanced";
 export { readFileWindowFully } from "@openclaw/fs-safe/advanced";
-export { publishDirectoryNoReplace as publishDurableDirectoryNoReplace } from "@openclaw/fs-safe/atomic";
 export { inspectPathPermissions } from "@openclaw/fs-safe/permissions";
 export { writeFileWindowFully } from "../infra/file-descriptor.js";
-export { openRootFile } from "../infra/boundary-file-read.js";
+export { describeRootFileOpenFailure, openRootFile } from "../infra/boundary-file-read.js";
 export {
   readDurableFilesystemIdentity,
   type DurableFilesystemIdentity,

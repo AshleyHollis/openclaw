@@ -18,12 +18,6 @@ export function normalizeConfig(params: { provider: string; providerConfig: Mode
 
 const AI_STUDIO_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
 
-/**
- * One `google` model ref, two billing routes: the Google AI Ultra plan (OAuth) and a Gemini API
- * key. A plan turn never moves to the paid key, or back, unless the user ordered both
- * (Google: on a daily limit, never silently switch providers). The plan serves only its
- * published model list; every other model needs a Gemini API key.
- */
 export function resolveModelRoutes(
   context: ProviderResolveModelRoutesContext,
 ): ProviderModelRouteResolution | null {
@@ -50,7 +44,7 @@ export function resolveModelRoutes(
       requestTransportOverrides: context.requestTransportOverrides ?? "none",
     }) satisfies ProviderModelRouteCandidate;
   // The plan is served only by Interactions; an API key keeps an authored API (for example
-  // GenerateContent for cachedContent, #189395).
+  // GenerateContent for cachedContent).
   const plan = route("subscription");
   const apiKey = route(
     "api-key",

@@ -1,10 +1,20 @@
+// @vitest-environment jsdom
+
 import type { RouteLocation, RouterHistory } from "@openclaw/uirouter";
+import { render } from "@solidjs/web";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createApplicationRouter, startApplicationRouter } from "../../app-routes.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createApplicationGateway } from "../../test-helpers/application-context.ts";
-import { resolveWorkboardRouteLocation } from "./route-location.ts";
+import type { PluginPageProps } from "../plugin/plugin-page-lifecycle.ts";
+import { resolveWorkboardRouteLocation, type WorkboardRouteData } from "./route-location.ts";
+import { page } from "./route.tsx";
+
+vi.mock("../plugin/plugin-page.tsx", () => ({
+  PluginPage: (props: PluginPageProps) =>
+    JSON.stringify({ pluginId: props.pluginId, tabId: props.tabId, params: props.params }),
+}));
 
 function at(pathname: string, search = "", hash = ""): RouteLocation {
   return { pathname, search, hash };
@@ -125,7 +135,7 @@ it("normalizes an invalid legacy board to the all-boards route", () => {
   });
 });
 
-it("retains the exact card and tenant on a native Workboard link", async () => {
+it("passes an exact native Workboard card and tenant to the mounted plugin page", async () => {
   const fixture = routeFixture();
   await fixture.started;
   const location = at("/ui/workboard/ops", "?p.cardId=fictional-card&p.tenant=fictional");
@@ -134,8 +144,18 @@ it("retains the exact card and tenant on a native Workboard link", async () => {
   fixture.resolve();
   await pending;
   fixture.expectLocation(location);
-  expect(fixture.router.getState().matches[0]?.data).toMatchObject({
-    boardFilter: "ops",
-    cardTarget: { cardId: "fictional-card", tenant: "fictional" },
+
+  const { renderSolid } = await page.component();
+  const container = document.createElement("div");
+  const data = fixture.router.getState().matches[0]?.data as WorkboardRouteData | undefined;
+  const dispose = render(
+    () => renderSolid({ data, loaderPending: false, presented: true }),
+    container,
+  );
+  onTestFinished(dispose);
+  expect(JSON.parse(container.textContent ?? "")).toEqual({
+    pluginId: "workboard",
+    tabId: "workboard",
+    params: { boardId: "ops", cardId: "fictional-card", tenant: "fictional" },
   });
 });

@@ -11,6 +11,7 @@ import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagn
 import type { AssistantHistoryMessage } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import type { ProviderRouteOverridePresence } from "../../../plugin-sdk/provider-model-types.js";
+import { readSourceReplyProgress } from "../../../sessions/session-controller.contracts.js";
 import {
   classifyAgentRunTerminalOutcome,
   projectAgentRunAttemptTerminal,
@@ -62,14 +63,12 @@ import {
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
 import {
-  hasYieldContinuationEvidence,
   resolveIncompleteTurnPayloadText,
   resolveRunLivenessState,
   shouldRetryMissingAssistantTurn,
   TRUNCATED_REPLY_NOTICE_TEXT,
-  YIELD_DIAGNOSTIC_TEXT,
 } from "./incomplete-turn-resolution.js";
-import type { RunEmbeddedAgentInternalParams as TerminalRunParams } from "./internal-params.js";
+import type { SourceReplyRunParams } from "./internal-params.js";
 import { resolveSuccessfulToolNames } from "./run-attempt-result.js";
 import type { createEmbeddedRunSessionPromptState } from "./session-prompt-state.js";
 import {
@@ -96,7 +95,7 @@ type TerminalResolution =
   | { action: "complete"; result: EmbeddedAgentRunResult };
 
 export async function resolveEmbeddedRunTerminal(input: {
-  runParams: TerminalRunParams;
+  runParams: SourceReplyRunParams;
   prepared: ReturnType<typeof prepareEmbeddedRunTerminal>;
   retryState: EmbeddedRunTerminalRetryState;
   attempt: EmbeddedRunAttemptResult;
@@ -190,15 +189,16 @@ export async function resolveEmbeddedRunTerminal(input: {
   const continuationPending =
     hasPendingSessionToolHandoff(runParams.replyOperation) ||
     shouldContinueInteractiveAcceptedSessionSpawns({ attempt, run: runParams });
+  // A pending child or tool handoff still owes this turn's result, even after authored silence.
   const replyRecoverySuppressed =
-    !authoredSilenceRequiresResult &&
-    // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
-    ((replyExpectation === "optional" &&
-      !textToolCallAttempt &&
-      !isRejectedBeforeDispatch(attempt)) ||
-      emptyAssistantReplyIsSilent ||
-      continuationPending ||
-      input.prepared.replyDeliveryState !== "missing");
+    continuationPending ||
+    (!authoredSilenceRequiresResult &&
+      // Optional replies may be silent, but an unexecuted tool attempt is not authored silence.
+      ((replyExpectation === "optional" &&
+        !textToolCallAttempt &&
+        !isRejectedBeforeDispatch(attempt)) ||
+        emptyAssistantReplyIsSilent ||
+        input.prepared.replyDeliveryState !== "missing"));
   const replyRecoveryAllowed = !replyRecoverySuppressed && !settledTurnFinalizationAttempted;
   const [nextReasoningOnlyRetryInstruction, nextEmptyResponseRetryInstruction] =
     replyRecoveryAllowed
@@ -285,15 +285,16 @@ export async function resolveEmbeddedRunTerminal(input: {
       !attempt.lastToolError
         ? MISSING_REPLY_NOTICE_TEXT
         : null));
-  const incompleteTurnReplaySafe = Boolean(
-    incompleteTurnText &&
+  // Both fallback-safe rules (incomplete turn here, failed terminal in completeEmbeddedRun)
+  // read this one list, so a new exclusion cannot miss either.
+  const attemptReplaySafe =
     !terminalInterrupted &&
     !promptError &&
     !attempt.lastToolError &&
     !hasAttemptTerminalState(attempt) &&
     !terminalAssistantError &&
-    !input.replayState.hadPotentialSideEffects,
-  );
+    !input.replayState.hadPotentialSideEffects;
+  const incompleteTurnReplaySafe = Boolean(incompleteTurnText && attemptReplaySafe);
   // Replay safety alone is not a model-capability failure; explicit harness failures retain fallback.
   const incompleteTurnFallbackSafe =
     incompleteTurnReplaySafe &&
@@ -335,6 +336,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     return completeEmbeddedRun({
       ...input,
       continuationPending,
+      attemptReplaySafe,
       incompleteTurnText: MISSING_REPLY_NOTICE_TEXT,
       payloadCount: 0,
       incompleteTurnFallbackSafe,
@@ -367,6 +369,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     return completeEmbeddedRun({
       ...input,
       continuationPending,
+      attemptReplaySafe,
       incompleteTurnText,
       payloadCount: terminalFacts.payloadCount,
       incompleteTurnFallbackSafe,
@@ -401,6 +404,7 @@ export async function resolveEmbeddedRunTerminal(input: {
   return completeEmbeddedRun({
     ...input,
     continuationPending,
+    attemptReplaySafe,
     payloadCount: terminalFacts.payloadCount,
     payloadsForTerminalPath,
     emptyAssistantReplyIsSilent,
@@ -411,6 +415,7 @@ export async function resolveEmbeddedRunTerminal(input: {
 async function completeEmbeddedRun(
   input: Parameters<typeof resolveEmbeddedRunTerminal>[0] & {
     continuationPending: boolean;
+    attemptReplaySafe: boolean;
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
@@ -446,7 +451,16 @@ async function completeEmbeddedRun(
             renderAssistantRequestFailureCopy({ code: errorCode }) ??
             formatErrorMessage(terminalFailure),
           code: errorCode,
-          fallbackSafe: input.incompleteTurnFallbackSafe ?? false,
+          fallbackSafe:
+            input.incompleteTurnFallbackSafe === true ||
+            // A provider failure after partial text is not an answer; another model may
+            // still give one when nothing in this attempt can be repeated or was delivered.
+            (terminalFailed &&
+              input.attemptReplaySafe &&
+              !storageFailureText &&
+              terminalOutcome.stopReason !== "length" &&
+              input.settledTurnFinalizationOutcome === "not-attempted" &&
+              !input.prepared.terminalToolFailure),
           terminalPresentation: input.terminalToolPresentation !== undefined,
         }
       : undefined;
@@ -489,6 +503,7 @@ async function completeEmbeddedRun(
           profileId: input.authProfileId,
           reason: input.assistantProfileFailureReason,
           modelId: input.modelId,
+          message: assistant?.errorMessage,
           retryAfterMs: assistant && buildAssistantFailoverSignal(assistant).retryAfterMs,
         });
       } catch (bookkeepingError) {
@@ -535,9 +550,6 @@ async function completeEmbeddedRun(
     resolveFinalAssistantVisibleText(input.attemptAssistant) !== undefined;
   const isTruncatedPartialReply =
     stopReason === "length" && !hasAttemptTerminalState(input.attempt) && hasPartialAssistantText;
-  // Existing visible payloads already avoid the silent-park symptom. The diagnostic
-  // fills only an otherwise empty yielded turn and must not duplicate visible output.
-  // A length stop delivers partial text, so it is labeled instead of dropped. (#76477)
   const isMissingReplyNotice = isHostMissingReplyNoticeText(input.incompleteTurnText);
   const suppressErrorNotice =
     isMissingReplyNotice && !shouldDeliverMissingReplyNotice(input.runParams);
@@ -572,19 +584,15 @@ async function completeEmbeddedRun(
         ? input.payloadsForTerminalPath
         : input.emptyAssistantReplyIsSilent
           ? retainSilentFinalPayloads(input.payloadsForTerminalPath ?? [])
-          : input.payloadsForTerminalPath?.length
-            ? isTruncatedPartialReply
-              ? [
-                  ...input.payloadsForTerminalPath,
-                  setReplyPayloadMetadata(
-                    { text: TRUNCATED_REPLY_NOTICE_TEXT },
-                    { hostNotice: true },
-                  ),
-                ]
-              : input.payloadsForTerminalPath
-            : input.attempt.yieldDetected && !hasYieldContinuationEvidence(input.attempt)
-              ? [setReplyPayloadMetadata({ text: YIELD_DIAGNOSTIC_TEXT }, { hostNotice: true })]
-              : input.payloadsForTerminalPath;
+          : isTruncatedPartialReply && input.payloadsForTerminalPath?.length
+            ? [
+                ...input.payloadsForTerminalPath,
+                setReplyPayloadMetadata(
+                  { text: TRUNCATED_REPLY_NOTICE_TEXT },
+                  { hostNotice: true },
+                ),
+              ]
+            : input.payloadsForTerminalPath;
   const sourceFinal = input.attempt.messagingToolSourceReplyPayloads?.findLast(
     (payload) => payload.sourceReplyFinal === true && payload.text?.trim(),
   );
@@ -598,6 +606,33 @@ async function completeEmbeddedRun(
         : input.emptyAssistantReplyIsSilent
           ? { disposition: "silent" as const }
           : input.prepared.preparedTerminalReply.terminalReply;
+  let sourceReplyDeliveryState = input.prepared.sourceReplyDeliveryState;
+  const visibleFinal = input.prepared.finalAssistantVisibleText?.trim();
+  if (
+    input.runParams.confirmSourceProgress &&
+    !input.pluginHarnessOwnsTransport &&
+    sourceReplyDeliveryState === "missing" &&
+    input.prepared.replyDeliveryState === "missing" &&
+    input.runParams.sourceReplyDeliveryMode === "automatic" &&
+    !error &&
+    !continuationPending &&
+    !input.intentionalTerminalCompletion &&
+    !input.attempt.yieldDetected &&
+    stopReason === "stop" &&
+    terminalReply.disposition === "visible" &&
+    visibleFinal &&
+    input.prepared.preparedTerminalReply.text.trim() === visibleFinal &&
+    readSourceReplyProgress(input.runParams.replyOperation)?.some(
+      (post) => post.text.trim() === visibleFinal,
+    )
+  ) {
+    // The final, not the progress send, completes this input. Keep the payload for normal
+    // route-aware delivery (including attachments); only the missing-answer notice is retired.
+    sourceReplyDeliveryState = "delivered";
+    if (input.prepared.agentMeta.terminalReceipt) {
+      input.prepared.agentMeta.terminalReceipt.sourceReplyDelivered = true;
+    }
+  }
   return {
     action: "complete",
     result: attachEmbeddedFinalPresentation(input, {
@@ -691,7 +726,7 @@ async function completeEmbeddedRun(
           : {}),
       },
       ...copyAttemptDeliveryState(input.attempt),
-      sourceReplyDeliveryState: input.prepared.sourceReplyDeliveryState,
+      sourceReplyDeliveryState,
     }),
   };
 }

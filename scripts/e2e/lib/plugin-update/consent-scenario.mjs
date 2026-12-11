@@ -65,9 +65,9 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
   async function cli(label, args, { allowFailure = false } = {}) {
     // Full package replacement shares the 900s budget of the corrupt-plugin and
     // channel-switch update lanes, rather than the ordinary 300s CLI budget.
-    const timeout =
-      process.env.OPENCLAW_E2E_COMMAND_TIMEOUT ||
-      (args[0] === "update" && args.includes("--tag") ? "900s" : "300s");
+    const tagIndex = args[0] === "update" ? args.indexOf("--tag") : -1;
+    const updateTarball = tagIndex === -1 ? undefined : args[tagIndex + 1];
+    const timeout = process.env.OPENCLAW_E2E_COMMAND_TIMEOUT || (updateTarball ? "900s" : "300s");
     const stdout = path.join(root, `${label}.stdout`);
     const stderr = path.join(root, `${label}.stderr`);
     const out = fs.openSync(stdout, "w");
@@ -84,7 +84,11 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
         ...args,
       ],
       {
-        env: { ...process.env, OPENCLAW_E2E_COMMAND_TIMEOUT: timeout },
+        env: {
+          ...process.env,
+          OPENCLAW_E2E_COMMAND_TIMEOUT: timeout,
+          ...(updateTarball ? { OPENCLAW_UPDATE_PACKAGE_SPEC: updateTarball } : {}),
+        },
         stdio: ["ignore", out, err],
       },
     );
@@ -432,7 +436,33 @@ export async function runConsentScenario(entry, coreTarball, options = {}) {
           coreUpdateFixtures[1].targetVersion,
           path.join(root, "accepted-terminal.json"),
         );
-        assert.equal(pluginStep.status, "completed", pluginStep.detail);
+        // Boot maintenance cannot inherit permission from a staged update.
+        assert.equal(pluginStep.status, "failed");
+        assert(
+          pluginStep.detail
+            ?.split("\n")
+            .some(
+              (line) => line.includes(pluginId) && line.includes("requires capability consent"),
+            ),
+          pluginStep.detail,
+        );
+        assert.deepEqual(await snapshot("no-boot-permission", 2), repaired);
+        const explicit = await cli("update-accepted-current", [
+          "update",
+          "--tag",
+          acceptedCoreTarball,
+          "--accept-capabilities",
+          "--yes",
+          "--no-restart",
+          "--json",
+        ]);
+        const { pluginStep: explicitStep } = await settlePluginUpdate(
+          entry,
+          JSON.parse(explicit.output),
+          coreUpdateFixtures[1].targetVersion,
+          path.join(root, "accepted-current-terminal.json"),
+        );
+        assert.equal(explicitStep.status, "completed", explicitStep.detail);
       } else {
         assert.equal(acceptedResult.status, "ok", "accepted core update must execute, not skip");
         const installedPackage = JSON.parse(

@@ -28,6 +28,10 @@ redacted. Missing refs and authentication failures stop without retrying.
 Release-tag fetches stay depth-limited when the existing checkout is shallow;
 full-history checkouts retain their history.
 
+The checkout's untracked root-level `.openclaw-launcher` forwarding marker is
+installer metadata, not a local edit. Tracked changes and other non-ignored
+untracked files still prevent installation of an exact commit.
+
 | Script                             | Platform                      | What it does                                                                                                                   |
 | ---------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | [`install.sh`](#installsh)         | macOS / Linux / WSL           | Installs Node if needed, installs OpenClaw via npm (default) or git, can run onboarding.                                       |
@@ -39,6 +43,8 @@ All three accept Node **24.16.0+ on 24.x or 26.1.0+** (24.22.1+/26.12.1+ strongl
 For npm installs, `install.sh` and `install.ps1` query the selected package’s `engines.node` before accepting an existing runtime. A runtime that does not satisfy the target release is upgraded through the normal Node provisioning path. The lookup has a bounded timeout; if npm or package metadata is unavailable, the installers use the Node 24.16.0 / 26.1.0 compatibility floors. A compatible runtime below 24.22.1 on 24.x or 26.12.1 prints a security warning without triggering a download solely for that recommendation. The SQLite capability checks still apply. For git installs, they read `engines.node` from the selected checkout after clone/update and before selecting Node and bootstrapping pnpm. This retains a compatible runtime for main while respecting stricter engine requirements in older refs.
 
 On a fresh host, the installers provision Node/npm first, then query the requested package's engine requirement before installing it. `install.sh --beta` preserves the beta request through that bootstrap, selects the beta once npm is available, and checks that beta's engines. If the beta tag cannot be resolved after npm is available, it falls back to `latest` with a warning.
+
+The shell installers use your user, global, and environment npm settings for registry lookups. A project `.npmrc` does not select the registry. Automatically resolved targets must be published versions. You can still choose an explicit package archive or URL with `--version`.
 
 On macOS, a failed Homebrew bootstrap stops `install.sh` before Node provisioning. Quiet and verbose modes preserve the bootstrap's exit status and error output; neither reports Homebrew success after a failure.
 
@@ -172,7 +178,9 @@ checks also default to five minutes.
     - If its bin directory was missing from the caller's original `PATH`, the final summary keeps the shell setup step visible, prints a shell-specific PATH repair, and uses the quoted executable path for immediate commands. A piped installer cannot change its parent shell's environment.
     - npm-prefix and daemon-status checks use a default five-second timeout; completed checks return without waiting for that deadline.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
-    - For a configured install, refreshes and restarts a loaded gateway service best-effort and runs repair Doctor. Upgrade repair failures are fatal; plugin update failures remain warnings.
+    - Uses the installed CLI’s active config path, including trusted runtime `.env` overrides, to distinguish configured installs from fresh ones. If native service management is skipped for a custom configuration, the installer reports that the service was left unchanged.
+    - For a configured install, runs repair Doctor and refreshes the Gateway service, keeping its recorded `--port`. On Linux, an enabled but inactive service stays stopped. If the installed CLI supports refreshing its files without starting, the installer refreshes them; otherwise it leaves them unchanged. A running service still restarts, and a failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
+    - On macOS and Linux, the service refresh, Doctor, and final restart wait if the replacement Gateway is still migrating its database.
     - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
 
   </Step>
@@ -199,7 +207,7 @@ A mismatched packaged pin fails verification. Published releases that omit
 that file, including `2026.10.1`, use the verified pin from their exact release
 tag and must report the requested version through the generated launcher.
 Custom package specs still require a bundled pin. Re-running with a newer release stages its new pin and re-pins an
-existing Gateway service without resetting configuration.
+existing Gateway service without resetting configuration. A stopped Linux service is re-pinned without starting it if the installed CLI supports file-only refresh.
 These service re-pins leave state and configuration untouched; run Doctor
 separately when you need repairs or migrations.
 If a shell profile cannot be safely updated, installation continues and prints
@@ -272,10 +280,10 @@ The script exits with code `2` for invalid method selection or invalid `--instal
 Existing checkout roots may use a `.git` directory or a `.git` file, including
 linked Git worktrees. All three installers validate the checkout's own commit before
 updating it and refuse incomplete checkouts or nonempty non-repository paths.
-When another worktree owns a requested branch, `install.sh` and `install-cli.sh`
-check out its selected commit detached. For `main`, they begin at the local branch
-and rebase onto `origin/main` only when Git updates are enabled; other branch
-selectors use the fetched `origin` branch.
+For `main`, `install.sh` and `install-cli.sh` begin at the local branch (detached
+if another worktree owns it) and rebase onto `origin/main` only when Git updates
+are enabled. For other branch selectors, they check out the fetched `origin`
+commit detached, leaving local branch refs and any unpushed commits intact.
 These remain moving-branch installs even when `HEAD` is detached.
 
 With `--install-method git`, `install.sh` and `install-cli.sh` accept a full
@@ -286,7 +294,9 @@ replace the requested commit. `--no-git-update` skips rebasing local `main` onto
 `origin/main`, but the installer still fetches `origin/main` when selecting
 that branch. Other branch and tag selectors still contact `origin`, and a
 missing requested commit is still fetched. The install fails if the requested
-object is unavailable or cannot resolve to a commit.
+object is unavailable or cannot resolve to a commit. A commit-pinned install
+also stops if the checkout has local changes, including untracked files. Commit
+or stash those files, or choose a clean checkout with `--git-dir`, then retry.
 
 ### Examples (install.sh)
 
@@ -571,7 +581,7 @@ its existing service-refresh behavior.
   </Step>
   <Step title="Post-install tasks">
     - Adds needed bin directory to user PATH when possible
-    - Refreshes a loaded gateway service best-effort (`openclaw gateway install --force`, then restart)
+    - Refreshes a loaded Gateway service and attempts to restart it, keeping the `--port` recorded in the Scheduled Task
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
 
   </Step>

@@ -5,22 +5,23 @@ import { requestSessionEntryCurrentAdmission } from "../../config/sessions/sessi
 import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
 import { consumeOperatorApprovalAllowOnceInDatabase } from "../../gateway/operator-approval-store.transitions.worker.js";
 import { snapshotFromExecApprovalsDatabase } from "../../infra/exec-approvals-sqlite.js";
-import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
+import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
-import type { DB } from "../../state/openclaw-state-db.generated.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
+import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
@@ -44,6 +45,7 @@ import {
   getCronSchedulerSnapshot,
   installCronSchedulerSnapshot,
 } from "./scheduler-config.worker.js";
+import { getCronStoreKysely } from "./schema.js";
 import { projectCronJobStateThroughStorageCodec } from "./state-codec.js";
 import type { CronAdmittedStoreTransactionHooks } from "./transaction-hooks.types.js";
 
@@ -56,7 +58,7 @@ function hasRetainedCronRun(
   jobId: string,
   hasReceipts: boolean,
 ): boolean {
-  const query = getNodeSqliteKysely<Pick<DB, "cron_run_receipts" | "task_runs">>(db);
+  const query = getCronStoreKysely(db);
   return Boolean(
     (hasReceipts &&
       executeSqliteQueryTakeFirstSync(
@@ -127,7 +129,7 @@ function applyCronReceiptMutation(
     if (current?.state.runningAtMs !== undefined) {
       // Each committed edit must remain distinct when a passive editor observed an older run.
       nextJob.state.runningScheduleChangeId = randomUUID();
-    } else {
+    } else if (!isRecurringTimeSchedule(nextJob.schedule)) {
       delete nextJob.state.runningScheduleChangeId;
     }
   }
@@ -259,6 +261,11 @@ export function mutateCronJobsInWorker(
               throw new CronJobsStoreChangedError(input.storeKey);
             }
           }
+          // Before startup recovery, an edit or a declaration upsert can replace the evidence for this job.
+          const recoveredEnd =
+            expectedCurrent !== undefined &&
+            input.jobMutation.kind !== "remove" &&
+            restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
           if (
             input.jobMutation.kind === "add" &&
@@ -366,7 +373,7 @@ export function mutateCronJobsInWorker(
               ),
               ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
               names: inventory.names,
-              changed: changes.changedIds.size > 0,
+              changed: changes.changedIds.size > 0 || recoveredEnd,
               notifications: plan.notifications,
               logs: plan.logs,
             },

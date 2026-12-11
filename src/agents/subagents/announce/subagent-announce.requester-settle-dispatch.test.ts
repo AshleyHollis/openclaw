@@ -10,6 +10,7 @@ import type { AgentTurnStartRequest } from "../../../gateway/agent-turn/agent-tu
 import { registerChatAbortController } from "../../../gateway/chat-abort.js";
 import { waitForGatewayDispatch } from "../../../gateway/server-in-process-dispatch.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
+import { consumeSubagentCompletionToolHandoff } from "../../../gateway/subagent-completion-tool-handoff.js";
 import { getAgentEventLifecycleGeneration } from "../../../infra/agent-events.js";
 import { GatewayOperatorAccessUnavailableError } from "../../../infra/operator-authority-error.js";
 import {
@@ -24,10 +25,14 @@ import { rpcSourceTesting } from "../../../sessions/session-lifecycle-admission.
 import { createDeferredCore } from "../../../shared/deferred.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createAdmittedRunOperatorAuthority } from "../../admitted-run-context.js";
+import { createCodingToolsGatewayCaller } from "../../agent-tools.caller.js";
+import { resolveConversationCapabilityProfile } from "../../conversation-capability-profile.js";
 import { prepareEmbeddedAttemptTimeout } from "../../embedded-agent-runner/run/attempt-timeout-prepare.js";
 import { createEnteredGate } from "../../entered-gate.test-support.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
 import { SessionFollowupCompletion } from "../completion/session-followup-completion.js";
+import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { consumeSubagentPauseNotice } from "../registry/subagent-delivery-state.js";
 import { SUBAGENT_ENDED_REASON_KILLED } from "../registry/subagent-lifecycle-events.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -101,6 +106,75 @@ describe("requester settle dispatch deadline", () => {
   useRequesterSettleDispatchFixture();
 
   beforeEach(() => setRuntimeConfigSnapshot({}));
+
+  it("resumes a yielded requester in its captured execution cwd", () =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const context = createContext();
+      const source = await retainedOperatorFixture("settle-cwd-owner", context);
+      const { child, params } = dispatchFixture();
+      const cwd = state.path("assigned");
+      const options = {
+        agentId: "main",
+        sessionKey: REQUESTER_KEY,
+        workspaceDir: state.workspaceDir,
+        cwd,
+        config: {},
+      };
+      const bind = createCodingToolsGatewayCaller({
+        options,
+        agentId: "main",
+        sessionKey: REQUESTER_KEY,
+        capabilityProfile: resolveConversationCapabilityProfile(options),
+      });
+      const capture = bind({
+        ...createStubTool("sessions_spawn"),
+        execute: async () => {
+          const custody = await captureOperatorToolGatewayContinuationContext(undefined, {
+            retainRequester: true,
+          });
+          if (!custody) {
+            throw new Error("Missing completion custody");
+          }
+          subagentRuns.bindCompletionAuthority(child, custody);
+          return { content: [], details: {} };
+        },
+      });
+      subagentRuns.set(child.runId, child);
+      try {
+        await withPluginRuntimeGatewayRequestScope(
+          { ...source, isWebchatConnect: () => false },
+          () => capture.execute("spawn-in-assigned-directory", {}),
+        );
+        useDirectDelivery();
+        let resumedCwd: string | undefined;
+        startTurn.mockImplementation(async (turn) => {
+          const request = turn.preflight.request;
+          expect(request.cwd).toBeUndefined();
+          const handoff = consumeSubagentCompletionToolHandoff({
+            handoffId: turn.principal?.internal?.delegatedToolPolicyHandoffId,
+            sourceTool: request.inputProvenance?.sourceTool,
+            sourceSessionKey: request.inputProvenance?.sourceSessionKey,
+            targetSessionKey: request.sessionKey,
+            targetSessionId: "requester-session",
+            idempotencyKey: request.idempotencyKey,
+            provider: "synthetic",
+            model: "fixture",
+          });
+          resumedCwd = handoff?.settleBatch?.requesterCwd;
+          acceptTurn(turn);
+          finishTurn(turn.io, "Completion received.");
+        });
+        await expect(
+          withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
+        ).resolves.toBe(true);
+        expect(startTurn).toHaveBeenCalledOnce();
+        expect(resumedCwd).toBe(cwd);
+      } finally {
+        subagentRuns.releaseCompletionAuthority(child);
+        subagentRuns.delete(child.runId);
+        source.source.release();
+      }
+    }));
 
   it.each([false, true])(
     "delivers overlapping completions under their own invocations (frozen=%s)",
@@ -278,7 +352,7 @@ describe("requester settle dispatch deadline", () => {
     expect(foreground).toHaveBeenCalledOnce();
   });
 
-  it.each(["superseded sibling", "current killed child"] as const)(
+  it.each(["superseded sibling", "kill-reconciled sibling", "current killed child"] as const)(
     "dispatches an owed yielded cohort with a %s",
     async (scenario) => {
       const context = createContext();
@@ -294,10 +368,15 @@ describe("requester settle dispatch deadline", () => {
           resultText: "OBSOLETE-FINDING",
         },
         delivery: { status: "pending" },
-        suppressCompletionDelivery: true,
-        killReconciliation: { killedAt: 3_000, supersededAt: 4_000 },
+        ...(scenario === "kill-reconciled sibling"
+          ? { killReconciliation: { killedAt: 3_000, suppressTaskDelivery: true } }
+          : {
+              suppressCompletionDelivery: true,
+              killReconciliation: { killedAt: 3_000, supersededAt: 4_000 },
+            }),
       };
-      const rows = scenario === "superseded sibling" ? [child, obsolete] : [child];
+      const hasSibling = scenario !== "current killed child";
+      const rows = hasSibling ? [child, obsolete] : [child];
       if (scenario === "current killed child") {
         child.killReconciliation = { killedAt: 3_000 };
         child.suppressCompletionDelivery = true;
@@ -342,12 +421,14 @@ describe("requester settle dispatch deadline", () => {
         withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
       ).resolves.toBe(true);
       expect(received).toHaveLength(1);
-      expect(received[0]!.message).not.toContain("OBSOLETE-FINDING");
+      if (scenario === "superseded sibling") {
+        expect(received[0]!.message).not.toContain("OBSOLETE-FINDING");
+      }
       expect(received[0]!.message).toContain(
-        scenario === "superseded sibling" ? "child result" : "synthetic cancellation",
+        hasSibling ? "child result" : "synthetic cancellation",
       );
       expect(received[0]!.runId).toBe(
-        scenario === "superseded sibling"
+        hasSibling
           ? "announce:requester-settle:main:agent:main:main:settled-child,superseded-child:yield-1"
           : "announce:requester-settle:main:agent:main:main:settled-child:yield-1",
       );
@@ -357,6 +438,8 @@ describe("requester settle dispatch deadline", () => {
         expect.objectContaining({ delivered: true }),
         expect.any(Function),
       );
+      expect(rows.every((row) => row.requesterSettleWake === undefined)).toBe(true);
+      expect(child.completion?.resultText).toBe("child result");
       await expect(
         withGateway(context, () => maybeWakeRequesterAfterAllChildrenSettled(params)),
       ).resolves.toBe(false);
@@ -401,6 +484,8 @@ describe("requester settle dispatch deadline", () => {
       // Keep the same row owner and terminal outcome: only latest-execution custody changes.
       child.killReconciliation = { killedAt: 3_000, supersededAt: 4_000 };
       release.resolve();
+      // The lifecycle owner yields on this type; an untyped error settled the batch undelivered.
+      await expect(pending).rejects.toThrow(SubagentCompletionSourceChangedError);
       await expect(pending).rejects.toThrow(
         "Requester completion source changed before continuation admission.",
       );

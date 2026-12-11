@@ -995,7 +995,7 @@ async function createGatewaySessionInScope(
           ? { certifyNotCommitted: true as const }
           : {}),
         creationOperation: params.creationOperation,
-        label,
+        label: creation?.via === "spawn" && creation.unclaimedLabel ? undefined : label,
         ...(params.initialEntry
           ? {
               activeSessionKey: target.canonicalKey,
@@ -1190,4 +1190,3 @@ async function createGatewaySessionInScope(
     releaseRuntimeSelection?.();
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

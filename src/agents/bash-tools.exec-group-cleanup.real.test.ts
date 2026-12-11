@@ -37,29 +37,6 @@ vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
 vi.mock("../process/supervisor/index.js", () => ({
   getProcessSupervisor: () => supervisor,
 }));
-const memoryOwner = vi.hoisted(() => ({
-  resetBudget: () => {},
-  setBudget: (_bytes: number) => {},
-}));
-vi.mock("../shared/global-singleton.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../shared/global-singleton.js")>();
-  return {
-    ...actual,
-    resolveGlobalSingleton: (...args: Parameters<typeof actual.resolveGlobalSingleton>) => {
-      const owner = actual.resolveGlobalSingleton(...args);
-      if (args[0] === Symbol.for("openclaw.hostExecMemory") && owner && typeof owner === "object") {
-        memoryOwner.resetBudget = () => {
-          Object.assign(owner, { budget: undefined });
-        };
-        memoryOwner.setBudget = (memoryBytes) => {
-          Object.assign(owner, { budget: { memoryBytes, swapBytes: 0 } });
-        };
-      }
-      return owner;
-    },
-  };
-});
-
 let supervisor: ReturnType<typeof createProcessSupervisor>;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const started: number[] = [];
@@ -75,7 +52,6 @@ afterEach(async () => {
     }
   }
   await supervisor.shutdown();
-  memoryOwner.resetBudget();
   resetProcessRegistryForTests();
   vi.restoreAllMocks();
 });
@@ -238,7 +214,7 @@ child.once("spawn", () => {
         const hosts = new Set([process.pid, getSpawnBroker()?.pid]);
         helpers.push(...group.filter((pid) => !hosts.has(pid)));
       }
-      // OpenClaw's own relay and anchor processes always exit (#150750).
+      // OpenClaw's own relay and anchor processes always exit.
       expect(await waitFor(() => helpers.every((pid) => !isPidAlive(pid)))).toBe(true);
       expect(adopted.filter((pid) => !isPidAlive(pid))).toEqual([]);
       // Adopted survivors are ordinary background sessions of this session.
@@ -799,7 +775,10 @@ it.skipIf(process.platform !== "linux")(
   async () => {
     const cwd = tempDirs.make("worker-exec-memory-");
     vi.stubGlobal("WORKER_DEPLOY_BUILD", true);
-    memoryOwner.setBudget(1);
+    // A 1-byte host budget: a quarter of 4 bytes of RAM, half of what the Gateway leaves.
+    vi.spyOn(os, "totalmem").mockReturnValue(4);
+    vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+    vi.spyOn(process.memoryUsage, "rss").mockReturnValue(2);
     try {
       await withEnvAsync(testEnv(cwd), async () => {
         for (const memoryBoundary of ["sandbox", undefined] as const) {
@@ -853,4 +832,34 @@ it.skipIf(process.platform !== "linux")(
       vi.unstubAllGlobals();
     }
   },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps command text out of the shell's argv, so process matching cannot find the command itself",
+  async () => {
+    const cwd = tempDirs.make("exec-self-match-");
+    const command = [
+      "pgrep -f selfmatch7c1e >/dev/null && echo pgrep=found || echo pgrep=clear",
+      // Only grep's own argv carries the token.
+      "echo ps=$(ps -A -ww -o args= | grep -c -F selfmatch7c1e)",
+      "echo inherited=$(sh -c 'echo ${OPENCLAW_EXEC_SCRIPT-unset}')",
+      "exit 3",
+    ].join("\n");
+    for (const [shell, pty] of [
+      ["/bin/sh", false],
+      ["/bin/bash", true],
+    ] as const) {
+      await withEnvAsync({ ...testEnv(cwd), SHELL: shell }, async () => {
+        const result = await hostExec(cwd, "agent:main:exec-self-match").execute("self-match", {
+          command,
+          pty,
+        });
+        expect(result.details).toMatchObject({ status: "completed", exitCode: 3 });
+        expect(aggregated(result.details).replaceAll("\r", "")).toContain(
+          "pgrep=clear\nps=1\ninherited=unset\n",
+        );
+      });
+    }
+  },
+  30_000,
 );

@@ -186,6 +186,7 @@ async function resolveMobilePairingGatewayUrl(api: OpenClawPluginApi) {
   const result = await resolvePairingGatewayUrl(api.config, {
     env: process.env,
     publicUrl: pluginCfg.publicUrl,
+    publicOriginPreference: "mobile",
     urlPathMode: "origin-only",
     networkInterfaces: os.networkInterfaces,
     runCommandWithTimeout: (argv, opts) =>
@@ -468,7 +469,7 @@ export default definePluginEntry({
 
         if (authState.isMissingSetupHandoffPrivilege) {
           return {
-            text: "⚠️ Setup code handoff includes Talk secrets and requires operator.talk.secrets.",
+            text: "⚠️ Creating a device setup code requires operator.admin. Ask an administrator to create one.",
           };
         }
 

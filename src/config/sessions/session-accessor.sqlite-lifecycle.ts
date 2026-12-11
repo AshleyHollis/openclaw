@@ -76,6 +76,8 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { deleteSessionEntryInWorker } from "./session-entry-deletion.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
+import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
+import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
 import { resetSessionEntryInWorker } from "./session-reset.js";
@@ -86,23 +88,27 @@ import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 /** Refuse unsafe provisioning rollback before it can cancel native work. */
 export function inspectSessionEntryEmptyHistory(params: {
-  agentId?: string;
+  source: CapturedSessionEntryReadSource;
   expectedLifecycleRevision: string;
   expectedSessionId: string;
   expectedUpdatedAt: number;
-  storePath: string;
   target: DeleteSessionEntryLifecycleParams["target"];
 }): boolean {
-  const scope = resolveSqliteStoreScope(params.storePath, { agentId: params.agentId });
-  const inspected = withOpenClawAgentDatabaseReadOnly((database) => {
-    const entry = readLifecycleTargetSnapshot(database, params.target)[0]?.entry;
-    return (
-      entry?.sessionId === params.expectedSessionId &&
-      entry.lifecycleRevision === params.expectedLifecycleRevision &&
-      entry.updatedAt === params.expectedUpdatedAt &&
-      hasOnlyEmptyCurrentGeneration(database, entry, params.target)
-    );
-  }, toDatabaseOptions(scope));
+  const { source } = params;
+  const inspected = withOpenClawAgentDatabaseReadOnly(
+    (database) => {
+      assertCapturedSessionEntryReadSource(source, database);
+      const entry = readLifecycleTargetSnapshot(database, params.target)[0]?.entry;
+      return (
+        entry?.sessionId === params.expectedSessionId &&
+        entry.lifecycleRevision === params.expectedLifecycleRevision &&
+        entry.updatedAt === params.expectedUpdatedAt &&
+        hasOnlyEmptyCurrentGeneration(database, entry, params.target)
+      );
+    },
+    { agentId: source.agentId, path: source.path },
+    { snapshot: true },
+  );
   return inspected.found && inspected.value === true;
 }
 
@@ -217,7 +223,7 @@ async function resetSessionEntryLifecycleForMaintenance(
           const databaseIdentity = runOpenClawAgentWriteTransaction(
             (transactionDb) => {
               params.commitGuard?.();
-              applySessionResetInDatabase(transactionDb, {
+              const { nextEntry: committedEntry } = applySessionResetInDatabase(transactionDb, {
                 agentId: resolved.agentId,
                 target: params.target,
                 prepared: targetSnapshot,
@@ -225,6 +231,7 @@ async function resetSessionEntryLifecycleForMaintenance(
                 creationOperation: params.creationOperation,
                 resetBoundary: params.resetBoundary,
               });
+              mutation.nextEntry = structuredClone(committedEntry);
               recordCommit(transactionDb);
               // Reset only advances the live entry and route. Historical rows stay searchable;
               // disk-budget cleanup owns durable extraction before reclaiming them.
@@ -624,6 +631,18 @@ async function deleteSqliteSessionEntryLifecycleLocked(
   } finally {
     await execution?.release();
   }
+}
+
+/** Finish only committed deletion archive exports; this cannot remove a live entry. */
+export async function recoverSessionDeletionArchives(
+  target: { agentId: string; storePath: string; canonicalKey: string; storeKeys: string[] },
+  assertCurrent: () => void,
+): Promise<SessionLifecycleArchivedTranscript[]> {
+  return withPreparedSqliteScope({ ...target, sessionKey: "" }, (prepared) =>
+    publishSessionStateArchives(captureLifecycleDatabaseScope(prepared), [], assertCurrent, [
+      ...new Set([target.canonicalKey, ...target.storeKeys]),
+    ]),
+  );
 }
 
 export async function deleteSessionEntryLifecycle(

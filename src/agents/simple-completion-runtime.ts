@@ -485,6 +485,7 @@ async function prepareModelWithCredentialsCore(
             cfg: params.cfg,
             auth: { mode: resolvedAuth.mode, authFlow: resolvedAuth.authFlow },
             agentId: params.agentId,
+            agentDir: params.agentDir,
           }),
           providerRuntimeHandle,
         );
@@ -533,10 +534,9 @@ type SimpleCompletionAcquisitionParams = Omit<
   "agentId" | "modelRef" | "useUtilityModel" | "useAsyncModelResolution"
 > & { agentId?: string; profileFailover?: boolean };
 
-type SimpleCompletionRequestResolver = (manifestPlugins?: PluginMetadataSnapshot) => {
-  selection: Omit<AgentSimpleCompletionSelection, "agentDir">;
-  shorthandModelId?: string;
-} | null;
+type SimpleCompletionRequestResolver = (
+  manifestPlugins?: PluginMetadataSnapshot,
+) => ReturnType<typeof resolveSimpleCompletionSelectionRequest>;
 
 /**
  * Captures metadata before the caller selects the model to materialize.
@@ -669,6 +669,7 @@ async function acquireCommittedSimpleCompletionModel(
       preparedModelRuntime: lease.snapshot,
       workspaceDir: lease.snapshot.workspaceDir ?? requestedWorkspaceDir,
       modelResolver,
+      selectedModelStores: !modelResolver,
     });
     const preparationParams: PrepareSimpleCompletionModelParams = {
       ...params,

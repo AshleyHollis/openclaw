@@ -22,20 +22,20 @@ export function CardResultReview(props: {
     boardId: workboardCardBoardId(card),
     tenant: card.metadata?.automation?.tenant ?? "",
   });
-  const client = createMemo(() => (props.owner.connected ? props.owner.client : null));
-  const cardId = createMemo(() => props.card.id);
-  const boardId = createMemo(() => workboardCardBoardId(props.card));
-  const tenant = createMemo(() => props.card.metadata?.automation?.tenant ?? "");
+  const connectedClient = createMemo(() => (props.owner.connected ? props.owner.client : null));
+  const activeCardId = createMemo(() => props.card.id);
+  const activeBoardId = createMemo(() => workboardCardBoardId(props.card));
+  const activeTenant = createMemo(() => props.card.metadata?.automation?.tenant ?? "");
   const updatedAt = createMemo(() => props.card.updatedAt);
   const eligibleStatus = createMemo(
     () => props.card.status === "review" || props.card.status === "done",
   );
   createEffect(
     () => ({
-      client: client(),
-      cardId: cardId(),
-      boardId: boardId(),
-      tenant: tenant(),
+      client: connectedClient(),
+      cardId: activeCardId(),
+      boardId: activeBoardId(),
+      tenant: activeTenant(),
       updatedAt: updatedAt(),
       eligible: eligibleStatus(),
     }),

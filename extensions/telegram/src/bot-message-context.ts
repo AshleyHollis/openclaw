@@ -110,6 +110,7 @@ export const buildTelegramMessageContext = async ({
   replyChain = [],
   promptContext = [],
   resolveSenderMedia,
+  resolveBufferedReplyMedia,
   storeAllowFrom,
   options,
   bot,
@@ -434,6 +435,7 @@ export const buildTelegramMessageContext = async ({
     conversationAvatar: resolveDirectAvatar?.(primaryCtx, cfg),
     replyMedia,
     replyChain,
+    resolveBufferedReplyMedia,
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,
@@ -451,6 +453,14 @@ export const buildTelegramMessageContext = async ({
     topicName,
     sessionRuntime,
   });
+  if (options?.cancelledQueuedCount) {
+    ctxPayload.CommandCancelledQueuedCount = options.cancelledQueuedCount;
+  }
+  if (options?.directUserMessage && ctxPayload.InboundEventKind === "user_request") {
+    const { markDirectChannelUserMessage } =
+      await import("openclaw/plugin-sdk/session-transcript-runtime");
+    markDirectChannelUserMessage(ctxPayload);
+  }
   const ackReaction = resolveAckReaction(cfg, route.agentId, {
     channel: "telegram",
     accountId: account.accountId,

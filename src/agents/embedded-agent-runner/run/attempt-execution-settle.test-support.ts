@@ -174,7 +174,7 @@ export function createFixture(mocks: {
     state: sessionRuntimeState,
     toolResultPromptProjectionState,
     trajectoryRecorder,
-    transcriptPolicy: { appendOnlyRuntimeContext: true },
+    transcriptPolicy: {},
     transport: {
       effectiveAgentTransport: "sse",
       effectiveExtraParams: {},
@@ -284,10 +284,8 @@ export function createFixture(mocks: {
   mocks.clearActiveEmbeddedRun.mockImplementation(() => order.push("clear-active-run"));
 
   return {
-    cacheTrace,
     clearTimers,
     detachBackend,
-    getBeforeAgentFinalizeRevisionReason,
     input,
     order,
     queueHandle,
@@ -295,8 +293,6 @@ export function createFixture(mocks: {
     sessionManager,
     sessionRuntimeState,
     state,
-    subscription,
-    trajectoryRecorder,
     unsubscribe,
   };
 }
@@ -304,8 +300,8 @@ export function createFixture(mocks: {
 export async function createPersistedImageNoteFixture(
   mocks: Parameters<typeof createFixture>[0],
   testState: OpenClawTestState,
-  storage: "file-backed" | "incognito" = "file-backed",
-  reopen = false,
+  storage: "file-backed" | "incognito",
+  reopen: boolean,
 ) {
   const fixture = createFixture(mocks);
   const target = {

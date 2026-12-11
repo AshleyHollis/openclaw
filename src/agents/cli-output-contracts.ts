@@ -12,6 +12,7 @@ import type {
   MessagingToolSourceReplyPayload,
 } from "./embedded-agent-messaging.types.js";
 import type { ToolSummaryTrace } from "./embedded-agent-runner/types.js";
+import type { McpConnectAction } from "./mcp-connect-action.js";
 
 export type CliUsage = CliBackendJsonlUsage;
 
@@ -44,6 +45,8 @@ export type CliOutput = {
   text: string;
   /** Completed result boundaries, retained for independent delivery and retry. */
   textParts?: string[];
+  /** Indexes of held `textParts` whose own final message was a visible answer. */
+  answerTextParts?: number[];
   /** Visible Claude text streamed after its last completed native text record; no native row holds it. */
   pendingNativeText?: string;
   rawText?: string;
@@ -94,6 +97,8 @@ export type CliOutput = {
   sourceReplyDelivered?: true;
   /** A completed source reply was the last tool action; later model text is redundant. */
   terminalSourceReplyDelivered?: true;
+  /** Candidate native receipt, publishable once the delivered local row has been correlated. */
+  sourceReplyCheckpoint?: { mirrorKey: string; resultId: string };
   messagingToolSentTexts?: string[];
   messagingToolSentMediaUrls?: string[];
   messagingToolSentTargets?: MessagingToolSend[];
@@ -104,6 +109,8 @@ export type CliOutput = {
   toolTrustedLocalMedia?: boolean;
   /** Child sessions accepted by the turn-scoped loopback tool capture. */
   acceptedSessionSpawns?: AcceptedSessionSpawn[];
+  /** The latest sign-in button a tool asked the reply to show. */
+  latestMcpConnectAction?: McpConnectAction;
   yielded?: true;
   yieldAcknowledgment?: string;
 };
@@ -134,6 +141,8 @@ export type CliCompactionDelta =
 export type CliToolUseStartDelta = {
   toolCallId: string;
   name: string;
+  /** The native call follows completed text in the cumulative assistant lane. */
+  followsAssistantText?: true;
   // Preserve the producer kind: a server-native start without its result is not a failed local call.
   kind: "tool_use" | "server_tool_use" | "mcp_tool_use";
   args: Record<string, unknown>;
@@ -144,6 +153,8 @@ export type CliToolInputDelta = LiveEditDiffProgress;
 
 /** Tool-call result event reconstructed from CLI stream output. */
 export type CliToolResultDelta = Pick<CliToolUseStartDelta, "toolCallId" | "name"> & {
+  /** Native result carrier and the assistant record that requested the tool. */
+  nativeCheckpoint?: { resultId: string; assistantId?: string };
   isError: boolean;
   result?: unknown;
 };

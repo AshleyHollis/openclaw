@@ -3,8 +3,6 @@ import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/sessio
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
-  CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS,
-  closeCodexIsolatedAttemptClient,
   closeCodexStartupClientBestEffort,
   unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
@@ -25,6 +23,7 @@ import {
   createCodexNativeHookRelay,
   type CodexNativeHookRelay,
 } from "./native-hook-relay.js";
+import { buildCodexNativeToolNames } from "./native-model-input-tools.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
 import { CodexNativeProcessAuthority } from "./native-process-authority.js";
 import {
@@ -62,6 +61,14 @@ import {
 import { isCodexNativeDelegationDisabledForRun } from "./thread-requests.js";
 import { createCodexTrajectoryRecorder } from "./trajectory.js";
 import type { CodexAppServerTurnRouter, CodexThreadRouteReservation } from "./turn-router.js";
+
+const CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS = {
+  exitTimeoutMs: 6_000,
+  // A clean Codex shutdown can spend several seconds flushing its state database
+  // after stdin closes under release-path load. Preserve a bounded grace period
+  // so that work is not converted into a forced, uncertain cleanup receipt.
+  forceKillDelayMs: 5_000,
+} as const;
 
 export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
   const { context } = prompt;
@@ -200,11 +207,19 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       // Close the authorized node lease first; losing its socket first is a real disconnect.
       await releaseSandboxExecEnvironment();
       const ownedClient = state.releaseSharedClientLease ? state.client : undefined;
-      await closeCodexIsolatedAttemptClient(
-        ownedClient,
-        releaseSharedClientLeaseOnce,
-        params.oneShotCliRun,
-      );
+      // Releasing an isolated lease calls close(). Start shutdown with the
+      // one-shot policy while this run still owns the first close.
+      const oneShotClose = params.oneShotCliRun
+        ? ownedClient?.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS)
+        : undefined;
+      releaseSharedClientLeaseOnce();
+      if (ownedClient) {
+        const result = await (oneShotClose ??
+          ownedClient.closeAndWait(CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS));
+        if (params.oneShotCliRun && result.cleanup === "uncertain") {
+          throw new Error("Codex isolated client cleanup could not be confirmed");
+        }
+      }
       return;
     }
     releaseSharedClientLeaseOnce();
@@ -330,9 +345,8 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           assertCurrent: assertRegistrationCurrent,
           assertCurrentAsync: assertParentSessionCurrent,
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
-          retainClient: () => retainSharedCodexAppServerClientIfCurrent(client),
-          retainParentThread: (protectedThreadId) =>
-            protectCodexAppServerLiveThread(client, protectedThreadId),
+          retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
+          retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
           claimDirectChild: (childThreadId) => nativeHookRelay?.claimDirectChild(childThreadId),
           rejectPendingDirectChild: (childThreadId, reason) =>
             nativeHookRelay?.rejectPendingDirectChild(childThreadId, reason),
@@ -530,8 +544,11 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
         if (!retained) {
           let bindingReleased = false;
           try {
+            // Temporary threads have no durable binding to clear before release.
             bindingReleased =
-              !isIncognitoSessionKey(params.sessionKey) || (await clearThreadBinding(thread));
+              !isIncognitoSessionKey(params.sessionKey) ||
+              thread.lifecycle.preserveExistingBinding === true ||
+              (await clearThreadBinding(thread));
           } finally {
             if (bindingReleased || thread.liveThreadOwnership) {
               await releaseThreadSubscription();
@@ -586,6 +603,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     }
     const requiresExecutionAdmission =
       requiresProcessAdmission || requiresModelAdmission || requiresWorkspaceAdmission;
+    const nativeToolNames = buildCodexNativeToolNames(decision.nativeModelInputTools);
     const relayEvents =
       requiresExecutionAdmission && !nativeHookRelayEvents.includes("pre_tool_use")
         ? [...nativeHookRelayEvents, "pre_tool_use" as const]
@@ -608,6 +626,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           ? CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS
           : undefined,
       events: relayEvents,
+      nativeToolNames,
       agentId: sessionAgentId,
       sessionId: params.sessionId,
       sessionKey: contextSessionKey,
@@ -678,6 +697,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
       configPatch: state.nativeHookRelay
         ? buildCodexNativeHookRelayConfig({
             relay: state.nativeHookRelay,
+            nativeToolNames,
             events: relayEvents,
             // The workspace owner bounds readiness; its wait must fit inside the hook transport.
             hookTimeoutSec: requiresWorkspaceAdmission

@@ -7,7 +7,7 @@ import {
   createAuthProfileStoreFixture,
   oauthCred,
 } from "../../agents/auth-profiles/credential-fixtures.test-support.js";
-import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "../../agents/auth-profiles/path-resolve.async.js";
 import { setRuntimeAuthProfileStoreSnapshot } from "../../agents/auth-profiles/runtime-snapshots.js";
 import {
   clearRuntimeAuthProfileStoreSnapshot,
@@ -217,10 +217,7 @@ export function registerReplyCompactionCases({
               contextOverflowRecoveryOwner: "caller",
             });
             session.agent.transformContext = async (messages) =>
-              normalizeMessagesForLlmBoundary(messages, {
-                appendOnlyRuntimeContext: true,
-                inHistorySystemUpdates: true,
-              });
+              normalizeMessagesForLlmBoundary(messages);
             session[agentSessionDeferThresholdCompaction] = true;
             const transport = createOpenAIResponsesTransportStreamFn();
             session.agent.streamFn = (activeModel, context, options) =>
@@ -254,7 +251,6 @@ export function registerReplyCompactionCases({
               toolResultPromptProjectionState: createToolResultPromptProjectionState(),
               trajectoryRecorder: null,
               transcriptLeafId: sessionManager.getLeafId(),
-              appendOnlyRuntimeContext: true,
               promptActiveSession: (text, options) => session.prompt(text, options),
             });
           }

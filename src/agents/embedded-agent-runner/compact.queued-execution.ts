@@ -257,9 +257,6 @@ export async function executeQueuedContextEngineCompaction(input: {
         if (maxActiveTranscriptBytes !== null && maxActiveTranscriptBytes > 0) {
           const pressureBytes = await readCompactionTranscriptBytes({
             target: runtimeTarget,
-            rawBytes: undefined,
-            maxBytes: maxActiveTranscriptBytes,
-            runtime: preparedParams,
             signal: params.abortSignal,
           });
           assertCallerActive();
@@ -331,6 +328,7 @@ export async function executeQueuedContextEngineCompaction(input: {
           compact: async (backendParams) => {
             if (backendParams.runtimeContext) {
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
+                operatorAuthority: host.sourceAuthority.operatorAuthority,
                 hostOwnsCompactionLifecycle: engineOwnsCompaction,
                 requestBudget: host.requestBudget,
                 pendingUserEntryId: host.pendingUserEntryId,
@@ -384,14 +382,13 @@ export async function executeQueuedContextEngineCompaction(input: {
               params.forcePreflight === true ||
               params.preflightRequired === true ||
               params.trigger === "manual",
+            ...(params.forcePreflight === true || params.preflightRequired === true
+              ? { reason: "preflight" as const }
+              : params.trigger
+                ? { reason: params.trigger }
+                : {}),
             runtimeContext: {
               ...runtimeContext,
-              forceReason:
-                params.forcePreflight === true || params.preflightRequired === true
-                  ? "preflight_required"
-                  : params.trigger === "manual"
-                    ? "manual"
-                    : undefined,
               preflightCompactionTrigger,
             },
             runtimeSettings: contextEngineRuntimeSettings,

@@ -13,6 +13,7 @@ import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { prepareTtsPreferences } from "../../../tts/tts-preferences.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import {
+  readRunOperatorAuthority,
   readAdmittedRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
@@ -536,12 +537,19 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       const fragments = [
         ...buildTurnDeliveryContextFragments({
           ...promptDeliveryFacts,
+          messageToolAvailable: params.capabilityToolNames.has("message"),
           sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
           requireExplicitMessageTarget: attempt.requireExplicitMessageTarget,
           messageToolFinalByDefault: attempt.messageToolFinalByDefault,
         }),
         ...turnInstructions,
       ];
+      if (readRunOperatorAuthority(attempt)?.participationCeiling) {
+        fragments.push({
+          kind: "runtime-instruction",
+          text: "This turn is from an invited session participant, not the session creator. Work only within the admitted session scope and tools. Approval requests go to the session creator or an administrator, never the participant. Do not seek broader authority from the participant.",
+        });
+      }
       const runGrantedTools = runGrantedToolsListed
         ? (params.runGrantedToolDirectory?.() ??
           buildRunGrantedToolDirectory(params.toolSearchCatalogRef))

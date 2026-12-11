@@ -75,6 +75,17 @@ export function registerOneShotExecScopeCleanup(
   });
 }
 
+export async function waitForInFlightExec(scopeKey: string): Promise<void> {
+  await Promise.all(
+    listExecSessionsForCancellation()
+      .filter(
+        (session) =>
+          session.scopeKey === scopeKey && !session.independentService && !session.adopted,
+      )
+      .map(waitForExecSession),
+  );
+}
+
 async function releaseIndependentExecServices(scopeKey: string): Promise<ReleasedProcess[]> {
   const supervisor = getProcessSupervisor();
   const services = listExecSessionsForCancellation().filter(
@@ -245,6 +256,8 @@ export function captureExecRequestCancellation(
       if (owners.size === 0) {
         return false;
       }
+      // An owner an earlier Stop already cancelled is not stopped again: report new work only.
+      const newlyCancelled = [...owners].some((owner) => !owner.signal.aborted);
       cancelExecRequestOwners([...owners]);
       for (const session of listExecSessionsForCancellation().filter(matching)) {
         removeNotifyOnExit(session);
@@ -257,7 +270,7 @@ export function captureExecRequestCancellation(
           ),
         );
       }
-      return true;
+      return newlyCancelled;
     },
     async settle() {
       const stoppedOwners = new Set([...owners].filter((owner) => owner.signal.aborted));

@@ -407,6 +407,17 @@ export function isClaudeToolUseBlockType(type: unknown): type is CliToolUseStart
   return type === "tool_use" || type === "server_tool_use" || type === "mcp_tool_use";
 }
 
+/** A snapshot may introduce text after the call. Its wire offset then belongs to that later text. */
+export function claudeSnapshotEndsAtTool(content: unknown, callId: string): boolean {
+  return (
+    Array.isArray(content) &&
+    content.findLast(
+      (block: unknown) =>
+        isRecord(block) && (block.id === callId || (block.type === "text" && block.text)),
+    )?.id === callId
+  );
+}
+
 export function isClaudeToolResultBlockType(type: unknown): boolean {
   return typeof type === "string" && (type === "tool_result" || type.endsWith("_tool_result"));
 }
@@ -557,7 +568,7 @@ export function parseClaudeCliJsonlResult(params: {
       return null;
     }
     // Tool-only turns may have an empty result and still carry continuity and usage.
-    text = unwrapNestedCliResultText(params.parsed.result).trim();
+    text = unwrapNestedCliResultText(params.parsed.result).trimEnd();
   }
   return {
     text,
@@ -569,7 +580,7 @@ export function parseClaudeCliJsonlResult(params: {
 
 // A tool-split turn streams pre-tool answer text the terminal result envelope
 // omits (it carries only the final message). Prefer the fuller streamed text so
-// final delivery cannot erase already-streamed content (#106760). The result
+// final delivery cannot erase already-streamed content. The result
 // must match the complete final streamed message: a bare suffix match inside a
 // single divergent message defers to the authoritative result envelope.
 export function preferStreamedClaudeTextOverResult(params: {

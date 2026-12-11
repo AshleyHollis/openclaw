@@ -26,7 +26,7 @@ import { formatCliCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { hasErrnoCode } from "../infra/errno.js";
-import { resolveOpenClawPackageRootsSync } from "../infra/openclaw-root.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { archiveRetiredStateFiles } from "../infra/state-migrations.retired-archive.js";
 import { createRetiredStateInspectionError } from "../infra/state-migrations.retired-files.js";
 import { runCommandWithTimeout, runExec } from "../process/exec.js";
@@ -36,32 +36,29 @@ import {
   offerUbuntuBwrapProfile,
   ubuntuBwrapRepairCommands,
 } from "./doctor-codex-bwrap-profile.js";
+import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 
 const SANDBOX_REGISTRY_FILES_CHECK_ID = "core/doctor/sandbox/registry-files";
 
 function resolveSandboxScript(scriptRel: string) {
-  // Scan every openclaw package root the shared resolver finds (symlinked launcher via realpath,
-  // then cwd) and return the first that actually holds the script. The resolver follows npm/pnpm
-  // global bins and version-manager links. Older packages may omit the requested script;
-  // keep looking for a valid source-checkout cwd in that case.
-  const roots = resolveOpenClawPackageRootsSync({
-    cwd: process.cwd(),
-    argv1: process.argv[1],
-  });
-  for (const root of roots) {
-    const scriptPath = path.join(root, scriptRel);
-    if (fs.existsSync(scriptPath)) {
-      return { scriptPath, cwd: root };
-    }
+  // Resolve the invoked installation before looking for executable code. A missing script must
+  // not select a different package around cwd or a symlinked launcher's parent directory.
+  const root = resolveOpenClawPackageRootSync({ argv1: process.argv[1] });
+  if (!root) {
+    return null;
   }
-  return null;
+  const scriptPath = path.join(root, scriptRel);
+  return fs.existsSync(scriptPath) ? { scriptPath, cwd: root } : null;
 }
 
 async function runSandboxScript(scriptRel: string, runtime: RuntimeEnv): Promise<boolean> {
   const script = resolveSandboxScript(scriptRel);
   if (!script) {
-    note(`Unable to locate ${scriptRel}. Run it from the repo root.`, "Sandbox");
+    note(
+      `Unable to locate ${scriptRel} in this OpenClaw installation. Run it from a trusted source checkout.`,
+      "Sandbox",
+    );
     return false;
   }
 
@@ -505,6 +502,30 @@ function resolveSandboxImageTargets(enabled: EnabledSandboxBackend) {
 }
 
 /**
+ * Read-only: whether {@link maybeRepairSandboxImages} would build an image, i.e. a configured
+ * image with a bundled build script is missing from an available container engine. It
+ * inspects images through the engine CLI, as the repair does, and never builds.
+ */
+export async function checkSandboxImageRepairPending(
+  cfg: OpenClawConfig,
+): Promise<DoctorMaintenancePending> {
+  for (const group of groupByContainerEngine(resolveEnabledSandboxBackends(cfg).enabled)) {
+    const engine = group[0]!.containerEngine!;
+    const buildable = resolveDistinctImageTargets(group).filter((target) => target.buildScript);
+    if (buildable.length === 0 || !(await isContainerEngineAvailable(engine.command))) {
+      continue;
+    }
+    await validateSandboxContainerEngineTarget(engine);
+    for (const target of buildable) {
+      if (!(await containerImageExists(target.engineCommand, target.image))) {
+        return "work";
+      }
+    }
+  }
+  return "none";
+}
+
+/**
  * Checks configured sandbox images and optionally runs bundled build scripts for missing defaults.
  *
  * Non-container backends skip image checks.
@@ -643,6 +664,15 @@ export function legacySandboxRegistryInspectionToRepairEffect(
     target: file.path,
     dryRunSafe: false,
   };
+}
+
+/** Read-only: whether {@link maybeRepairSandboxRegistryFiles} would archive a retired file. */
+export async function checkSandboxRegistryFilesPending(
+  prompter: Pick<DoctorPrompter, "shouldRepair">,
+): Promise<DoctorMaintenancePending> {
+  return prompter.shouldRepair && (await detectLegacySandboxRegistryFileIssues()).length > 0
+    ? "work"
+    : "none";
 }
 
 export async function maybeRepairSandboxRegistryFiles(

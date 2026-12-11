@@ -1,5 +1,4 @@
-import { isAnthropicOAuthApiKey, isDirectAnthropicModel } from "@openclaw/ai/internal/anthropic";
-import { supportsClaudeInHistorySystemMessages } from "@openclaw/llm-core";
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import { getOwnedSessionTranscriptReader } from "../../../config/sessions/transcript-write-context.js";
 import { OPENCLAW_EMBEDDED_CONTEXT_ENGINE_HOST } from "../../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
@@ -7,6 +6,7 @@ import { toolRepeatDiagnostics } from "../../../logging/diagnostic-tool-loop.js"
 import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
 import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
+  isProgressCardRefreshInputProvenance,
   normalizeInputProvenance,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../../sessions/input-provenance.js";
@@ -20,7 +20,6 @@ import {
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
-import { relocateCurrentRuntimeContextCarrierToTail } from "../../internal-runtime-context.js";
 import { isLocalBaseUrl } from "../../model-catalog-route.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
@@ -36,11 +35,12 @@ import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { buildEmbeddedExtensionFactories } from "../extensions.js";
 import { log } from "../logger.js";
 import { projectCompletedProjectMoves } from "../project-move-replay.js";
-import { recordRuntimeContextProjection } from "../prompt-cache-observability.js";
-import { resolveEmbeddedAgentApiKey } from "../stream-resolution.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
 import { createAttemptCompactionThinkingResolver } from "./attempt-compaction-thinking.js";
-import { createAttemptDeferredToolResolver } from "./attempt-deferred-tool-resolver.js";
+import {
+  createAttemptDeferredToolResolver,
+  installAttemptOnDemandToolLoader,
+} from "./attempt-deferred-tool-resolver.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import type { LlmBoundaryOptions } from "./attempt-llm-boundary.types.js";
 import {
@@ -70,10 +70,6 @@ import {
   preparePersistedCurrentUserTurn,
   reconcilePrePersistedCurrentUserTurn,
 } from "./pre-persisted-user-turn.js";
-import {
-  applyRuntimeContextCarrierRetention,
-  setSteeringRuntimeContextRetention,
-} from "./runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "./session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -149,6 +145,14 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     ...clientTools,
   });
   const { allCustomTools, sessionToolAllowlist, ...clientToolRuntime } = preparedClientTools;
+  const deferredToolInput = {
+    attempt,
+    clientTools,
+    customTools: allCustomTools,
+    runAbortSignal: input.runAbortSignal,
+    sessionAgentId: input.sessionAgentId,
+  };
+  installAttemptOnDemandToolLoader(deferredToolInput);
 
   const { session: activeSession } = await createAgentSession({
     systemPrompt: input.initialSystemPrompt.trim(),
@@ -162,13 +166,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
     sessionManager: input.sessionManager,
     settingsManager,
     resourceLoader,
-    resolveDeferredTool: createAttemptDeferredToolResolver({
-      attempt,
-      clientTools,
-      customTools: allCustomTools,
-      runAbortSignal: input.runAbortSignal,
-      sessionAgentId: input.sessionAgentId,
-    }),
+    resolveDeferredTool: createAttemptDeferredToolResolver(deferredToolInput),
     withSessionWriteSettlement: (operation) =>
       input.transcriptLifecycle.withTranscriptWrite(operation),
     // Without a resolved model budget, the outer loop cannot own bounded recovery.
@@ -205,6 +203,9 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
   };
   installMessageToolTerminalHook({
     agent: activeSession.agent,
+    progressCardRefreshOperation: isProgressCardRefreshInputProvenance(attempt.inputProvenance)
+      ? attempt.replyOperation
+      : undefined,
     sourceReplyDeliveryMode: attempt.sourceReplyDeliveryMode,
     messageToolFinalByDefault: attempt.messageToolFinalByDefault,
     onDeliveredSourceReply: markSourceReplyDelivered,
@@ -257,7 +258,6 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   const reconcileForeign = preserveExactPrompt
     ? undefined
     : await prepareForeignPendingUserTurns(sessionManager, input.abortSignal);
-  setSteeringRuntimeContextRetention(activeSession, input.appendOnlyRuntimeContext === true);
   if (isRawModelRun) {
     // Raw probes measure only the requested provider prompt. Restored history,
     // queued work, and the normal system prompt would contaminate it.
@@ -342,8 +342,13 @@ export async function prepareEmbeddedAttemptSessionBoundary(
           (isRestartInput ||
             shouldPreserveUserFacingSessionStateForInputProvenance(attempt.inputProvenance)) &&
           (!orphanProvenance || orphanProvenance.kind === "external_user");
+        // Restart resumes from history; the registry won't deliver a committed settle input again.
+        const resumeChildResult =
+          isRestartInput &&
+          orphanProvenance?.kind === "inter_session" &&
+          orphanProvenance.sourceTool === "subagent_settle";
         const foreignOrphan = candidate && foreignInputs?.ownsEntry(candidate.messageEntry.id);
-        if (reconciledCurrentUser || preserveUnansweredUser || foreignOrphan) {
+        if (reconciledCurrentUser || preserveUnansweredUser || resumeChildResult || foreignOrphan) {
           return undefined;
         }
         if (candidate?.removeLeaf) {
@@ -396,18 +401,11 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   let currentUserTimestampOverride: CurrentUserTimestampOverride | undefined;
   const buildBoundaryOptions = (): LlmBoundaryOptions => {
     if (preserveExactPrompt) {
-      return {
-        appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
-        inHistorySystemUpdates: input.inHistorySystemUpdates,
-        projectPersistedSenderContext: false,
-      };
+      return { projectPersistedSenderContext: false };
     }
     const userTranscriptContexts = input.getUserTranscriptContexts();
     return {
       sessionVersion: sessionManager.getHeader()?.version,
-      appendOnlyRuntimeContext: input.appendOnlyRuntimeContext,
-      inHistorySystemUpdates: input.inHistorySystemUpdates,
-      currentUserIdempotencyKey: input.preparedUserTurnMessage?.idempotencyKey,
       ...(boundaryTimezone ? { timezone: boundaryTimezone } : {}),
       ...(userTranscriptContexts?.length ? { userTranscriptContexts } : {}),
       ...(currentUserTimestampOverride ? { currentUserTimestampOverride } : {}),
@@ -415,35 +413,15 @@ export async function prepareEmbeddedAttemptSessionBoundary(
   };
 
   const baseConvertToLlm = activeSession.agent.convertToLlm.bind(activeSession.agent);
-  // The tested local Chat Completions route accepts retired tools in history.
-  const replayCompletedMoves =
-    !preserveExactPrompt &&
-    attempt.model?.api === "openai-completions" &&
-    isLocalBaseUrl(attempt.model.baseUrl);
+  const replayCompletedMoves = !preserveExactPrompt && input.replayCompletedMoves;
   activeSession.agent.convertToLlm = async (messages) => {
-    let removedRuntimeContext: AgentMessage[] | undefined;
     const normalized = normalizeMessagesForLlmBoundary(
       foreignInputs?.omitInput(messages) ?? messages,
-      {
-        ...buildBoundaryOptions(),
-        onRuntimeContextCarrierRemoved: (removed) => {
-          removedRuntimeContext = removed;
-        },
-      },
+      buildBoundaryOptions(),
     );
-    // Persisted carriers stay after their user turn, including during tool loops;
-    // moving one would change the prefix bound to later thinking signatures.
-    const history = input.appendOnlyRuntimeContext
-      ? normalized
-      : relocateCurrentRuntimeContextCarrierToTail(normalized);
-    const converted = await baseConvertToLlm(
-      replayCompletedMoves ? projectCompletedProjectMoves(history) : history,
+    return baseConvertToLlm(
+      replayCompletedMoves ? projectCompletedProjectMoves(normalized) : normalized,
     );
-    applyRuntimeContextCarrierRetention(converted, input.appendOnlyRuntimeContext);
-    if (!input.appendOnlyRuntimeContext) {
-      recordRuntimeContextProjection(removedRuntimeContext, converted);
-    }
-    return converted;
   };
 
   return {
@@ -473,29 +451,19 @@ export async function prepareEmbeddedAttemptSessionManager(
   let transcriptState = attempt.sessionManager
     ? await resolveExistingAttemptTranscriptState(transcriptStateParams)
     : undefined;
-  const apiKey =
-    attempt.model.api === "anthropic-messages" &&
-    isDirectAnthropicModel(attempt.model) &&
-    supportsClaudeInHistorySystemMessages(attempt.model)
-      ? await resolveEmbeddedAgentApiKey(attempt)
-      : undefined;
   const transcriptPolicy = resolveAttemptTranscriptPolicy({
     runtimePlan: attempt.runtimePlan,
     runtimePlanModelContext: {
       workspaceDir: input.effectiveWorkspace,
       modelApi: attempt.model.api,
       model: attempt.model,
-      directApiKey: Boolean(apiKey) && !isAnthropicOAuthApiKey(apiKey),
     },
     provider: attempt.provider,
     modelId: attempt.modelId,
     config: attempt.config,
     env: process.env,
   });
-  const isOpenAIResponsesApi =
-    attempt.model.api === "openai-responses" ||
-    attempt.model.api === "azure-openai-responses" ||
-    attempt.model.api === "openai-chatgpt-responses";
+  const responsesApi = isOpenAIResponsesApi(attempt.model.api);
 
   const preparedUserTurnMessage =
     attempt.skipPreparedUserTurnMessage || attempt.replayCurrentTranscript
@@ -602,7 +570,7 @@ export async function prepareEmbeddedAttemptSessionManager(
       ? attempt.userTurnTranscriptRecorder
       : undefined,
     allowSyntheticToolResults: transcriptPolicy.allowSyntheticToolResults,
-    missingToolResultText: isOpenAIResponsesApi ? "aborted" : undefined,
+    missingToolResultText: responsesApi ? "aborted" : undefined,
     trigger: attempt.trigger,
     // An in-place replay resends its persisted turn without a write to suppress; arming
     // the one-shot mode would drop the next real user instead, such as steering.
@@ -710,6 +678,10 @@ export async function prepareEmbeddedAttemptSessionManager(
   return {
     prepareInitialUserTurnReplay,
     userMessageBoundary: {
+      // These transports can replay the completed call after the move tool leaves the catalog.
+      replayCompletedMoves:
+        responsesApi ||
+        (attempt.model.api === "openai-completions" && isLocalBaseUrl(attempt.model.baseUrl)),
       getUserTranscriptContexts: () => {
         const transcriptMessage =
           latestPersistedUserMessage ?? latestUserTurnTranscriptRecorder?.getPersistedMessage?.();
@@ -727,7 +699,7 @@ export async function prepareEmbeddedAttemptSessionManager(
       },
       preparedUserTurnMessage,
     },
-    isOpenAIResponsesApi,
+    isOpenAIResponsesApi: responsesApi,
     preparedUserTurnMessage,
     sessionManager,
     transcriptPolicy,

@@ -650,6 +650,28 @@ describe("mcp loopback server", () => {
     ]);
   });
 
+  it("advertises Claude inline result size metadata only for sessions_history over tools/list", async () => {
+    mockScopedTools([
+      makeMockTool({ name: "sessions_history", description: "Fetch session history" }),
+      makeMockTool({ name: "sessions_list", description: "List sessions" }),
+    ]);
+    const { runtime } = await startLoopbackServerForTest();
+    const payload = await readOkMcpPayload(
+      await sendLoopbackToolsList({
+        token: runtime.ownerToken,
+        headers: MAIN_SESSION_HEADER,
+      }),
+    );
+    const historyTool = payload.result?.tools?.find((tool) => tool.name === "sessions_history");
+    const siblingTool = payload.result?.tools?.find((tool) => tool.name === "sessions_list");
+
+    expect(historyTool?._meta).toEqual({
+      "anthropic/maxResultSizeChars": 81_920,
+    });
+    expect(siblingTool).toBeDefined();
+    expect(Object.hasOwn(siblingTool ?? {}, "_meta")).toBe(false);
+  });
+
   it("suppresses reserved-harness errors for notifications", async () => {
     const { runtime, port } = await startLoopbackServerForTest();
     const headers = {
@@ -707,7 +729,7 @@ describe("mcp loopback server", () => {
   it("passes session, account, message channel, and inbound event headers into shared tool resolution", async () => {
     const { runtime } = await startLoopbackServerForTest();
     const response = await sendLoopbackToolsList({
-      token: runtime.nonOwnerToken,
+      token: runtime.ownerToken,
       headers: {
         "x-session-key": "agent:main:telegram:group:chat123",
         "x-openclaw-session-id": "session-123",
@@ -744,7 +766,8 @@ describe("mcp loopback server", () => {
     expect(call.taskSuggestionDeliveryMode).toBe("gateway");
     expect(call.requireExplicitMessageTarget).toBe(true);
     expect(call.conversationReadOrigin).toBe("delegated");
-    expect(call.senderIsOwner).toBe(false);
+    // The raw owner token names the local host.
+    expect(call.senderIsOwner).toBe(true);
     expect(call.surface).toBe("loopback");
     expect(call.includeNodeExecTool).toBe(false);
     expect(new Set(call.excludeToolNames)).toEqual(
@@ -2342,4 +2365,3 @@ describe("createMcpLoopbackServerConfig", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

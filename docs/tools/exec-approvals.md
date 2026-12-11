@@ -126,13 +126,17 @@ not that the command may have run.
 ## Settings and storage
 
 Approval policy lives in the selected shared state database on the execution host.
-For SQLite, `OPENCLAW_STATE_DIR` selects the state directory; otherwise the default
-OpenClaw state directory is used:
+For SQLite, `OPENCLAW_STATE_DIR` selects the state directory. When it is unset,
+OpenClaw uses the active profile's state directory (`~/.openclaw` for the default
+profile or `~/.openclaw-<profile>` for a named profile such as
+`OPENCLAW_PROFILE=work`).
 
 ```text
 $OPENCLAW_STATE_DIR/state/openclaw.sqlite#exec_approvals_config
-# otherwise
+# Default profile without an override
 ~/.openclaw/state/openclaw.sqlite#exec_approvals_config
+# Named profile without an override
+~/.openclaw-<profile>/state/openclaw.sqlite#exec_approvals_config
 ```
 
 The `#exec_approvals_config` suffix is a display locator for the singleton row,
@@ -167,9 +171,9 @@ display; it cannot authorize execution.
 Socket paths and authentication tokens live separately in the local
 `client/credentials.sqlite` store under the resolved client state root. They never
 enter the shared policy row or its compare-and-swap hash. The default approval
-socket follows that local root:
-`$OPENCLAW_STATE_DIR/exec-approvals.sock`, or
-`~/.openclaw/exec-approvals.sock` when the variable is unset.
+socket is `$OPENCLAW_STATE_DIR/exec-approvals.sock` when the variable is set.
+Otherwise, `exec-approvals.sock` is in the active profile's state directory
+(`~/.openclaw` or `~/.openclaw-<profile>`).
 
 The native policy cutover does not change the shared schema or move policy data.
 Keep the app and local CLI compatible when updating or rolling back. An older
@@ -734,9 +738,14 @@ native approval clients), see
 ## Control UI editing
 
 Use the **Control UI → Devices → Command approvals** card to edit defaults,
-per-agent overrides, and allowlists. Pick a scope (Defaults or an agent),
+per-agent overrides, and allowlists. Pick a scope (Host defaults or an agent),
 tweak the policy, add/remove allowlist patterns, then **Save**. The UI
 shows last-used metadata per pattern so you can keep the list tidy.
+
+With the Gateway selected, **Gateway command defaults** combines the saved
+Gateway configuration with the host’s saved approval defaults. It does not
+include agent or session overrides. Setting host security to **Full** does not
+allow commands that the Gateway configuration denies.
 
 The target selector chooses **Gateway** (local approvals) or a **Node**.
 Nodes must advertise `system.execApprovals.get/set` (macOS app or headless

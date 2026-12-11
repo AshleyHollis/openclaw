@@ -56,14 +56,18 @@ struct StaleGatewayServiceReplacement {
             launchAgentWriteDisabled: launchAgentWriteDisabled)
     }
 
-    static func detect(bundle: Bundle = .main, profile: AppProfile = .current) async -> Self? {
+    static func detect(
+        previous: GatewayLaunchAgentManager.InstalledServiceCLI?,
+        bundle: Bundle = .main,
+        profile: AppProfile = .current) async -> Self?
+    {
         let app = AppStateStore.shared
         let hostsLocalGateway = app.hostsLocalGatewayWithRemotePrimary
         let runtimes = profile.stateDirectoryURL().appendingPathComponent("runtime", isDirectory: true)
         guard let buildID = bundle.infoDictionary?["OpenClawRuntimeBuildID"] as? String,
-              let previous = GatewayLaunchAgentManager.installedServiceCLI()
+              let previous
         else { return nil }
-        let appManaged = CLIInstallPrompter.launchAgentUsesManagedCLI(programArguments: previous.prefix + ["gateway"])
+        let appManaged = previous.usesAppManagedCLI
         guard Self.admits(
             connectionMode: app.connectionMode,
             hostsLocalGateway: hostsLocalGateway,
@@ -122,7 +126,7 @@ struct StaleGatewayServiceReplacement {
         restartError: String? = nil,
         deadline: Date = Date().addingTimeInterval(21 * 60),
         startGrace: TimeInterval = 15,
-        poll: Duration = .seconds(2)) async throws
+        waitForNextPoll: @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(2)) }) async throws
     {
         let started = Date()
         struct Trial: Decodable {
@@ -141,7 +145,7 @@ struct StaleGatewayServiceReplacement {
                     "The previous Gateway is running again with its data. Quit and reopen OpenClaw to retry.")
             case "pending" where restartError != nil && Date().timeIntervalSince(started) > startGrace:
                 throw Failure(message: restartError ?? "")
-            default: try await Task.sleep(for: poll)
+            default: try await waitForNextPoll()
             }
         }
         throw Failure(message: "The updated Gateway did not report a result in time. Reopen OpenClaw to check again.")

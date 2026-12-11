@@ -16,7 +16,7 @@ import { restorePropertyDescriptor } from "../test-helpers/property-descriptor.t
 import { flush } from "../test-helpers/solid-settle.ts";
 import { createConnectionBootstrapCoordinator } from "./connection-bootstrap.ts";
 import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
-import { autoPromptNotificationsOnSend } from "./notifications-auto-prompt.ts";
+import { promptOnForegroundSend } from "./notifications-auto-prompt.test-support.ts";
 import { createWebPushCapability } from "./web-push.ts";
 
 const webProps = { connected: true, presentationRetired: () => new Promise<void>(() => {}) };
@@ -195,7 +195,11 @@ describe("web push Gateway reconciliation", () => {
     ]);
     const capability = createWebPushCapability(harness.gateway);
     try {
-      autoPromptNotificationsOnSend({ nativeNotifications: null, webPush: capability });
+      promptOnForegroundSend({
+        gateway: harness.gateway,
+        nativeNotifications: null,
+        webPush: capability,
+      });
       expect(requestPermission).not.toHaveBeenCalled();
       await expect(capability.run({ kind: "enable" })).rejects.toThrow("Gateway access");
       expect(requestPermission).not.toHaveBeenCalled();
@@ -417,21 +421,26 @@ describe("web push Gateway reconciliation", () => {
     capability.dispose();
   });
 
-  it("makes actions unavailable when the lazy runtime fails to load", async () => {
+  it("makes actions unavailable when the lazy runtime fails to load", async ({ signal }) => {
     // mock-isolation: Reject the lazy import before any real Web Push runtime can execute.
     vi.doMock("./web-push.runtime.ts", () => {
       throw new Error("Web Push runtime unavailable");
     });
 
     const capability = createWebPushCapability(gatewayHarness().gateway);
+    const unavailable = createDeferred();
+    const stop = capability.subscribe(() => {
+      if (capability.snapshot.read) {
+        unavailable.resolve();
+      }
+    });
     try {
-      await vi.waitFor(() =>
-        expect(capability.snapshot).toMatchObject({
-          supported: false,
-          permission: "unsupported",
-          subscription: "unknown",
-        }),
-      );
+      await withinTest(unavailable.promise, signal).finally(stop);
+      expect(capability.snapshot).toMatchObject({
+        supported: false,
+        permission: "unsupported",
+        subscription: "unknown",
+      });
       await expect(capability.snapshot.read).rejects.toMatchObject({
         cause: { message: "Web Push runtime unavailable" },
       });

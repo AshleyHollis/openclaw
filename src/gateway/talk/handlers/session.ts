@@ -22,6 +22,7 @@ import {
   resolveInternalRealtimeVoiceGatewayRelayLaunchError,
 } from "../../../talk/provider-internal.js";
 import { resolveConfiguredRealtimeVoiceProviderAsync } from "../../../talk/provider-resolver.js";
+import { admitOperatorTurnModel } from "../../operator-admission.js";
 import { prepareGatewayOperatorRunAuthority } from "../../operator-run-authority.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "../../operator-scopes.js";
 import { resolveSandboxedSessionCreation } from "../../operator-session-run.js";
@@ -359,6 +360,19 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           hasCurrentClientAuthority,
         }).then((runAuthority) => {
           try {
+            // The realtime model runs on the Gateway's provider credential under the caller's role.
+            if (runAuthority.operatorAuthority?.modelPolicy) {
+              admitOperatorTurnModel(
+                runAuthority.operatorAuthority,
+                model
+                  ? {
+                      provider: resolution.provider.id,
+                      model,
+                      configuredDefault: !requested.provider?.trim() && !requested.model?.trim(),
+                    }
+                  : undefined,
+              );
+            }
             assertEnsuredTargetCurrent();
             runAuthority.accept();
             return createTalkRealtimeRelaySession({
@@ -366,7 +380,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               context,
               connId,
               cfg: runtimeConfig,
-              consultAuthority: resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+              consultAuthority: resolveTalkAgentConsultAuthority(client),
               provider: resolution.provider,
               providerConfig,
               controlSource,
@@ -448,7 +462,10 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           params.model,
           target?.agentId,
         );
-        if (transcriptionConfig.file && !transcriptionConfig.file.ready) {
+        if (
+          transcriptionConfig.source === "media-understanding" &&
+          !transcriptionConfig.file?.ready
+        ) {
           throw new Error(
             "No configured audio transcription provider is available; check tools.media.models",
           );
@@ -462,6 +479,33 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
               requestedModel: normalizeOptionalString(params.model),
               defaultModel: transcriptionConfig.model,
             });
+        // The streaming transcription model runs on the Gateway's provider credential under the caller's role.
+        if ("provider" in resolution) {
+          const runAuthority = await retainTalkClientRunAuthority({
+            client,
+            context,
+            hasCurrentClientAuthority,
+          });
+          try {
+            if (runAuthority.operatorAuthority?.modelPolicy) {
+              const model =
+                normalizeOptionalString(resolution.providerConfig.model) ??
+                resolution.provider.defaultModel;
+              admitOperatorTurnModel(
+                runAuthority.operatorAuthority,
+                model
+                  ? {
+                      provider: resolution.provider.id,
+                      model,
+                      configuredDefault: !params.provider?.trim() && !params.model?.trim(),
+                    }
+                  : undefined,
+              );
+            }
+          } finally {
+            runAuthority.release();
+          }
+        }
         assertCurrent();
         const releaseAuthority = sessionMutationAuthorization?.retain?.();
         let session: ReturnType<typeof createTalkTranscriptionRelaySession>;
@@ -634,7 +678,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
             relaySessionId: session.relaySessionId,
             connId,
             authority: {
-              ...resolveTalkAgentConsultAuthority(client?.connect?.scopes, client),
+              ...resolveTalkAgentConsultAuthority(client),
               operatorAuthority: captured?.authority,
             },
             sessionKey: normalizeOptionalString(params.sessionKey),

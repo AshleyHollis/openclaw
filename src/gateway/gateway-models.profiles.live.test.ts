@@ -7,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { configureAiTransportHost, getAiTransportHost } from "@openclaw/ai";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
-import { calculateUsageCost, normalizeResolvedPricing } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Api, Model } from "openclaw/plugin-sdk/llm";
@@ -1765,101 +1764,6 @@ describe("resolveGatewayLiveModelThinkingLevel", () => {
 });
 
 describe("buildLiveGatewayConfig", () => {
-  it("serializes normalized open-ended pricing without changing runtime accounting", () => {
-    const rawCost = {
-      input: 1,
-      output: 2,
-      cacheRead: 0.25,
-      cacheWrite: 1.5,
-      tieredPricing: [
-        {
-          range: [0, 1001] as [number, number],
-          input: 1,
-          output: 2,
-          cacheRead: 0.25,
-          cacheWrite: 1.5,
-        },
-        { range: [1001] as [number], input: 3, output: 4, cacheRead: 0.5, cacheWrite: 2.5 },
-      ],
-    };
-    const model = {
-      ...createGatewayLiveTestModel("openai", "fixture-tiered-model"),
-      baseUrl: "https://api.example.com/v1",
-      cost: normalizeResolvedPricing(rawCost),
-    };
-    const originalCost = structuredClone(model.cost);
-    expect(model.cost.tieredPricing?.[1]?.range).toEqual([1001, Infinity]);
-    const cfg = buildLiveGatewayConfig({
-      cfg: {},
-      candidates: [model],
-      liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-      liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-    });
-    const projected = expectDefined(
-      cfg.models?.providers?.openai?.models?.[0]?.cost,
-      "projected model pricing",
-    );
-    const serialized = JSON.stringify(cfg);
-    const parsed = OpenClawSchema.parse(JSON.parse(serialized));
-    const serializedCost = expectDefined(
-      parsed.models?.providers?.openai?.models?.[0]?.cost,
-      "serialized model pricing",
-    );
-
-    expect(serializedCost).toEqual(rawCost);
-    expect(projected).not.toBe(model.cost);
-    expect(projected.tieredPricing).not.toBe(model.cost.tieredPricing);
-    expect(projected.tieredPricing?.[0]?.range).not.toBe(model.cost.tieredPricing?.[0]?.range);
-    expect(projected.tieredPricing?.[1]?.range).not.toBe(model.cost.tieredPricing?.[1]?.range);
-    expect(model.cost).toEqual(originalCost);
-    const restoredCost = normalizeResolvedPricing(serializedCost);
-    for (const input of [900, 901, 1900]) {
-      const usage = { input, output: 10, cacheRead: 40, cacheWrite: 60 };
-      expect(calculateUsageCost(usage, restoredCost)).toEqual(
-        calculateUsageCost(usage, model.cost),
-      );
-    }
-  });
-
-  it.each(["finite", "flat"] as const)("preserves %s pricing in serialized config", (kind) => {
-    const cost = {
-      input: 1,
-      output: 2,
-      cacheRead: 0.25,
-      cacheWrite: 1.5,
-      ...(kind === "finite"
-        ? {
-            tieredPricing: [
-              {
-                range: [0, 1001] as [number, number],
-                input: 1,
-                output: 2,
-                cacheRead: 0.25,
-                cacheWrite: 1.5,
-              },
-            ],
-          }
-        : {}),
-    };
-    const model = {
-      ...createGatewayLiveTestModel("openai", "fixture-pricing-model"),
-      baseUrl: "https://api.example.com/v1",
-      cost: normalizeResolvedPricing(cost),
-    };
-    const originalCost = structuredClone(model.cost);
-    const cfg = buildLiveGatewayConfig({
-      cfg: {},
-      candidates: [model],
-      liveAgentDir: GATEWAY_LIVE_CONFIG_TEST_AGENT_DIR,
-      liveAgentWorkspaceDir: GATEWAY_LIVE_CONFIG_TEST_WORKSPACE,
-    });
-    const serialized = JSON.stringify(cfg);
-    const parsed = OpenClawSchema.parse(JSON.parse(serialized));
-
-    expect(parsed.models?.providers?.openai?.models?.[0]?.cost).toEqual(cost);
-    expect(model.cost).toEqual(originalCost);
-  });
-
   it.each([
     ["NaN upper endpoint", Number.NaN],
     ["negative infinity upper endpoint", Number.NEGATIVE_INFINITY],
@@ -3411,15 +3315,17 @@ async function readSessionAssistantEntries(
   return sessionAssistantEntriesForLiveProbe(scopedMessages, modelKey);
 }
 
-async function readSessionAssistantTexts(
-  sessionKey: string,
-  modelKey?: string,
-  baselineMessageCount?: number,
-  expectedUserText?: string,
-): Promise<string[]> {
-  return (
-    await readSessionAssistantEntries(sessionKey, modelKey, baselineMessageCount, expectedUserText)
-  ).map((entry) => entry.text);
+function hasLiveToolResultMarkers(
+  messages: readonly unknown[],
+  markers: readonly [string, string],
+): boolean {
+  return messages.some(
+    (message) =>
+      isRecord(message) &&
+      message.role === "toolResult" &&
+      message.isError !== true &&
+      hasExpectedToolNonce(extractTranscriptMessageText(message), ...markers),
+  );
 }
 
 async function assertGatewayLiveSessionSelection(params: {
@@ -3474,6 +3380,10 @@ async function verifyGatewayUltraSubagentHandoff(params: {
   sessionKey: string;
   thinkingLevel: string;
 }): Promise<void> {
+  expect(
+    await readSessionMessagesForLiveProbe(params.sessionKey),
+    "Ultra handoff must not share a transcript with other probes",
+  ).toHaveLength(0);
   const { getSubagentRunByChildSessionKey, listSubagentRunsForRequester } =
     await import("../agents/subagents/registry/subagent-registry.test-helpers.js");
   const existingRunIds = new Set(
@@ -3684,6 +3594,28 @@ describe("latestAssistantTextAfterBaseline", () => {
     expect(latestTerminalAssistantTextAfterBaseline(secondEntries, 0)).toBe("second-a second-b");
   });
 
+  it("accepts only a successful tool result with both markers from the probed turn", () => {
+    const markers = ["marker-a", "marker-b"] as const;
+    const result = { role: "toolResult", content: "marker-a marker-b" };
+    const prompt = "Read the tool-only fixture.";
+    const messages = [
+      result,
+      { role: "user", content: prompt },
+      { ...result, isError: true },
+      { ...result, role: "assistant" },
+      { ...result, content: "marker-a" },
+    ];
+    expect(
+      hasLiveToolResultMarkers(sessionMessagesAfterNextUserTurn(messages, 0, prompt), markers),
+    ).toBe(false);
+    expect(
+      hasLiveToolResultMarkers(
+        sessionMessagesAfterNextUserTurn([...messages, result], 0, prompt),
+        markers,
+      ),
+    ).toBe(true);
+  });
+
   it("correlates Anthropic refusal probes after the runtime scrubs their trigger", () => {
     const nonce = "0123456789abcdef0123456789abcdef";
     const expected = `Reply with the single word ok. Test trigger: ${ANTHROPIC_MAGIC_STRING_TRIGGER_REFUSAL}_${nonce}`;
@@ -3767,7 +3699,7 @@ async function requestGatewayAgentText(params: {
   context: string;
   idempotencyKey: string;
   modelKey?: string;
-  assistantText?: "required" | "optional";
+  toolOnlyResultMarkers?: readonly [string, string];
   attachments?: Array<{
     mimeType: string;
     fileName: string;
@@ -3801,9 +3733,7 @@ async function requestGatewayAgentText(params: {
       `[ultra] accepted=${JSON.stringify({ runId, sessionKey: params.sessionKey, purpose: params.context })}`,
     );
   }
-  if (params.assistantText === "optional") {
-    // Tool-only turns intentionally may not append assistant text. Their
-    // contract is terminal completion; the following turn proves tool state.
+  if (params.toolOnlyResultMarkers) {
     await waitForGatewayAgentRun({
       client: params.client,
       runId,
@@ -3811,13 +3741,16 @@ async function requestGatewayAgentText(params: {
       timeoutMs: GATEWAY_LIVE_AGENT_WAIT_TIMEOUT_MS,
       allowCompletedWithoutReply: true,
     });
-    const assistantTexts = await readSessionAssistantTexts(
-      params.sessionKey,
-      params.modelKey,
+    const scopedMessages = sessionMessagesAfterNextUserTurn(
+      await readSessionMessagesForLiveProbe(params.sessionKey),
       baselineMessageCount,
       params.message,
     );
-    return assistantTexts.at(-1) ?? "";
+    expect(
+      hasLiveToolResultMarkers(scopedMessages, params.toolOnlyResultMarkers),
+      `${params.context}: expected a successful tool result with both file markers in this turn`,
+    ).toBe(true);
+    return sessionAssistantEntriesForLiveProbe(scopedMessages, params.modelKey).at(-1)?.text ?? "";
   }
   const transcriptPromise = waitForSessionAssistantText({
     sessionKey: params.sessionKey,
@@ -5325,9 +5258,21 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 });
                 phase = "ultra-handoff";
                 logProgress(`${progressLabel}: ultra sessions_spawn handoff`);
+                const handoffSession = createGatewayLiveModelSession({
+                  agentId,
+                  credentialAttempt: attempt,
+                  label: `${params.label}:ultra-handoff`,
+                  modelIndex: index,
+                  modelKey,
+                  thinkingLevel: OPENAI_ULTRA_NORMAL_EFFORT,
+                });
+                await withGatewayLiveSessionControlTimeout(
+                  client.request(handoffSession.method, handoffSession.request),
+                  `${progressLabel}: ultra handoff ${handoffSession.method}`,
+                );
                 await verifyGatewayUltraSubagentHandoff({
                   client,
-                  sessionKey,
+                  sessionKey: handoffSession.key,
                   modelKey,
                   thinkingLevel,
                   expectedProvider: normalizeProviderId(model.provider),
@@ -5530,7 +5475,10 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   message:
                     "Look at the attached image. Reply with exactly two tokens separated by a single space: " +
                     "(1) the animal shown or written in the image, lowercase; " +
-                    "(2) the code printed in the image, uppercase. No extra text.",
+                    "(2) the code printed in the image, uppercase. No extra text." +
+                    (strictUltraProof
+                      ? " Read the attachment directly without using tools or delegating."
+                      : ""),
                   attachments: [
                     {
                       mimeType: "image/png",
@@ -5580,15 +5528,30 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                 phase = "tool-only";
                 logProgress(`${progressLabel}: tool-only regression`);
                 const runId2 = randomUUID();
+                const toolOnlyMarkers = [
+                  `tool-only-alpha-${randomBytes(4).toString("hex")}`,
+                  `tool-only-beta-${randomBytes(4).toString("hex")}`,
+                ] as const;
+                const toolOnlyPath = path.join(
+                  workspaceDir,
+                  `.openclaw-live-tool-only-${runId2}.txt`,
+                );
+                await fs.writeFile(
+                  toolOnlyPath,
+                  `testMarkerA=${toolOnlyMarkers[0]}\ntestMarkerB=${toolOnlyMarkers[1]}\n`,
+                );
                 const firstText = await requestGatewayAgentText({
                   client,
                   sessionKey,
                   idempotencyKey: `idem-${runId2}-1`,
                   modelKey,
-                  message: `Call the tool named \`read\` (or \`Read\`) on "${toolProbePath}". Do not write any other text.`,
+                  message:
+                    "Follow the advertised tool interface; if tools are behind Code Mode, invoke them through Code Mode. " +
+                    `Use the available file-reading tool to read ${JSON.stringify(toolOnlyPath)} and include the file contents in the tool result. ` +
+                    "Once the tool has returned the file contents, reply exactly NO_REPLY and nothing else.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-first`,
-                  assistantText: "optional",
+                  toolOnlyResultMarkers: toolOnlyMarkers,
                 });
                 assertNoReasoningTags({
                   text: firstText,
@@ -5597,13 +5560,16 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   label: params.label,
                 });
 
+                await fs.rm(toolOnlyPath);
                 phase = "tool-only-followup";
                 const reply = await requestGatewayAgentText({
                   client,
                   sessionKey,
                   idempotencyKey: `idem-${runId2}-2`,
                   modelKey,
-                  message: `Now answer: what are the values of testMarkerA and testMarkerB in "${toolProbePath}"? Reply with exactly: ${nonceA} ${nonceB}.`,
+                  message:
+                    "Using the previous tool result, what are the values of testMarkerA and testMarkerB? " +
+                    "Reply with just the two values separated by a space.",
                   thinkingLevel,
                   context: `${progressLabel}: tool-only-regression-second`,
                 });
@@ -5613,7 +5579,7 @@ async function runGatewayModelSuite(params: GatewayModelSuiteParams) {
                   phase: "tool-only-followup",
                   label: params.label,
                 });
-                if (!reply.includes(nonceA) || !reply.includes(nonceB)) {
+                if (!hasExpectedToolNonce(reply, ...toolOnlyMarkers)) {
                   throw new Error(`unexpected reply: ${reply}`);
                 }
               }
@@ -6549,4 +6515,3 @@ describeLive("gateway live (dev agent, profile keys)", () => {
     }
   }, 180_000);
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

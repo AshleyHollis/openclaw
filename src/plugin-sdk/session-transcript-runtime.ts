@@ -91,6 +91,7 @@ export type {
   TranscriptEntryAnchor,
   TranscriptTurnAdmission,
 } from "../config/sessions/session-accessor.js";
+export { markDirectChannelUserMessage } from "../sessions/channel-input-origin.js";
 export {
   withSessionTranscriptSourceLock,
   type SessionTranscriptSourceLockFacts,

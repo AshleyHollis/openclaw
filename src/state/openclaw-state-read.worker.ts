@@ -20,6 +20,7 @@ import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import { OPENCLAW_SQLITE_BUSY_TIMEOUT_MS } from "./openclaw-state-db-contract.js";
 import { openDoctorStateSchemaReadAdmission } from "./openclaw-state-db-doctor-schema.js";
 import {
+  closeIdleOpenClawStateReadConnections,
   closeRetainedOpenClawStateReadConnections,
   openOpenClawStateReadConnection,
   readOpenClawStateReadOnlyLocation,
@@ -176,7 +177,8 @@ const read: WorkerTaskHandler<OpenClawStateReadReply> = async function read(
       const locationArgs = [
         input.databasePath,
         input.location,
-        command.type === "updateRuns.recoveryAdmission"
+        command.type === "updateRuns.recoveryAdmission" ||
+        command.type === "updateRuns.pluginCohortRecovery"
           ? openDoctorStateSchemaReadAdmission
           : undefined,
         input.expectedIdentity,
@@ -387,7 +389,7 @@ export const startHostedWorker = serveOwnedWorkerTasks(
   },
   {
     closeResource: closeRetainedOpenClawStateReadConnections,
-    releaseRetainedResources: () => closeRetainedOpenClawStateReadConnections(),
+    releaseRetainedResources: closeIdleOpenClawStateReadConnections,
     transferList: (reply) =>
       reply.ok && reply.type === "localWorkspace.manifest" ? [reply.snapshot.buffer] : [],
   },

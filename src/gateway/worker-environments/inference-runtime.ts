@@ -9,7 +9,6 @@ import type {
 } from "../../../packages/gateway-protocol/src/schema/worker-inference.js";
 import { applyExtraParamsToAgent } from "../../agents/embedded-agent-runner/extra-params.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../../agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
-import { applyRuntimeContextCarrierRetention } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
 import { resolveSessionBoundaryPromptCacheKey } from "../../agents/embedded-agent-runner/run/session-boundary-prompt-cache-key.js";
 import { resolveEmbeddedAgentStream } from "../../agents/embedded-agent-runner/stream-resolution.js";
 import { mapThinkingLevel } from "../../agents/embedded-agent-runner/utils.js";
@@ -71,13 +70,12 @@ function buildContext(context: WorkerInferenceContext): Context | undefined {
     tools.push({
       name: tool.name,
       description: tool.description,
-      parameters: structuredClone(tool.parameters) as TSchema,
+      parameters: tool.parameters as TSchema,
     });
   }
   return {
     ...(context.systemPrompt !== undefined ? { systemPrompt: context.systemPrompt } : {}),
-    // Clone so provider mutation cannot touch the request.
-    messages: structuredClone(context.messages) as Context["messages"],
+    messages: context.messages as Context["messages"],
     ...(tools.length > 0 ? { tools } : {}),
   };
 }
@@ -185,10 +183,6 @@ export const executePreparedWorkerInference = async (
       workspaceDir: approved.workspaceDir,
     });
     const authValue = prepared.auth.apiKey;
-    applyRuntimeContextCarrierRetention(
-      context.messages,
-      approved.transcriptPolicy.appendOnlyRuntimeContext,
-    );
     const streamAgent = resolveEmbeddedAgentStream({
       llmRuntime,
       currentStreamFn: llmRuntime.streamSimple,
@@ -222,10 +216,10 @@ export const executePreparedWorkerInference = async (
       runContext?.lifecycleStartedAt ??
       runContext?.registeredAt ??
       Date.now();
-    const admittedWebSearch =
-      (await getWorkerTurnToolSurface(identity)?.getSurface(identity))?.tools.some(
-        ({ definition }) => definition.name === "web_search",
-      ) === true;
+    // Hosted search follows the turn's allowance, not whether web_search is listed.
+    const toolSurface = getWorkerTurnToolSurface(identity);
+    await toolSurface?.getSurface(identity);
+    const admittedWebSearch = toolSurface?.isToolCallable("web_search") === true;
     // Capability preparation only catches the synchronous policy read.
     // An async callback lets SessionCapabilityReadRequired escape before the store is loaded.
     await withPreparedSessionCapabilityRead(() =>

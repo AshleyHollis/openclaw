@@ -296,7 +296,13 @@ function readVisibleDeltaPage(
   projection: CurrentTranscriptProjection,
   cursor: VisibleMessageCursor,
   range: VisibleDeltaRange,
-  bounds: { endExclusive: number; maxBytes: number; maxMessages: number; generation: string; activeLeafEntryId: string | null },
+  bounds: {
+    endExclusive: number;
+    maxBytes: number;
+    maxMessages: number;
+    generation: string;
+    activeLeafEntryId: string | null;
+  },
 ): VisibleDeltaPage {
   // Read one row past the count bound so hasMore needs no second query.
   const metadata = readVisibleDeltaMetadata(projection, range, bounds);

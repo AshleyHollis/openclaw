@@ -22,6 +22,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
     toolResultTruncationAttempted: false,
     itemConflictRecoveryAttempted: false,
     degenerateOutputRetryAttempted: false,
+    rejectedHistoryCompactionAttempted: false,
     observeToolSettlement(settled: boolean | undefined) {
       if (settled !== undefined) {
         settledToolEffects = settledToolEffects !== false && settled;
@@ -38,6 +39,7 @@ export function createEmbeddedRunContextRecoveryState(initialSettledToolEffects?
       } else if (event.kind === "model" && event.successful) {
         state.overflowCompactionAttempts = 0;
         state.toolResultTruncationAttempted = false;
+        state.degenerateOutputRetryAttempted = false;
       }
     },
     retainTimeoutRecoveryMarker(marker: EmbeddedRunTimeoutRecoveryMarker) {

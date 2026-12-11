@@ -3,11 +3,12 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { resolveCommandOwnerAuthority } from "../auto-reply/command-auth.js";
+import { captureCommandOwnerIdentity } from "../auto-reply/command-owner-facts.js";
 import { ensureCliPluginRegistryLoaded } from "../cli/plugin-registry-loader.js";
 import { createUpdateCommandAuthority } from "../cli/update-cli/update-command-authority.js";
 import { withUpdateCommandExecutor } from "../cli/update-cli/update-command-executor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveChannelOperatorAdminAuthority } from "../gateway/channel-operator-authority.js";
 import { createAdminMemberRoleConfig } from "../gateway/operator-role.test-support.js";
 import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpers.js";
 import { clearActivePluginRegistry, setActivePluginRegistry } from "../plugins/runtime.js";
@@ -178,10 +179,11 @@ async function linkedAdmins() {
     accountId: identity.accountId,
     senderId: identity.senderId,
   };
-  const authorizationSource = resolveCommandOwnerAuthority(
+  const authorizationSource = captureCommandOwnerIdentity(
     config,
     channelRequester,
     options,
+    resolveChannelOperatorAdminAuthority,
   ).source;
   expect(authorizationSource).toBe(`profile:${ada.id}`);
   return {
@@ -226,8 +228,12 @@ it.each(["reassignment", "role change in original state"])(
       unlinkUserChannelIdentity(fixture.ada.id, fixture.identity, fixture.options);
       linkUserChannelIdentity(fixture.grace.id, fixture.identity, fixture.options);
       expect(
-        resolveCommandOwnerAuthority(fixture.config, fixture.channelRequester, fixture.options)
-          .source,
+        captureCommandOwnerIdentity(
+          fixture.config,
+          fixture.channelRequester,
+          fixture.options,
+          resolveChannelOperatorAdminAuthority,
+        ).source,
       ).toBe(`profile:${fixture.grace.id}`);
     } else {
       setUserProfileRole(fixture.ada.id, "member", fixture.options);
@@ -415,6 +421,46 @@ it.each([undefined, "discord"])(
       { assertCurrent() {} },
       env,
     );
+    expect(authority.isCurrent()).toBe(true);
+    expect(await fs.readFile(configPath, "utf8")).toBe(original);
+    await writeConfig(legacy("1002"));
+    expect(authority.isCurrent()).toBe(false);
+  },
+);
+
+it.each(["heartbeat", "heartbeat + workshop", "unknown heartbeat owner", "unrelated invalid key"])(
+  "projects retired heartbeat config for the delegated owner check (%s)",
+  async (variant) => {
+    const legacy = (owner: string) => {
+      const heartbeat: Record<string, unknown> = { every: "30m" };
+      const defaults: Record<string, unknown> = { heartbeat };
+      if (variant === "unknown heartbeat owner") {
+        heartbeat.agentId = "ghost";
+      }
+      if (variant === "unrelated invalid key") {
+        defaults.bogusKey = true;
+      }
+      const config: Record<string, unknown> = {
+        commands: { ownerAllowFrom: [`telegram:${owner}`] },
+        agents: { defaults },
+      };
+      if (variant === "heartbeat + workshop") {
+        config.skills = { workshop: { autonomous: { mode: "auto", channelNotices: true } } };
+      }
+      return JSON.stringify(config);
+    };
+    const original = legacy("1001");
+    await writeConfig(original);
+    const authority = await createDelegatedUpdateRequesterAuthority(
+      { channel: "telegram", senderId: "1001", authorizationSource: "configured-owner" },
+      "run",
+      { assertCurrent() {} },
+      env,
+    );
+    if (variant === "unknown heartbeat owner" || variant === "unrelated invalid key") {
+      expect(() => authority.isCurrent()).toThrow("Invalid config");
+      return;
+    }
     expect(authority.isCurrent()).toBe(true);
     expect(await fs.readFile(configPath, "utf8")).toBe(original);
     await writeConfig(legacy("1002"));

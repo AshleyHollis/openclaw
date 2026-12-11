@@ -165,8 +165,8 @@ after they expire; a living PID does not justify indefinite grace. Use `/readyz`
 and normal admission for traffic; neither `/healthz` `200` nor `/startupz` `200`
 certifies readiness.
 
-The HTTP listener opens before the initial session projection is complete. During
-that build, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
+The HTTP listener opens before the initial session projection starts. While the
+Gateway prepares the roster, `/healthz` can return `200`, while `/startupz` and `/readyz` remain
 pending. Other HTTP requests and WebSocket upgrades wait for the complete
 roster metadata before authentication and routing; they never see a partial roster.
 Discovery and remote-skill listeners run alongside projection preparation. The
@@ -535,6 +535,8 @@ A successful health RPC reports top-level `ok: true`. That value means the Gatew
 produced the snapshot; it does not mean every delivery queue is clear. Check
 `deliveryQueues.ingressPressure` for durable inbound lanes that may be blocking later
 events. The field is omitted when no pressured lanes are found.
+
+For outbound and session queues, `deliveryQueues.failed` keeps the total count and oldest failure time, including receipts. When a queue has retained failure receipts, `retainedCount` is their share of the total and `oldestUnresolvedAt` is the oldest remaining failure time, if known. Health and status report receipts as history, not as work queued for retry. A receipt prevents a duplicate send; it does not confirm that the original message arrived.
 
 Ingress pressure uses conservative built-in diagnostic thresholds, not authoritative
 retry or claim policy for any plugin. A durable lane appears only when an active pending

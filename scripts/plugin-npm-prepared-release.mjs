@@ -251,6 +251,8 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
     {
       run: await client.getRunAttempt(runId, runAttempt),
       manifest,
+      fastTrackRequest: params.fastTrackRequest,
+      fastTrackPublication: params.fastTrackPublication,
       expectedRepository: repository,
       expectedRunId: runId,
       expectedRunAttempt: runAttempt,
@@ -271,9 +273,13 @@ async function authenticatePreparedNpmArtifactEvidence(params, revalidateOnRetur
     retainedPublicationArtifactSource(current.manifest)?.workflow.sha ??
     current.manifest.workflowSha;
   if (producerSha !== workflowSha) {
+    // A selected retained producer is bound by the Q that admitted this validation.
     requireValue(
       authenticated.qualification.candidateSha === sourceSha &&
-        authenticated.qualification.qualificationSha === producerSha &&
+        authenticated.qualification.qualificationSha ===
+          (current.manifest.publicationArtifactSource
+            ? current.manifest.workflowSha
+            : producerSha) &&
         typeof authenticated.revalidateAuthority === "function",
       "Prepared npm Q != P adoption requires live candidate-owned qualification.",
     );
@@ -722,6 +728,7 @@ export async function selectUnpublishedPreparedNpmPackages(params) {
     if (!alreadyPublished && !deferred) {
       pending.push(entry);
     } else if (!alreadyPublished && checkpoint) {
+      params.authDeferred?.push(entry.packageName);
       console.log(
         `${entry.packageName}@${entry.version}: deferred after npm ENEEDAUTH (child checkpoint artifact ${checkpoint.metadata.id}); publication is not asserted.`,
       );
@@ -1217,6 +1224,8 @@ async function runPreparedNpmCommand(argv) {
       });
       corePluginDeferrals = receipt.corePluginDeferrals ?? [];
     }
+    /** @type {string[]} */
+    const authDeferred = [];
     const matrix =
       prunePublished || requirePublished
         ? await selectUnpublishedPreparedNpmPackages({
@@ -1228,6 +1237,7 @@ async function runPreparedNpmCommand(argv) {
             outputDir: options["--output-dir"],
             requirePublished,
             corePluginDeferrals,
+            authDeferred,
             childPublication:
               requirePublished &&
               options["--core-deferral-parent"] === "true" &&
@@ -1260,6 +1270,7 @@ async function runPreparedNpmCommand(argv) {
       matrix: JSON.stringify(matrix),
       all_matrix: JSON.stringify(selectedPackages),
       core_deferrals: JSON.stringify(corePluginDeferrals),
+      ...(authDeferred.length > 0 ? { auth_deferred_plugins: JSON.stringify(authDeferred) } : {}),
       evidence_attempt: writeEvidenceOutput ? process.env.GITHUB_RUN_ATTEMPT : "",
     });
   } else if (command === "consume") {

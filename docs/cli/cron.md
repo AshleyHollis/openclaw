@@ -179,7 +179,8 @@ Jobs created before OpenClaw recorded the creating conversation's incarnation na
 their conversation only by session key. Detached runs of these jobs read that
 conversation's current memory. They keep the run session's board and workspace,
 and a removed or archived conversation leaves them running without that memory,
-until someone binds them. Binding is not needed for memory. To bind
+until someone binds them. This includes the oldest jobs, which record the
+conversation only as the job's top-level `sessionKey`. Binding is not needed for memory. To bind
 one, ask the agent in that conversation to bind it (the automations tool's `bind`
 action) from an authenticated owner turn: a Control UI administrator or the
 configured channel owner. The binding records the
@@ -243,6 +244,8 @@ including `main`, and non-main command or script jobs with chat delivery.
 They cannot be set and cleared in the same command.
 
 ### Failure delivery
+
+Changing the failure-alert recipient with `--failure-alert-to` clears the previous recipient's topic. To select a topic in the new chat, pass `--failure-alert-thread-id` in the same edit.
 
 Failure notifications resolve in this order:
 

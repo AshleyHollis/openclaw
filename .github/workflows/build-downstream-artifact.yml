@@ -478,34 +478,36 @@ jobs:
             sourceSha: receipt.packageSourceSha, sha256, version: receipt.version }));
           NODE
 
-      - name: Verify the bundled filesystem publication helper
+      - name: Verify no-replace filesystem publication through the installed SDK
         id: installed-sdk
         run: |
           set -euo pipefail
           stage="$(mktemp -d)"
           trap 'rm -rf "$stage"' EXIT
-          tar -xzf artifacts/nas-runtime-package/openclaw-current.tgz -C "$stage" \
-            package/node_modules/@openclaw/fs-safe
-          cmp node_modules/@openclaw/fs-safe/dist/publish-directory.js \
-            "$stage/package/node_modules/@openclaw/fs-safe/dist/publish-directory.js"
           npm install --prefix "$stage" --install-strategy=nested --omit=dev \
             --ignore-scripts --no-audit --no-fund "$PWD/artifacts/nas-runtime-package/openclaw-current.tgz"
           cd "$stage"
           node --input-type=module <<'NODE'
           import assert from 'node:assert/strict';
-          import { lstatSync, mkdirSync } from 'node:fs';
-          import { publishDurableDirectoryNoReplace } from 'openclaw/plugin-sdk/file-access-runtime';
-          mkdirSync('staged');
-          mkdirSync('occupied');
-          const { dev, ino } = lstatSync('staged', { bigint: true });
-          const expectedIdentity = { dev, ino };
-          assert.throws(
-            () => publishDurableDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'occupied', expectedIdentity }),
-            { code: 'already-exists' },
-          );
-          const receipt = publishDurableDirectoryNoReplace({ stagedDir: 'staged', targetDir: 'published', expectedIdentity });
-          assert.equal(receipt.status, 'published');
-          assert.deepEqual(receipt.identity, expectedIdentity);
+          import { lstat, mkdir } from 'node:fs/promises';
+          import { root } from 'openclaw/plugin-sdk/file-access-runtime';
+
+          const directory = await root(process.cwd(), { symlinks: 'reject', hardlinks: 'reject' });
+          const identity = async path => {
+            const { dev, ino } = await lstat(path, { bigint: true });
+            return { dev, ino };
+          };
+          await mkdir('staged');
+          await mkdir('occupied');
+          const staged = await identity('staged');
+          const occupied = await identity('occupied');
+          const moveOptions = { overwrite: false, mutationSymlinks: 'reject' };
+          await assert.rejects(directory.move('staged', 'occupied', moveOptions));
+          assert.deepEqual(await identity('occupied'), occupied);
+          assert.deepEqual(await identity('staged'), staged);
+          await directory.move('staged', 'published', moveOptions);
+          assert.deepEqual(await identity('published'), staged);
+          await assert.rejects(lstat('staged'), { code: 'ENOENT' });
           NODE
 
       - name: Retain candidate package and source receipt
