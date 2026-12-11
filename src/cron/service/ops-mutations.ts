@@ -130,6 +130,7 @@ export async function add(
     const mutation: CronJobMutation = {
       kind: "add",
       createdAtMs: opts?.streamExecApproval?.createdAtMs,
+      checkRetainedId: normalizedId !== undefined,
       input: { ...normalizedInput, id: normalizedId ?? crypto.randomUUID() },
       matchingJobIds: opts?.matchesExisting
         ? (state.store?.jobs.filter(opts.matchesExisting).map((job) => job.id) ?? [])

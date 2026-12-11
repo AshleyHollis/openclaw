@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
   isAgentHarnessSessionKey,
   MODEL_SELECTION_LOCK_REMOVAL_MESSAGE,
@@ -10,7 +11,10 @@ import {
 } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { DeleteSessionEntryLifecycleParams } from "./session-accessor.sqlite-contract.js";
-import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
+import {
+  planSessionStateDeleteIfUnreferenced,
+  readSessionStateDeleteSnapshot,
+} from "./session-accessor.sqlite-delete-snapshot.js";
 import { sqliteLifecycleTargetSnapshotsEqual } from "./session-accessor.sqlite-entry-equality.js";
 import { readLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-store.js";
 import {
@@ -39,6 +43,8 @@ import {
   readSessionGenerationIdsForKeys,
   readReferencedSessionIdsAfterTargetMutation,
 } from "./session-accessor.sqlite-references.js";
+import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
+import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
@@ -279,6 +285,12 @@ function shouldDeleteSqliteSessionEntryLifecycle(
     return false;
   }
   if (
+    params.requireEmptyHistory &&
+    !hasOnlyEmptyCurrentGeneration(database, entry, params.target)
+  ) {
+    return false;
+  }
+  if (
     scope.kind === "entry" &&
     params.expectedNodeArtifactFingerprint !== undefined &&
     params.expectedNodeArtifactFingerprint !==
@@ -332,4 +344,42 @@ export function readValidatedSessionDeletionTarget(
     return undefined;
   }
   return { snapshot, entry };
+}
+
+export function hasOnlyEmptyCurrentGeneration(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  entry: SessionEntry,
+  target: DeleteSessionEntryLifecycleParams["target"],
+): boolean {
+  const { sessionId } = entry;
+  if (!sessionId || collectSessionStateIdsForEntry(entry).some((id) => id !== sessionId)) {
+    return false;
+  }
+  const keys = [target.canonicalKey, ...target.storeKeys];
+  if (readSessionGenerationIdsForKeys(database, keys).some((id) => id !== sessionId)) {
+    return false;
+  }
+  const db = getSessionKysely(database.db);
+  const archives = executeSqliteQuerySync(
+    database.db,
+    db
+      .selectFrom("session_transcript_archives")
+      .select("session_id")
+      .where("session_key", "in", keys)
+      .limit(1),
+  ).rows;
+  if (archives.length > 0) {
+    return false;
+  }
+  const cold = readSessionColdTranscript(database.db, sessionId);
+  const snapshot = readSessionStateDeleteSnapshot(database.db, sessionId, cold ?? null);
+  return (
+    (snapshot.sessionKey === null || keys.includes(snapshot.sessionKey)) &&
+    snapshot.coldArchiveSha256 === null &&
+    snapshot.generation === null &&
+    snapshot.lastSeq === null &&
+    snapshot.transcriptUpdatedAt === null &&
+    snapshot.trajectoryLastSeq === null &&
+    snapshot.acpParentStreamEventCount === 0
+  );
 }

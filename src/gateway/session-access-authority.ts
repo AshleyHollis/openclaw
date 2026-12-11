@@ -12,6 +12,7 @@ import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import {
+  authorizeCurrentOperatorRoleScopes,
   onOperatorRolePolicyChanged,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicy,
@@ -74,7 +75,9 @@ export class SessionAccessPreparationPendingError extends SessionMutationAuthori
 
 /** Prepare session/profile facts through resident owners; retain the original source authority. */
 export async function prepareGatewaySessionAccessAuthority(request: {
-  policy: GatewayMethodSessionAccess;
+  policy:
+    | GatewayMethodSessionAccess
+    | (Omit<GatewayMethodSessionAccess, "mode"> & { mode: "read" });
   methodOwner?: GatewayMethodOwner;
   pluginRegistry?: PluginRegistry;
   requestParams: unknown;
@@ -261,6 +264,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ...(captured ? { operatorRunAuthority: captured.authority } : {}),
       },
     };
+    const currentReadClient = {
+      ...policyClient,
+      internal: { ...policyClient.internal, operatorRunAuthority: undefined },
+    };
+    const getReadConfig =
+      params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
     const resolveToolPolicy = (current: typeof original) =>
       params.policy.requiredTool
         ? resolveSessionResourceToolPolicy({
@@ -340,6 +349,30 @@ export async function prepareGatewaySessionAccessAuthority(request: {
               projection.hasMembership(row.storePath, row.storeKey, identity),
           },
         );
+        if (params.policy.mode === "read") {
+          const cfg = getReadConfig();
+          const liveRole = resolveOperatorRolePolicy(currentReadClient, cfg);
+          if (
+            authorizeCurrentOperatorRoleScopes(currentReadClient, cfg) ||
+            (liveRole && liveRole.agents !== "*" && !liveRole.agents.includes(target.agentId)) ||
+            !sharing.canReadTarget(current) ||
+            !prepareSessionSharing(
+              { cfg, client: currentReadClient },
+              {
+                aliases: new Set(profile?.aliases ?? []),
+                sessionCap: liveRole?.sessions.others,
+                policy: liveRole,
+                memberAccess: (row, identity) =>
+                  projection.memberAccess(row.storePath, row.storeKey, identity),
+                isMember: (row, identity) =>
+                  projection.hasMembership(row.storePath, row.storeKey, identity),
+              },
+            ).canReadTarget(current)
+          ) {
+            denied();
+          }
+          return;
+        }
         if (
           (params.ownSessionOnly &&
             authorizeOwnSessionMutation({

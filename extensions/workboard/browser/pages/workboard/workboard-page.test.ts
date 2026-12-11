@@ -102,6 +102,30 @@ it("indexes the existing session window once and never fetches titles for board 
   expect(page.fixture.host.sessions.refresh).not.toHaveBeenCalled();
 });
 
+it("opens only the exact Workboard card and tenant supplied by a native page link", async () => {
+  const page = mountPage();
+  page.cards([
+    createWorkboardCard({ id: "decoy-card", title: "Fictional other card" }),
+    createWorkboardCard({
+      id: "linked-card",
+      title: "Fictional linked card",
+      metadata: { automation: { tenant: "fixture", boardId: "default" } },
+    }),
+  ]);
+  page.navigate("default", { cardId: "linked-card", tenant: "other" });
+  page.fixture.connection.connected = true;
+  page.fixture.notify();
+  await afterWorkboardUpdate(() =>
+    expect(page.container.textContent).toContain("Fictional linked card"),
+  );
+  expect(page.workboard.state.detailCardId).toBeNull();
+  page.navigate("default", { cardId: "linked-card", tenant: "fixture" });
+  await afterWorkboardUpdate(() => expect(page.workboard.state.detailCardId).toBe("linked-card"));
+  expect(page.container.querySelector(".workboard-detail h2")?.textContent).toContain(
+    "Fictional linked card",
+  );
+});
+
 it("keeps scope writer recoverable after the roster shrinks to one agent", async () => {
   const scope = "writer";
   const page = mountPage();

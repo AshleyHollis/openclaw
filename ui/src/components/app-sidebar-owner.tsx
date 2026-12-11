@@ -52,7 +52,6 @@ import { GatewaySidebarSkeleton } from "./solid/gateway-connection-view.tsx";
 import { GatewayStatus } from "./solid/gateway-status.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { PanelRefreshStatus } from "./solid/panel-refresh-status.tsx";
-import { SidebarCommunityInvite } from "./solid/sidebar-community-invite.tsx";
 
 const SidebarAgentRoster = lazy(() => import("./sidebar-agent-roster.tsx"), {
   export: "SidebarAgentRoster",
@@ -66,6 +65,9 @@ const SidebarCustomize = lazy(() => import("./app-sidebar-customize.tsx"), {
 
 const SidebarOnline = lazy(() => import("./app-sidebar-online.tsx"), {
   export: "AppSidebarOnline",
+});
+const SidebarCommunityInvite = lazy(() => import("./solid/sidebar-community-invite.tsx"), {
+  export: "SidebarCommunityInvite",
 });
 
 function SidebarReady() {
@@ -628,10 +630,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
                 this.communityInviteAllowed
               }
             >
-              <SidebarCommunityInvite
-                mode={this.context.theme.resolvedMode}
-                onDismiss={() => this.navigationViewElements.get(this.navigationView)?.focus()}
-              />
+              <SidebarViewBoundary fallback={null}>
+                <SidebarCommunityInvite
+                  mode={this.context.theme.resolvedMode}
+                  onDismiss={() => this.navigationViewElements.get(this.navigationView)?.focus()}
+                />
+              </SidebarViewBoundary>
             </Show>
           </div>
           {menus}

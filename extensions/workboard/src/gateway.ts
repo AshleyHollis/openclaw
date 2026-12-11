@@ -21,6 +21,7 @@ import { z } from "zod";
 import type { OpenClawPluginApi } from "../api.js";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
 import { dispatchAndStartWorkboardCards } from "./dispatcher.js";
+import { registerWorkboardResultReviewMethods } from "./gateway-result-review.js";
 import {
   presentWorkboardBoard,
   presentWorkboardBoards,
@@ -469,20 +470,37 @@ export function registerWorkboardGatewayMethods(params: {
   });
   for (const method of ["create", "captureSession"] as const) {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
+      if (
+        ["sourceAdmission", "sessionTranscriptSource", "takeSessionTranscriptSourceAdmission"].some(
+          (key) => Object.hasOwn(request.params, key),
+        )
+      ) {
+        throw new Error(
+          "Transcript source authority cannot be supplied in Workboard request JSON.",
+        );
+      }
       const prepared = await prepareWorkspaceInput(request, request.params, "create");
       assertSupportedMetadataKeys(prepared.metadata);
-      return redactCardResult(
-        method === "create"
-          ? store.create(prepared, undefined, request.sessionMutationCommitGuard)
-          : store.captureSession(prepared),
-      );
+      if (method === "captureSession") {
+        return redactCardResult(store.captureSession(prepared));
+      }
+      const source = request.takeSessionTranscriptSourceAdmission?.();
+      const assertCurrent = source
+        ? sessionsBoardCaller(request).assertCurrent
+        : request.sessionMutationCommitGuard;
+      return redactCardResult(store.create(prepared, undefined, assertCurrent, source));
     });
   }
   register("workboard.cards.update", WRITE_SCOPE, async (request) => {
     const patch = await prepareWorkspaceInput(request, readPatch(request.params), "patch");
     assertSupportedMetadataKeys(patch.metadata);
     const expectedUpdatedAt = readExpectedUpdatedAt(request.params);
-    return redactCardResult(store.update(readId(request.params), patch, { expectedUpdatedAt }));
+    return redactCardResult(
+      store.update(readId(request.params), patch, {
+        expectedUpdatedAt,
+        assertOwnerCurrent: request.sessionMutationCommitGuard,
+      }),
+    );
   });
   register("workboard.cards.start", WRITE_SCOPE, (request) =>
     dispatchCards(request, { supportsMaxStarts: false, directCard: true }),
@@ -519,6 +537,7 @@ export function registerWorkboardGatewayMethods(params: {
   cardMutation("reassign", (id, input) => store.reassign(id, input, null));
   cardMutation("reclaim", (id, input) => store.reclaim(id, input, null));
   cardMutation("complete", (id, input) => store.complete(id, input, null));
+  registerWorkboardResultReviewMethods(api, store);
   cardMutation("block", (id, input) => store.block(id, input, null));
   cardMutation("unblock", (id) => store.unblock(id));
   register("workboard.cards.bulk", WRITE_SCOPE, async (request) => {

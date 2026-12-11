@@ -25,6 +25,7 @@ import {
   technicalDetailsData,
 } from "./view-card-detail-records.tsx";
 import { CardDiscardDialog } from "./view-card-modal.tsx";
+import { CardResultReview } from "./view-card-result-review.tsx";
 import { CardSessionHeading } from "./view-card-session-heading.tsx";
 import {
   formatEventLabel,
@@ -510,6 +511,12 @@ function CardDetailsContent(props: WorkboardProps & { card: WorkboardCard }) {
                         </details>
                       ) : undefined}
                     </section>
+                    <CardResultReview
+                      owner={props}
+                      card={card()}
+                      writable={action().writable && !action().archived}
+                      busy={action().busy}
+                    />
                     <BoardAutomation
                       automation={props.detailBoardAutomation}
                       onNavigate={navigateAutomation}

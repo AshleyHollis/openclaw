@@ -4,6 +4,7 @@ import type { Result } from "@openclaw/normalization-core/result";
 import type { Command } from "commander";
 import type { MessageReceipt } from "../channels/message/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { cronJobReadView } from "../cron/job-read-view.js";
 import type { ApprovalScope } from "../infra/approval-scope.js";
 import type { InternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
 import type {
@@ -15,6 +16,7 @@ import type {
 import type { DiagnosticTracePropagationBridge as DiagnosticTracePropagationBridgeContract } from "../infra/diagnostic-trace-propagation.js";
 import type { SecurityAuditFinding } from "../security/audit.types.js";
 import type { DeliveryContext } from "../utils/delivery-context.types.js";
+import type { PluginHookGatewayCronService } from "./hook-gateway.types.js";
 import type { PluginLogger } from "./logger-types.js";
 import type { PluginManifestCliCommand } from "./manifest-types.js";
 import type { PluginServiceSchedulerV1 } from "./service-scheduler.types.js";
@@ -388,7 +390,19 @@ export type OpenClawPluginServiceContext = {
   controlUiIngress?: import("./gateway-ingress.types.js").GatewayControlUiIngressFactoryV2;
   /** Gateway-owned scheduler access, revoked when this service stops. */
   getCron?: () =>
-    | (import("./hook-gateway.types.js").PluginHookGatewayCronService & {
+    | (Omit<PluginHookGatewayCronService, "add"> & {
+        /** Create a job, optionally reserving its exact identity without a declaration key. */
+        add: (
+          input: Parameters<PluginHookGatewayCronService["add"]>[0] & { id?: string },
+        ) => Promise<unknown>;
+        /** Read a detached public job snapshot and its current configuration revision. */
+        getWithRevision?: (id: string) => Promise<ReturnType<typeof cronJobReadView> | undefined>;
+        /** Update an exact job only while the observed configuration revision matches. */
+        updateWithRevision?: (
+          id: string,
+          patch: Parameters<PluginHookGatewayCronService["update"]>[1],
+          expectedConfigRevision: string,
+        ) => Promise<ReturnType<typeof cronJobReadView>>;
         /** Only this plugin's event sources, without credentials or creator authority. */
         readEventSources?: () => Promise<
           import("../cron/event-source.js").CronEventSourceSnapshot[]

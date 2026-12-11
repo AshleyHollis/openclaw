@@ -18,7 +18,10 @@ import {
 } from "../../config/sessions.js";
 import { rollbackPluginOwnedSessionEntryLifecycle } from "../../config/sessions/session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { recoverSessionDeletionArchives } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
+import {
+  inspectSessionEntryEmptyHistory,
+  recoverSessionDeletionArchives,
+} from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import type { SessionActorStorageBinding } from "../../config/sessions/session-actor-storage-binding.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -202,7 +205,32 @@ async function deleteGatewaySessionInScope(
         memory.authority,
       );
     const initialDeleteEntry = memory ? readMemoryEntry() : durableRead?.readRetainedEntry();
+    const expectedSessionId = p.expectedSessionId?.trim();
+    const expectedLifecycleRevision = p.expectedLifecycleRevision?.trim();
+    const sessionChangedError = () =>
+      errorShape(ErrorCodes.INVALID_REQUEST, `Session ${key} changed before deletion. Retry.`, {
+        details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
+      });
+    const sameStore = p.expectedStorePath === undefined || p.expectedStorePath === storePath;
+    const emptyHistoryExpectation =
+      p.requireEmptyHistory &&
+      durableSource &&
+      expectedSessionId &&
+      expectedLifecycleRevision &&
+      p.expectedStorePath === storePath &&
+      p.expectedSessionUpdatedAt !== undefined
+        ? {
+            source: durableSource,
+            expectedLifecycleRevision,
+            expectedSessionId,
+            expectedUpdatedAt: p.expectedSessionUpdatedAt,
+            target,
+          }
+        : undefined;
     if (p.expectedSessionId === null) {
+      if (p.requireEmptyHistory || !sameStore) {
+        return { ok: false, error: sessionChangedError() };
+      }
       if (p.archivedOnly === true) {
         return invalidSessionRequest("Archive recovery cannot be combined with archivedOnly.");
       }
@@ -228,12 +256,6 @@ async function deleteGatewaySessionInScope(
       onDeleted?.(result);
       return { ok: true, result };
     }
-    const expectedSessionId = p.expectedSessionId?.trim();
-    const expectedLifecycleRevision = p.expectedLifecycleRevision?.trim();
-    const sessionChangedError = () =>
-      errorShape(ErrorCodes.INVALID_REQUEST, `Session ${key} changed before deletion. Retry.`, {
-        details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
-      });
     const resolveEntryError = (entry: SessionEntry | undefined) => {
       const deletablePluginOwnedSession =
         normalizeOptionalString(entry?.pluginOwnerId) !== undefined &&
@@ -269,6 +291,13 @@ async function deleteGatewaySessionInScope(
     const initialError = resolveEntryError(initialDeleteEntry);
     if (initialError) {
       return { ok: false, error: initialError };
+    }
+    if (
+      !sameStore ||
+      (p.requireEmptyHistory &&
+        (!emptyHistoryExpectation || !inspectSessionEntryEmptyHistory(emptyHistoryExpectation)))
+    ) {
+      return { ok: false, error: sessionChangedError() };
     }
     if (isIncognitoSessionKey(target.canonicalKey) && !memory) {
       assertExternalCurrent();
@@ -405,6 +434,12 @@ async function deleteGatewaySessionInScope(
               ) {
                 throw new SessionDeletionError(sessionChangedError());
               }
+              if (
+                emptyHistoryExpectation &&
+                !inspectSessionEntryEmptyHistory(emptyHistoryExpectation)
+              ) {
+                throw new SessionDeletionError(sessionChangedError());
+              }
             },
             context,
             storePath,
@@ -523,6 +558,10 @@ async function deleteGatewaySessionInScope(
               // save the stopped reply's partial and usage after the refresh above.
               expectedLifecycleRevision: initialDeleteEntry?.lifecycleRevision,
               expectedSessionId: initialDeleteEntry?.sessionId ?? null,
+              ...(emptyHistoryExpectation && {
+                expectedUpdatedAt: emptyHistoryExpectation.expectedUpdatedAt,
+                requireEmptyHistory: true,
+              }),
               storePath,
               target: { canonicalKey: target.canonicalKey, storeKeys: target.storeKeys },
             };

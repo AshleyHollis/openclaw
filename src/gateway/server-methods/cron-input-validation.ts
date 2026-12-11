@@ -111,6 +111,9 @@ export function normalizeCronAddRequest(params: unknown): {
   enabledExplicit: boolean;
 } {
   const rawParams = asOptionalObjectRecord(params);
+  if (rawParams?.id !== undefined && rawParams.declarationKey !== undefined) {
+    throw new Error("id and declarationKey cannot be combined");
+  }
   for (const key of ["declarationKey", "displayName"]) {
     const value = rawParams?.[key];
     if (typeof value === "string" && value.trim().length === 0) {

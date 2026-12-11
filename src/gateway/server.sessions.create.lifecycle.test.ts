@@ -1,9 +1,10 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { closeGatewayTestWebSocket } from "../../test/helpers/gateway-websocket.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import * as modelRuntime from "../auto-reply/reply/model-runtime-normalization.js";
 import { persistReplySessionEntry } from "../auto-reply/reply/session-entry-persistence.js";
-import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/io.js";
 import { loadSessionEntry, replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import {
   resolveSqliteStoreScope,
@@ -16,6 +17,7 @@ import {
   createGatewayActiveWorkSnapshot,
   waitForGatewayActiveWork,
 } from "../infra/gateway-active-work.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -24,14 +26,18 @@ import { createReplyOperation } from "../sessions/session-controller.operation.j
 import { createDeferredCore } from "../shared/deferred.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
+import { catalogProvider } from "./server-methods/session-catalog.fixtures.test-support.js";
 import {
   setupPersistentSessionCreateTestHarness,
+  requireNonEmptyString,
   removeSessionWorktree,
   chatSendOwner,
 } from "./server.sessions.create.test-support.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import { readSessionGroupCatalog } from "./session-group-catalog.js";
+import { loadGatewayTestConfig } from "./test-helpers.config-runtime.js";
 import { embeddedRunMock, rpcReq, testState, writeSessionStore } from "./test-helpers.js";
+import { resetTestPluginRegistry, setTestPluginRegistry } from "./test-helpers.plugin-registry.js";
 import {
   sessionStoreEntry,
   directSessionReq,
@@ -99,6 +105,56 @@ async function seedMain(
 function readEntry(sessionKey = "agent:main:main") {
   return loadSessionEntry({ agentId: "main", sessionKey, storePath });
 }
+
+test("sessions.create persists an unpinned catalog runtime and owner", async () => {
+  const config = loadGatewayTestConfig();
+  const withAgentDefault = (model: string) => ({
+    ...config,
+    agents: {
+      ...config.agents,
+      entries: { ...config.agents?.entries, main: { ...config.agents?.entries?.main, model } },
+    },
+  });
+  setRuntimeConfigSnapshot(withAgentDefault("openai/gpt-5.6-luna"));
+  onTestFinished(() => setRuntimeConfigSnapshot(config));
+
+  const registry = createEmptyPluginRegistry();
+  registry.sessionCatalogs.push({
+    pluginId: "command-center",
+    source: "test",
+    provider: catalogProvider("command-center", {
+      audience: "gateway-operators",
+      supportsProcessHomeIsolation: true,
+      resolveCreateSession: () => ({ agentRuntime: "openclaw" }),
+    }),
+  });
+  setTestPluginRegistry(registry);
+  onTestFinished(resetTestPluginRegistry);
+
+  const { ws } = await openClient();
+  const created = await rpcReq<CreatedSession>(ws, "sessions.create", {
+    agentId: "main",
+    catalogId: "command-center",
+  });
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const key = requireNonEmptyString(created.payload?.key, "created catalog session key");
+  const entry = readEntry(key);
+  expect(entry).toMatchObject({
+    sessionId: created.payload?.sessionId,
+    agentRuntimeOverride: "openclaw",
+    pluginOwnerId: "command-center",
+  });
+  expect(entry?.providerOverride).toBeUndefined();
+  expect(entry?.modelOverride).toBeUndefined();
+  expect(entry?.modelSelectionLocked).toBeUndefined();
+
+  for (const model of ["gpt-5.6-luna", "gpt-5.6-sol"]) {
+    expect(resolveSessionModelRef(withAgentDefault("openai/" + model), entry, "main")).toEqual({
+      provider: "openai",
+      model,
+    });
+  }
+});
 
 test.for([
   { model: "openai/gpt-5.6-sol" },

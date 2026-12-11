@@ -32,6 +32,7 @@ import { createCronStoreHarness, createNoopLogger } from "../../cron/service.tes
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
 import { cronStoreKey } from "../../cron/store/key.js";
 import { loadCronRows } from "../../cron/store/row-codec.js";
+import { recordCronRun } from "../../cron/store/run-history.js";
 import type { CronRunRecord } from "../../cron/store/run-history.types.js";
 import type { CronDelivery, CronJob } from "../../cron/types.js";
 import {
@@ -203,6 +204,89 @@ function expectInvalidCronPatternError(respond: ReturnType<typeof vi.fn>): void 
 }
 
 describe("cron method validation", () => {
+  it("creates a caller-selected UUID exactly once without upserting another job", async () => {
+    const { storePath } = await makeStorePath();
+    const cron = new CronService({
+      scheduler: createTestGatewayScheduler(),
+      storePath,
+      cronEnabled: false,
+      defaultAgentId: "main",
+      log: cronLogger,
+      enqueueSystemEvent: vi.fn(),
+      runIsolatedAgentJob: vi.fn(),
+    });
+    const context = createDirectChatContext({ cron, cronStorePath: storePath, getRuntimeConfig });
+    const addHandler = expectDefined(cronHandlers["cron.add"], "cron.add handler");
+    const add = async (params: Record<string, unknown>) => {
+      const respond = vi.fn();
+      await addHandler({
+        req: { type: "req", id: "explicit-cron-id", method: "cron.add", params },
+        params,
+        respond,
+        context,
+        client: null,
+        isWebchatConnect: () => false,
+      });
+      return respond;
+    };
+    const id = "00000000-0000-4000-8000-000000000001";
+    const job = {
+      id,
+      name: "Fictional reminder",
+      enabled: false,
+      schedule: { kind: "every", everyMs: 60_000 },
+      payload: { kind: "systemEvent", text: "Fictional reminder" },
+      sessionTarget: "main",
+      wakeMode: "next-heartbeat",
+    };
+    try {
+      const [created, retry] = await Promise.all([add(job), add(job)]);
+      const replies = [created, retry];
+      expect(
+        replies.map((reply) => reply.mock.calls[0]).toSorted((a, b) => Number(a[0]) - Number(b[0])),
+      ).toEqual([
+        [
+          false,
+          undefined,
+          expect.objectContaining({
+            code: "INVALID_REQUEST",
+            message: expect.stringContaining("cron job already exists"),
+          }),
+        ],
+        [true, expect.objectContaining({ id, name: job.name }), undefined],
+      ]);
+      expectResponseError(await add({ ...job, id: "not-a-uuid" }), {
+        code: "INVALID_REQUEST",
+        messageIncludes: "id",
+      });
+      expectResponseError(await add({ ...job, declarationKey: "fictional:job" }), {
+        code: "INVALID_REQUEST",
+        messageIncludes: "id and declarationKey cannot be combined",
+      });
+      const rows = loadCronRows(openOpenClawStateDatabase().db, cronStoreKey(storePath));
+      expect(rows.map((row) => row.job_id)).toEqual([id]);
+      expect(JSON.parse(expectDefined(rows[0], "persisted job").job_json).name).toBe(job.name);
+      const now = Date.now();
+      await recordCronRun({
+        storeKey: cronStoreKey(storePath),
+        jobId: id,
+        runId: "fictional-reminder-run",
+        startedAt: now,
+        endedAt: now,
+        status: "succeeded",
+        detail: {},
+      });
+      expect(await cron.remove(id)).toMatchObject({ removed: true });
+      expectResponseError(await add(job), {
+        code: "INVALID_REQUEST",
+        messageIncludes: "cron job already exists",
+      });
+      expect(loadCronRows(openOpenClawStateDatabase().db, cronStoreKey(storePath))).toHaveLength(0);
+    } finally {
+      cron.stop();
+    }
+  });
+
   it("persists canonical delivery for published cron.add and cron.update request aliases", async () => {
     const { storePath } = await makeStorePath();
     getRuntimeConfig.mockReturnValue(telegramConfig());

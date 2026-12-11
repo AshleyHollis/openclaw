@@ -356,6 +356,44 @@ test("sessions.delete removes a locked plugin-owned session from its persisted a
   });
 });
 
+test("provisioning rollback requires the exact store and an empty Session history", async () => {
+  const { key, id, storePath, read } = await seedSession(
+    "agent:main:topic:provisioning",
+    "topic-provisioning",
+    { lifecycleRevision: "creation-revision", updatedAt: 17 },
+  );
+  const request = {
+    key,
+    expectedSessionId: id,
+    expectedLifecycleRevision: "creation-revision",
+    expectedSessionUpdatedAt: 17,
+    expectedStorePath: storePath,
+    requireEmptyHistory: true,
+  };
+  await expectSessionDeleteChanged({ ...request, expectedStorePath: `${storePath}.other` });
+  await expectSessionDeleteChanged({ ...request, expectedStorePath: undefined });
+  await expectSessionDeleteChanged({ ...request, expectedSessionId: null });
+  await replaceTranscriptEvents({ sessionKey: key, sessionId: id, storePath }, [
+    { type: "session", id, content: "Retained Session history" },
+  ]);
+  const existing = read();
+  await expectSessionDeleteChanged(request);
+  expect(read()).toEqual(existing);
+
+  await replaceSessionEntry(
+    { agentId: "main", sessionKey: "agent:main:topic:unused-provisioning", storePath },
+    sessionStoreEntry("unused-provisioning", {
+      lifecycleRevision: "creation-revision",
+      updatedAt: 17,
+    }),
+  );
+  await expectSessionDeleteSucceeds({
+    ...request,
+    key: "agent:main:topic:unused-provisioning",
+    expectedSessionId: "unused-provisioning",
+  });
+});
+
 test("sessions.delete interrupts work admitted before runtime registration", async () => {
   const session = await seedSession();
   let interrupted = false;

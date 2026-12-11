@@ -30,6 +30,7 @@ export const createServiceCronHost = (): PluginServiceCronHost => ({
   readEventSources: vi.fn<PluginServiceCronHost["readEventSources"]>(async () => []),
   runEvent: vi.fn<PluginServiceCronHost["runEvent"]>(async () => ({ kind: "invalidated" })),
   getJob: vi.fn<PluginServiceCronHost["getJob"]>(),
+  readJob: vi.fn<PluginServiceCronHost["readJob"]>(),
   enqueueRun: vi.fn<PluginServiceCronHost["enqueueRun"]>(),
   status: vi.fn<PluginServiceCronHost["status"]>(async () => ({
     enabled: true,
@@ -44,6 +45,7 @@ export const createServiceCronHost = (): PluginServiceCronHost => ({
   list: vi.fn<PluginServiceCronHost["list"]>(),
   add: vi.fn<PluginServiceCronHost["add"]>(),
   update: vi.fn<PluginServiceCronHost["update"]>(),
+  updateWithPrecondition: vi.fn<PluginServiceCronHost["updateWithPrecondition"]>(),
   remove: vi.fn<PluginServiceCronHost["remove"]>(),
   removeStaleJobFamily: vi.fn<PluginServiceCronHost["removeStaleJobFamily"]>(),
 });

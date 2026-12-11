@@ -499,6 +499,47 @@ describe("native UI page navigation", () => {
     expect(fixture.host.sessions.rows).toEqual(primary.sessions);
   });
 
+  it("opens only an active foreign plugin page with the exact native route and parameters", () => {
+    const navigate = vi.fn();
+    const context = {
+      basePath: "/console",
+      gateway: {
+        snapshot: {
+          hello: {
+            controlUiTabs: [
+              { pluginId: "workboard", id: "board", placement: "route:workboard" },
+              { pluginId: "inactive", id: "board", placement: "route:workboard" },
+            ],
+          },
+        },
+      },
+      navigate,
+    } as unknown as ApplicationContext;
+    const page = new AbortController();
+    const runtime = {
+      isCurrent: () => true,
+      registrations: () => [{ pluginId: "workboard", value: { id: "board" }, signal: page.signal }],
+    } as unknown as ControlUiPluginRuntime;
+    const { host } = createHost(context, runtime);
+    const route = {
+      pluginId: "workboard",
+      id: "board",
+      path: ["fictional-board"],
+      params: { cardId: "fictional-card", tenant: "fictional" },
+    };
+    host.navigation.openPage(route);
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("workboard", {
+      route: "workboard",
+      pathname: "/console/workboard/fictional-board",
+      search: "?p.cardId=fictional-card&p.tenant=fictional",
+    });
+    expect(() => host.navigation.openPage({ ...route, pluginId: "inactive" })).toThrow(
+      "requested plugin page is unavailable",
+    );
+    page.abort();
+    expect(() => host.navigation.pageHref(route)).toThrow("requested plugin page is unavailable");
+  });
+
   it.each([
     ["native", { placement: "route:workboard" }, "/console/workboard/Team%20%2F%20One"],
     ["generic", null, "/console/plugin"],

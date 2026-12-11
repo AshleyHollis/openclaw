@@ -25,11 +25,13 @@ export function openLinkedCardDetails(
   cardId: string,
   defaultAgentId: string | null,
   scope: string | null,
+  tenant?: string,
 ) {
   const card = state.cards.find((entry) => entry.id === cardId);
   if (
     card &&
-    !card.metadata?.archivedAt &&
+    (!card.metadata?.archivedAt || (tenant !== undefined && state.showArchived)) &&
+    (tenant === undefined || (card.metadata?.automation?.tenant ?? "") === tenant) &&
     matchesBoardFilter(card, state.boardFilter) &&
     matchesAgentScope(card, defaultAgentId, scope)
   ) {

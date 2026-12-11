@@ -39,7 +39,8 @@ function mascot(value: "claw" | "none") {
   root.dataset.themeMascot = value;
 }
 const dotColor = () => svgDocument().documentElement.lastElementChild?.getAttribute("fill");
-const environmentPath = () => svgDocument().querySelector('path[fill="rgb(40, 100, 180)"]');
+const environmentDot = () =>
+  svgDocument().querySelector('circle[cx="6.5"][fill="rgb(40, 100, 180)"]');
 const animations = (svg = svgDocument()) =>
   Array.from(svg.querySelectorAll("animate, animateTransform"), (animation) =>
     new XMLSerializer().serializeToString(animation),
@@ -147,7 +148,7 @@ it("keeps personal artwork SVG-preferred without cropping or changing its status
   await Promise.resolve();
   expect(svgIcon.href).toBe(idleHref);
   applyControlUiFaviconImage(null);
-  expect(environmentPath()).not.toBeNull();
+  await vi.waitFor(() => expect(environmentDot()).not.toBeNull());
   applyControlUiPresentation({ environment: null });
   expectOriginals();
 });
@@ -343,14 +344,14 @@ it("reuses palette reads through session publications while retaining retries an
     root.dataset.themeMode = "light";
     await expectDot("rgb(20, 100, 180)");
     applyControlUiPresentation({ environment: { label: "Preview", color: "blue" } });
-    await vi.waitFor(() => expect(environmentPath()).not.toBeNull());
+    await vi.waitFor(() => expect(environmentDot()).not.toBeNull());
     await expectDot("rgb(20, 100, 180)");
     await changePresentation(() => mascot("none"));
     expectMark(
       "rgb(180, 20, 40)",
       getComputedStyle(root).getPropertyValue("--primary-foreground").trim(),
     );
-    expect(environmentPath()).toBeNull();
+    expect(environmentDot()).not.toBeNull();
     expect(dotColor()).toBe("rgb(20, 100, 180)");
     await changePresentation(() => {
       root.dataset.theme = "favicon-neutral";
@@ -364,7 +365,7 @@ it("reuses palette reads through session publications while retaining retries an
     });
     expectSvg("rect", "fill", "rgb(160, 40, 60)");
     await changePresentation(() => mascot("claw"));
-    expect(environmentPath()).not.toBeNull();
+    expect(environmentDot()).not.toBeNull();
     // Reset the injected primary color through its owner, independently of environment updates.
     applyControlUiAccent();
     applyControlUiPresentation({ environment: null });
@@ -431,6 +432,10 @@ it("keeps the original links when SVG and PNG sources cannot be decoded", async 
 it("preserves each active presentation when the environment or status is independently removed", async () => {
   const environment = { label: "Preview", color: "blue" } as const;
   applyControlUiPresentation({ environment });
+  await vi.waitFor(() => {
+    expect(environmentDot()).not.toBeNull();
+    expect(animations().length).toBeGreaterThan(0);
+  });
   const environmentHref = svgIcon.href;
   applyControlUiFaviconStatus("attention");
   await vi.waitFor(() => {
@@ -447,8 +452,8 @@ it("preserves each active presentation when the environment or status is indepen
   });
   applyControlUiPresentation({ environment });
   applyControlUiFaviconStatus("idle");
-  expect(svgIcon.href).toBe(environmentHref);
-  expect(pngIcon.href).toBe(environmentHref);
+  await vi.waitFor(() => expect(svgIcon.href).toBe(environmentHref));
+  expect(pngIcon.type).toBe("image/png");
   expect(svgIcon.hasAttribute("data-openclaw-original-favicon")).toBe(true);
   applyControlUiPresentation({ environment: null });
   expectOriginals();

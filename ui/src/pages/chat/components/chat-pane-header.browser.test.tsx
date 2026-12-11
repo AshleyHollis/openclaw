@@ -1,3 +1,4 @@
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { installTitleTooltips } from "../../../components/tooltip-title.ts";
 import { i18n, t } from "../../../i18n/index.ts";
@@ -10,7 +11,12 @@ import "../../../styles/chat/startup-layout.css";
 import "../../../styles/chat/layout.css";
 import "../../../styles/chat/split-view.css";
 import { sidebarPanelDefinitions } from "../chat-pane-embedded-panels.ts";
-import { openSlot, setSidebarOpen } from "../sidebar-layout.ts";
+import {
+  ensureSidebarConversation,
+  openSlot,
+  promoteSidebarPanel,
+  setSidebarOpen,
+} from "../sidebar-layout.ts";
 import {
   chatPaneHeaderSharing,
   chatPaneHeaderSessionMenu,
@@ -313,6 +319,83 @@ describe.skipIf(typeof HTMLElement.prototype.checkVisibility !== "function")(
       await page.getByRole("menuitemradio", { name: "Below", exact: true }).click();
       expect(setDock).toHaveBeenCalledExactlyOnceWith("bottom");
     });
+
+    it.each([
+      {
+        name: "registered plugin",
+        slot: "plugin:fictional/panel",
+        label: "Fictional panel",
+        available: true,
+        canSwap: true,
+      },
+      {
+        name: "unavailable plugin",
+        slot: "plugin:fictional/panel",
+        label: "Fictional panel",
+        available: false,
+        canSwap: false,
+      },
+      { name: "Desktop", slot: "desktop", label: "Desktop", available: true, canSwap: true },
+      { name: "Review", slot: "detail", label: "Review", available: true, canSwap: false },
+    ] as const)(
+      "uses the desktop frame swap for $name when supported",
+      async ({ slot, label, available, canSwap }) => {
+        const panelDefinitions = sidebarPanelDefinitions();
+        if (slot.startsWith("plugin:")) {
+          const workspace = panelDefinitions.find((definition) => definition.slot === "workspace")!;
+          panelDefinitions.push({ ...workspace, slot, label, available });
+        }
+        const initial = openSlot(ensureSidebarConversation({ columns: [] }), slot);
+        const promotePanel = vi.fn();
+        const mounted = mountSolid(() => {
+          const [layout, setLayout] = createSignal(initial);
+          return (
+            <DesktopFrameControls
+              layout={layout()}
+              panelDefinitions={panelDefinitions}
+              callbacks={{
+                ...createSidebarRegionCallbackMocks(),
+                promotePanel: (id: string) => {
+                  promotePanel(id);
+                  setLayout((previous) => promoteSidebarPanel(previous, id));
+                },
+              }}
+              onCloseAll={() => Promise.resolve()}
+              closing={false}
+              closable={false}
+              hasConversation={false}
+            />
+          );
+        });
+        const position = page
+          .elementLocator(mounted.container)
+          .getByRole("button", { name: "Panel position", exact: true });
+        await position.click();
+        if (!canSwap) {
+          await expect
+            .element(page.getByRole("menuitemradio", { name: "Right", exact: true }))
+            .toBeVisible();
+          expect(page.getByRole("menuitem", { name: /^Swap / }).elements()).toHaveLength(0);
+          expect(promotePanel).not.toHaveBeenCalled();
+          return;
+        }
+        await page
+          .getByRole("menuitem", { name: `Swap Chat and ${label}`, exact: true })
+          .click({ timeout: 5_000 });
+        expect(promotePanel).toHaveBeenNthCalledWith(
+          1,
+          initial.columns[0]?.panels.find((panel) => panel.slot === slot)?.id,
+        );
+        await position.click();
+        await page
+          .getByRole("menuitem", { name: `Swap ${label} and Chat`, exact: true })
+          .click({ timeout: 5_000 });
+        expect(promotePanel).toHaveBeenNthCalledWith(
+          2,
+          initial.columns[0]?.panels.find((panel) => panel.slot === "conversation")?.id,
+        );
+      },
+    );
 
     it("opens the selected editor through its native menu", async () => {
       const onOpenEditor = vi.fn();

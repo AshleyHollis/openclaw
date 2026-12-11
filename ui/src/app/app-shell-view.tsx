@@ -27,9 +27,7 @@ import {
   ShellComponentBoundary,
   ShellRequestedComponent,
 } from "./app-shell-component-boundary.tsx";
-import type { ShellOwnedElements } from "./app-shell-components.ts";
-import { DevicePairSetup } from "./app-shell-device-pair-setup.tsx";
-import { ShellDocks } from "./app-shell-docks.tsx";
+import { shellComponentForAction, type ShellOwnedElements } from "./app-shell-components.ts";
 import { ShellLazyOverlays, type ShellElementAttributes } from "./app-shell-lazy-view.tsx";
 import { readShellView, type ShellView, type ShellViewHost } from "./app-shell-view-state.ts";
 import { isNativeMacWebChromeHost } from "./native-web-chrome.ts";
@@ -68,6 +66,11 @@ const TerminalPanel = lazy(() => import("../components/terminal/terminal-panel-r
 const ExecApproval = lazy(() => import("../components/exec-approval-solid.tsx"), {
   export: "ExecApproval",
 });
+const ShellDocks = lazy(() => import("./app-shell-docks.tsx"), { export: "ShellDocks" });
+const DevicePairSetup = lazy(() => import("./app-shell-device-pair-setup.tsx"), {
+  export: "DevicePairSetup",
+});
+const WORKSPACE_DOCKS = ["browser", "desktop", "link-reader"] as const;
 
 declare module "@solidjs/web" {
   namespace JSX {
@@ -108,6 +111,14 @@ export function ApplicationShell(props: {
     props.host.viewportRevision();
     pluginRevision();
     return readShellView(props.host);
+  });
+  const workspaceDockRequest = createMemo(() => {
+    props.host.shellRevision();
+    const action = props.host.pendingShellAction;
+    const component = action && shellComponentForAction(action);
+    return action && component && WORKSPACE_DOCKS.some((dock) => dock === component)
+      ? { action, component }
+      : undefined;
   });
   // A page with a sidebar opens it at once after a page without one. Its next collapse
   // change clears this, so the explicit toggle keeps its motion.
@@ -556,17 +567,36 @@ export function ApplicationShell(props: {
             basePath={view().context.basePath}
           />
         </ShellRequestedComponent>
-        <Show when={!view().sessionRoute}>
-          <ShellDocks
-            host={props.host}
-            elements={props.host.elements}
-            context={view().context}
-            revision={props.host.shellRevision()}
-            navDrawerOpen={view().navDrawerOpen}
-            suppressed={view().settingsTakeover || view().nativeEmbed}
-            selectedAgentId={view().selectedAgentId}
-            activeRoute={view().activeRoute}
-          />
+        <Show
+          when={
+            !view().sessionRoute &&
+            (props.host.shellRevision(),
+            WORKSPACE_DOCKS.some((component) => props.host.isShellComponentRequested(component)))
+          }
+        >
+          <ShellComponentBoundary
+            label="workspace panels"
+            request={workspaceDockRequest()?.action}
+            showLoading={Boolean(workspaceDockRequest())}
+            retryStale={(canReload) => props.host.retryPendingLazyAction(canReload)}
+            onClose={() => {
+              const request = workspaceDockRequest();
+              if (request) {
+                props.host.cancelShellComponentRequest(request.component);
+              }
+            }}
+          >
+            <ShellDocks
+              host={props.host}
+              elements={props.host.elements}
+              context={view().context}
+              revision={props.host.shellRevision()}
+              navDrawerOpen={view().navDrawerOpen}
+              suppressed={view().settingsTakeover || view().nativeEmbed}
+              selectedAgentId={view().selectedAgentId}
+              activeRoute={view().activeRoute}
+            />
+          </ShellComponentBoundary>
         </Show>
         <openclaw-assistant-panel
           ref={(element) => (props.host.elements.assistantPanel = element)}
@@ -615,26 +645,34 @@ export function ApplicationShell(props: {
             }}
           />
         </ShellRequestedComponent>
-        <DevicePairSetup
-          props={{
-            open: view().overlaySnapshot.devicePairSetupOpen,
-            lifecycle: view().overlaySnapshot.devicePairSetupLifecycle,
-            nowMs: view().nowMs,
-            pendingCount: view().overlaySnapshot.devicePairPendingCount,
-            onRefresh: () => view().context.overlays.refreshDevicePairSetup(),
-            onAccessChange: (access) =>
-              void view().context.overlays.setDevicePairSetupAccess(access),
-            onClose: () => view().context.overlays.closeDevicePairSetup(),
-            onManageDevices: () => {
-              view().context.overlays.closeDevicePairSetup();
-              props.host.shellNavigation.navigate("devices");
-            },
-            onGetApps: () => {
-              view().context.overlays.closeDevicePairSetup();
-              props.host.shellNavigation.navigate("apps");
-            },
-          }}
-        />
+        <Show when={view().overlaySnapshot.devicePairSetupOpen}>
+          <ShellComponentBoundary
+            label={t("devices.pairing.title")}
+            showLoading
+            onClose={() => view().context.overlays.closeDevicePairSetup()}
+          >
+            <DevicePairSetup
+              props={{
+                open: view().overlaySnapshot.devicePairSetupOpen,
+                lifecycle: view().overlaySnapshot.devicePairSetupLifecycle,
+                nowMs: view().nowMs,
+                pendingCount: view().overlaySnapshot.devicePairPendingCount,
+                onRefresh: () => view().context.overlays.refreshDevicePairSetup(),
+                onAccessChange: (access) =>
+                  void view().context.overlays.setDevicePairSetupAccess(access),
+                onClose: () => view().context.overlays.closeDevicePairSetup(),
+                onManageDevices: () => {
+                  view().context.overlays.closeDevicePairSetup();
+                  props.host.shellNavigation.navigate("devices");
+                },
+                onGetApps: () => {
+                  view().context.overlays.closeDevicePairSetup();
+                  props.host.shellNavigation.navigate("apps");
+                },
+              }}
+            />
+          </ShellComponentBoundary>
+        </Show>
         <openclaw-toast-host ref={(element) => (props.host.toastElement = element)} />
       </div>
     </div>

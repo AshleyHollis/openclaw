@@ -134,6 +134,12 @@ export function retainSqliteWriteAdmissionService(
   };
 }
 
+export function sqliteWriteAdmissionServicesForLocation(
+  location: string,
+): ReadonlySet<() => void> | undefined {
+  return writeAdmissionServices.get(normalizeDatabasePath(location));
+}
+
 type SqliteBeginAdmissionDiagnostics = {
   nativeAttempts: number;
   nativeMs: number;

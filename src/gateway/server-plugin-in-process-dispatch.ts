@@ -404,6 +404,7 @@ export async function dispatchGatewayMethodInProcessRaw(
       onSignalAbort: options?.onSignalAbort,
       requestIdPrefix: "plugin-subagent",
       prepareDispatchCurrent: options?.prepareDispatchCurrent,
+      sessionTranscriptSource: options?.sessionTranscriptSource,
       assertPreparationCurrent: composeSessionSourceAssertion([
         resolved.assertContextCurrent,
         resolved.assertInvocationCurrent,

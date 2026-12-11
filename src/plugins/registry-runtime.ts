@@ -400,6 +400,9 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           const withIdentity = gateway.withUserProfileIdentity;
           const resolveGitHubAccount = gateway.resolveGitHubAccount;
           return {
+            sessionTranscriptSourceAdmissionVersion: gateway.sessionTranscriptSourceAdmissionVersion,
+            authenticatedSessionTranscriptSourceAdmissionVersion:
+              gateway.authenticatedSessionTranscriptSourceAdmissionVersion,
             isAvailable: () => runWithPluginScope(() => gateway.isAvailable(), false),
             request: async (method, params, options) => {
               const { assertGatewaySessionRequestOwned } = await loadSessionOwnership();

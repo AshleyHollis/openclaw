@@ -439,6 +439,22 @@ describe("session catalog Gateway methods", () => {
     });
   });
 
+  it("advertises the current agent default without putting it in the private runtime target", async () => {
+    useCreationTarget(() => ({ agentRuntime: "openclaw" }));
+    const request = { agentId: "research", catalogId: "claude", metadataOnly: true };
+
+    for (const model of ["gpt-5.6-luna", "gpt-5.6-sol"]) {
+      const cfg = { agents: { entries: { main: {}, research: { model: "openai/" + model } } } };
+      expectCatalog(await listCatalogs(request, cfg), {
+        capabilities: { ...noActions, createSession: { model: "openai/" + model } },
+      });
+      expect(resolveRegisteredCatalogCreateTarget("claude", "research", cfg)).toEqual({
+        ok: true,
+        target: { agentRuntime: "openclaw", pluginOwnerId: "anthropic" },
+      });
+    }
+  });
+
   it("resolves the private runtime target separately from the public capability", () => {
     useCreationTarget(() => createTarget);
 

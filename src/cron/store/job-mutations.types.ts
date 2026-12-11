@@ -36,6 +36,7 @@ export type CronJobMutation =
   | {
       kind: "add";
       createdAtMs?: number;
+      checkRetainedId?: boolean;
       input: CronJobCreate;
       matchingJobIds?: string[];
       options: CronJobMutationOptions;

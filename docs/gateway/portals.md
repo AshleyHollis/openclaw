@@ -3,6 +3,8 @@ title: "Portals"
 summary: "Expose agent-run development servers to the operator through the Gateway"
 read_when:
   - Showing a development server in the Control UI
+  - Expanding or pinning a portal in the Control UI
+  - Keeping a local app available across Gateway restarts
   - Declaring workspace development servers for an agent
   - Troubleshooting portal access or live reload
 ---
@@ -187,6 +189,79 @@ whose authentication cookies may be blocked. The link keeps the service-publishe
 URL unchanged. Applications that explicitly restrict their own cookies with
 `SameSite=Strict` or `SameSite=Lax` retain that policy.
 
+## Expand a portal and pin it to the rail
+
+In **Control UI → Portals**, select **Expand** to let the preview fill the content
+area. The preview stays mounted and keeps its app state. The rail keeps its
+current layout. On a phone, the preview fills the area below the top bar and
+the navigation drawer remains available. On desktop, **Expand** in the chat
+side panel's portal menu opens the expanded preview on the Portals page.
+
+An expanded portal keeps a slim bar with its title, **Pin**, and **Show all
+portals**. Select **Show all portals** or press `Escape` with focus outside the
+preview to return to the list. A pinned expanded portal fills the content area
+without the bar. Use the rail to leave it. The usual access and new-tab rules
+apply in either layout.
+
+Select **Pin** in the portal header or in the rail's **More** menu. A pin shows
+the first letter of the portal title alongside the other pinned pages, above
+**More**. It opens the portal expanded and highlights its entry. Drag a pin to
+reorder it, or open its context menu by right-clicking, long-pressing, or using
+the context-menu key. Use **Unpin** in the rail, **More**, or the Portals page.
+Pins sync with your personal Control UI preferences. A closed portal keeps its
+pin and shows that it is unavailable. A closed [permanent portal](/gateway/portals#permanent-portals)
+also offers **Reopen**. Its pin follows the config name if its port changes.
+
+`/portals?portal=<id>` selects a portal. Add `&view=expanded` to bookmark the
+expanded view. You can use a permanent portal's config name in place of its ID.
+Prefix names that start with `p` and a digit with a dot, as in `.p3000`.
+
+## Permanent portals
+
+Declare an app that already runs on the Gateway host under
+`gateway.portals.permanent` to open it after the Gateway listener starts and
+after each restart.
+
+```json5
+{
+  gateway: {
+    portals: {
+      permanent: {
+        notes: { port: 8080, title: "Notes", description: "Team notes", path: "/" },
+      },
+    },
+  },
+}
+```
+
+| Field         | Required | Description                                                |
+| ------------- | -------- | ---------------------------------------------------------- |
+| config key    | yes      | Stable name using lowercase letters, digits, `-`, and `_`. |
+| `port`        | yes      | Loopback TCP port of the app on the Gateway host.          |
+| `title`       | no       | Display title. Defaults to the app port label.             |
+| `description` | no       | Operator guidance shown beside the preview.                |
+| `path`        | no       | Initial URL path beginning with `/`.                       |
+
+Each port must be unique and differ from the Gateway and portal ingress ports.
+The Gateway also rejects targets on its own local listeners. Changes to
+`gateway.portals` require a Gateway restart. Declaring a portal requires access
+to edit Gateway config. The declaration targets a local loopback app and grants
+no tool permissions.
+
+- The config name remains stable. The portal ID is derived from the app port.
+  Each Gateway lifetime generates a fresh bearer link and cookie prefix.
+  Bookmark the Portal page by config name or pin the portal to keep a stable
+  entry across restarts.
+- If the app is still starting, the preview shows a waiting page and retries.
+  If the portal transport is unavailable, the Gateway logs a warning and
+  retries in the background with backoff up to 30 seconds.
+- Opening the same port through the `portal` tool or `portal.open` reuses the
+  permanent portal with its configured title, description, and path.
+- Closing withdraws the link immediately and keeps the portal closed until
+  a Gateway restart or an explicit reopen. The Portals page labels the entry
+  **Closed** and offers **Reopen**. `portal.list` reports closed declarations in
+  `closedPermanent`. Declaring a portal leaves pinning to each operator.
+
 ## Declare development servers
 
 Optionally commit `.openclaw/portals.json` to the workspace repository so the agent can discover the available development servers:
@@ -230,7 +305,7 @@ Streaming HTTP responses, including server-sent events, forward response headers
 
 ## Availability and configuration
 
-The `portal` tool follows ordinary tool policy, described in [Tools configuration](/gateway/config-tools). The optional `gateway.portals.ingress` setting configures only the private wildcard ingress described above; it does not grant tool access.
+The `portal` tool follows ordinary tool policy, described in [Tools configuration](/gateway/config-tools). The optional `gateway.portals.ingress` setting configures private wildcard ingress, and `gateway.portals.permanent` declares [permanent portals](/gateway/portals#permanent-portals). Neither setting grants tool access.
 
 Out of the box:
 
@@ -311,7 +386,7 @@ deleted, its attachment is retired, its environment stops, or the Gateway
 restarts. Losing the provider's explicit dedicated-machine qualification also
 withdraws a scoped preview. Close the portal to withdraw a shared link immediately.
 
-Portals proxy only the selected development server on the Gateway host or a node-backed cloud worker. Gateway-owned local listeners cannot be portal targets. Worker connections use single-use tickets and the enrolled node's TLS-pinned Gateway connection; they never expose a public worker port or require SSH forwarding. Portals never serve Gateway data, and every portal ends when the Gateway restarts.
+Portals proxy only the selected development server on the Gateway host or a node-backed cloud worker. Gateway-owned local listeners cannot be portal targets. Worker connections use single-use tickets and the enrolled node's TLS-pinned Gateway connection; they never expose a public worker port or require SSH forwarding. Portals never serve Gateway data, and every portal ends when the Gateway restarts. Permanent portals open again after restart with fresh links.
 
 ## Limitations
 
@@ -355,4 +430,4 @@ withdrawn, and restart the application with the new `PUBLIC_URL` when it changes
 
 ### Close a portal
 
-Ask the agent to "close the portal," or use the close button on the **Control UI → Portals** page.
+Ask the agent to "close the portal," or use the close button on the **Control UI → Portals** page. A permanent portal stays closed until a restart or an explicit reopen.

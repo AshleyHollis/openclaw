@@ -44,6 +44,7 @@ import type {
   ResetSessionEntryLifecycleResult,
   SqliteSessionReclamationDiagnostics,
 } from "./session-accessor.sqlite-contract.js";
+import { hasOnlyEmptyCurrentGeneration } from "./session-accessor.sqlite-deletion-plan.js";
 import {
   runSqliteSessionDeletionTransaction as runOpenClawAgentWriteTransaction,
   withSqliteSessionDeletions,
@@ -75,6 +76,8 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { deleteSessionEntryInWorker } from "./session-entry-deletion.js";
 import { readSessionEntryReadOnlyInWorker } from "./session-entry-read-runtime.js";
+import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
+import type { CapturedSessionEntryReadSource } from "./session-entry-read-source.types.js";
 import { kickSessionHistoryDiskBudgetMaintenance } from "./session-history-eviction.js";
 import { prepareMessageCutLocalWorkspace } from "./session-message-cut-local-workspace.js";
 import { resetSessionEntryInWorker } from "./session-reset.js";
@@ -82,6 +85,32 @@ import { applySessionResetInDatabase } from "./session-reset.kernel.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 // Single-target lifecycle owner: reset, guarded delete, and trusted rollback.
+
+/** Refuse unsafe provisioning rollback before it can cancel native work. */
+export function inspectSessionEntryEmptyHistory(params: {
+  source: CapturedSessionEntryReadSource;
+  expectedLifecycleRevision: string;
+  expectedSessionId: string;
+  expectedUpdatedAt: number;
+  target: DeleteSessionEntryLifecycleParams["target"];
+}): boolean {
+  const { source } = params;
+  const inspected = withOpenClawAgentDatabaseReadOnly(
+    (database) => {
+      assertCapturedSessionEntryReadSource(source, database);
+      const entry = readLifecycleTargetSnapshot(database, params.target)[0]?.entry;
+      return (
+        entry?.sessionId === params.expectedSessionId &&
+        entry.lifecycleRevision === params.expectedLifecycleRevision &&
+        entry.updatedAt === params.expectedUpdatedAt &&
+        hasOnlyEmptyCurrentGeneration(database, entry, params.target)
+      );
+    },
+    { agentId: source.agentId, path: source.path },
+    { snapshot: true },
+  );
+  return inspected.found && inspected.value === true;
+}
 
 function collectControllerIdentities(storePath: string): string[] {
   return [...(collectSessionControllerTargets(undefined, storePath).get(storePath) ?? [])];

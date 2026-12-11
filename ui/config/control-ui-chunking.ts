@@ -372,9 +372,15 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/chat-mobile-people-grid.css":
       // Keep gesture and People implementations separate from retained header chrome.
       return "chat-mobile-runtime";
+    case "ui/src/app/app-shell-device-pair-setup.tsx":
     case "ui/src/lib/device-pair-setup.ts":
       // Pairing loads on interaction; the earlier boot capture must not pull it into either route.
       return "device-pair-setup-runtime";
+    case "ui/src/app/app-shell-docks.tsx":
+      return "workspace-docks";
+    case "ui/src/components/solid/sidebar-community-invite.tsx":
+      // These views now load on demand. Keep the older boot capture from making them eager.
+      return "sidebar-community-invite";
     case "ui/src/lib/channels/index.ts":
       // Channel owners load on their first consumer, outside earlier shared boot captures.
       return "channels-runtime";

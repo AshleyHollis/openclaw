@@ -95,6 +95,7 @@ export function createWorkboardPage(
     let metadataError: string | null = null;
     let observedScope: string | null | undefined;
     let lastLinkedCard: string | undefined;
+    let lastLinkedTenant: string | undefined;
     let pendingLinkedCard: string | undefined;
     const routeBoardId = () =>
       context.props.boardId || context.props.boardFilter || WORKBOARD_ALL_BOARDS_FILTER;
@@ -135,6 +136,7 @@ export function createWorkboardPage(
         linkedCard,
         host.agents.defaultId ?? host.connection.assistantAgentId,
         host.agents.scopeId,
+        lastLinkedTenant,
       );
       publishPresentation();
       return loaded;
@@ -240,13 +242,15 @@ export function createWorkboardPage(
       if (connected && context.presented) {
         refreshActive = true;
         const linkedCard = context.props.cardId || undefined;
-        const newLinkedCard = linkedCard && lastLinkedCard !== linkedCard;
-        if (lastLinkedCard !== linkedCard) {
+        const linkedTenant = linkedCard ? context.props.tenant : undefined;
+        const changedLink = lastLinkedCard !== linkedCard || lastLinkedTenant !== linkedTenant;
+        if (changedLink) {
           if (lastLinkedCard === state.detailCardId) {
             state.detailCardId = null;
           }
           pendingLinkedCard = linkedCard;
           lastLinkedCard = linkedCard;
+          lastLinkedTenant = linkedTenant;
         }
         const force = configureWorkboardLiveRefresh({
           host: workboard,
@@ -269,7 +273,7 @@ export function createWorkboardPage(
           loadWorkboard({
             host: workboard,
             client: host,
-            force: force || Boolean(newLinkedCard),
+            force: force || Boolean(linkedCard && changedLink),
             includeCardId: pendingLinkedCard,
             refreshDiagnostics: host.connection.canWrite && selectedBoard?.kind !== "sessions",
           }),
@@ -666,11 +670,13 @@ export function createWorkboardPage(
         if (changedBoard) {
           pendingLinkedCard = undefined;
           lastLinkedCard = undefined;
+          lastLinkedTenant = undefined;
         }
         if (
           changedBoard ||
           context.presented !== next.presented ||
-          context.props.cardId !== next.props.cardId
+          context.props.cardId !== next.props.cardId ||
+          context.props.tenant !== next.props.tenant
         ) {
           navigationGeneration += 1;
         }

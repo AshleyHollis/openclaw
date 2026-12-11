@@ -629,6 +629,7 @@ export const CronScratchSetResultSchema = Type.Union([
 
 /** Creates a scheduled job with schedule, target, payload, and delivery policy. */
 export const CronAddParamsSchema = closedObject({
+  id: Type.Optional(Type.String({ format: "uuid", maxLength: 36 })),
   name: NonEmptyString,
   /** Save a disabled script copy bound to the authenticated cloner's source. */
   activationPending: Type.Optional(Type.Literal(true)),

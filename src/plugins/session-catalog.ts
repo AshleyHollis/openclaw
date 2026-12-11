@@ -121,7 +121,8 @@ export type SessionCatalogTerminalPlan =
     };
 
 export type SessionCatalogCreateTarget = {
-  model: string;
+  /** A full provider/model pin. Omission uses the target agent default. */
+  model?: string;
   /** Concrete runtime pinned onto the created session so config reloads cannot retarget it. */
   agentRuntime: string;
 };

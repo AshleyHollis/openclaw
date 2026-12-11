@@ -44,6 +44,7 @@ import {
   readLatestAssistantTextByIdentity,
   readSessionTranscriptEvents,
   readVisibleSessionTranscriptMessageEntries,
+  redactSessionTranscriptMessage,
   resolveSessionTranscriptMemoryHitKeyToSessionKeys,
   withSessionTranscriptWriteLock,
   type SessionTranscriptReadParams,
@@ -52,6 +53,52 @@ import {
   readSessionTranscriptCatalogPage,
   readSessionTranscriptCatalogTitleAsync,
 } from "./session-transcript-runtime.js";
+
+it("previews imported transcript redaction without changing the source or its root identity", () => {
+  const idempotencyKey = "migration:fictional-root-receipt";
+  const input = {
+    role: "user",
+    content: "fictional report; password = fictional-password-value",
+    timestamp: 123456789,
+    idempotencyKey,
+    __openclaw: {
+      senderName: "Fictional sender",
+      archive: {
+        idempotencyKey,
+        next_page_token: "fictional-opaque-page-value",
+        authorization: 123456,
+        note: "fictional-private-note",
+        items: [undefined, { password: "fictional-nested-value" }],
+      },
+    },
+    omitted: undefined,
+  };
+  const original = structuredClone(input);
+  const projected = redactSessionTranscriptMessage(input, {
+    logging: {
+      redactSensitive: "off",
+      redactPatterns: ["fictional-root-receipt", "fictional-private-note"],
+    },
+  });
+  expect(input).toEqual(original);
+  expect(projected).toEqual({
+    role: "user",
+    content: expect.stringContaining("fictional report"),
+    timestamp: 123456789,
+    idempotencyKey,
+    __openclaw: {
+      senderName: "Fictional sender",
+      archive: {
+        idempotencyKey: expect.not.stringContaining(idempotencyKey),
+        next_page_token: expect.not.stringContaining("fictional-opaque-page-value"),
+        authorization: "***",
+        note: expect.not.stringContaining("fictional-private-note"),
+        items: [null, { password: expect.not.stringContaining("fictional-nested-value") }],
+      },
+    },
+  });
+  expect(projected.content).not.toContain("fictional-password-value");
+});
 
 describe("session transcript runtime SDK", () => {
   let state: OpenClawTestState;
@@ -75,6 +122,31 @@ describe("session transcript runtime SDK", () => {
     readVisibleSessionTranscriptMessageEntries(scope);
   const append = (scope: SessionTranscriptReadParams, role: string, content: string) =>
     appendSessionTranscriptMessageByIdentity({ ...scope, message: { role, content } });
+
+  it("stores the preview only when the transcript append owner supplies it", async () => {
+    const scope = await createScope("history-redaction-session");
+    const content = "Fictional record: password = fictional-password-value";
+    const message = { role: "user", content, idempotencyKey: "import:fictional-record" };
+    const projected = redactSessionTranscriptMessage(message, {});
+    const imported = await withSessionTranscriptWriteLock(scope, (locked) =>
+      locked.appendMessage({
+        message,
+        idempotencyLookup: "scan",
+        prepareMessageAfterIdempotencyCheck: () => projected,
+      }),
+    );
+    expect(imported).toMatchObject({
+      appended: true,
+      anchor: { idempotencyKey: message.idempotencyKey },
+      message: projected,
+    });
+    await append(scope, "user", content);
+    expect(
+      (await entries(scope)).map(({ message: stored }) =>
+        stored.role === "user" ? stored.content : undefined,
+      ),
+    ).toEqual([projected.content, content]);
+  });
 
   it("appends keyed mirrors, dedupes unkeyed mirrors, and rejects a rebound session", async () => {
     const scope = await createScope();

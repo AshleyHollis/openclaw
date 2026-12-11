@@ -83,6 +83,8 @@ export type ControlUiSessionListSubscription = {
 export type ControlUiAgent = Readonly<AgentSummary>;
 export type ControlUiPageTarget = {
   id: string;
+  /** An active plugin's registered page. Omit to select a page owned by this plugin. */
+  pluginId?: string;
   params?: Readonly<Record<string, string>>;
   /** Unescaped path segments for a page with an advertised native route placement. */
   path?: readonly string[];
