@@ -48,6 +48,25 @@ describe("gateway method registry", () => {
       );
     }
   });
+  it("preserves administrator scope on a Session-bound write", () => {
+    const sessionAccess = { mode: "write" as const };
+    const admin = createPluginGatewayMethodDescriptor({
+      pluginId: "example",
+      name: "example.reminder.stop",
+      handler,
+      scope: ADMIN_SCOPE,
+      sessionAccess,
+    });
+    const registry = createGatewayMethodRegistry([admin]);
+    expect(registry.getScope(admin.name)).toBe(ADMIN_SCOPE);
+    expect(registry.getSessionAccess?.(admin.name)).toEqual(sessionAccess);
+    expect(registry.requiresAuthenticatedProfile(admin.name)).toBe(true);
+    expect(() =>
+      createGatewayMethodRegistry([
+        { ...admin, sessionAccess: { ...sessionAccess, allowOwnSessionScope: true } },
+      ]),
+    ).toThrow();
+  });
   it.each(["enumerable", "non-enumerable", "inherited"])("indexes %s metadata", (properties) => {
     const writeDescriptor = core("example.write", { scope: WRITE_SCOPE });
     const policy = {
