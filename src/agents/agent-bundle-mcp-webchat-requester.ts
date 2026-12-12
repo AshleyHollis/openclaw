@@ -56,14 +56,35 @@ export function captureRunMcpRequester(params: {
   ) {
     return undefined;
   }
+  const initiatingProfile =
+    browser &&
+    profileId !== GATEWAY_OWNER_PROFILE_ID &&
+    operatorAuthority?.canonicalIdentity?.profileId === profileId
+      ? Object.freeze({ id: profileId })
+      : undefined;
+  let admittedConversationReader: string | undefined;
+  if (browser && initiatingProfile && operatorAuthority?.grant.currentConversationRead) {
+    // Resolve the native principal at direct turn preparation. A later steer
+    // cannot lend its participant authority to this invocation.
+    try {
+      const person = participants?.resolve(profileId);
+      if (
+        person &&
+        (person.operatorAuthority.source ?? person.operatorAuthority) ===
+          (operatorAuthority.source ?? operatorAuthority) &&
+        person.gatewayUiCommandTarget?.connId === browser.connId &&
+        person.gatewayUiCommandTarget.profileId === profileId
+      ) {
+        admittedConversationReader = profileId;
+      }
+    } catch {
+      // A missing or closed participant provides no Conversation authority.
+    }
+  }
   return Object.freeze({
     sessionId: params.sessionId,
-    initiatingProfile:
-      browser &&
-      profileId !== GATEWAY_OWNER_PROFILE_ID &&
-      operatorAuthority?.canonicalIdentity?.profileId === profileId
-        ? Object.freeze({ id: profileId })
-        : undefined,
+    initiatingProfile,
+    admittedConversationReader,
     requesterSenderId: profileId,
     assertCurrent: () => {
       // Reuse the host's attempt fence for Stop and ownership, never mint a second one.

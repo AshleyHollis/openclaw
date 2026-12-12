@@ -48,7 +48,7 @@ export function preparePluginToolExecutionCapabilities(params: {
   const authority = params.authority;
   const { sessionKey, sessionId } = params;
   const requester = sessionKey ? readWebchatMcpRequester({ sessionKey }) : undefined;
-  const profileId = requester?.initiatingProfile?.id;
+  const profileId = requester?.admittedConversationReader;
   const conversationIdentity =
     profileId &&
     sessionKey &&
@@ -104,7 +104,6 @@ export function preparePluginToolExecutionCapabilities(params: {
               if (readWebchatMcpRequester({ sessionKey }) !== requester) {
                 throw new GatewayRequestAuthorityExpiredError();
               }
-              requester.assertCurrent();
               return conversationIdentity;
             },
           }
