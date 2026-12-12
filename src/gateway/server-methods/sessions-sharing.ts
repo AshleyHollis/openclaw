@@ -30,6 +30,7 @@ import {
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import {
   captureSessionTarget,
+  isCompetingSessionControllerWorkActive,
   runSessionMutation,
 } from "../../sessions/session-controller.lifecycle.js";
 import { listResidentUserProfileDisplayFacts } from "../../state/user-profile-list.js";
@@ -468,59 +469,91 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
       }
       let publicShareGrant: ReturnType<typeof resolveSessionPublicShare>;
       let tokenCodec: PublicSessionShareTokenCodec | undefined;
-      await runExclusiveSharingMutation(managed, access.lifecycleStorePath, async () => {
-        tokenCodec = params.enabled ? await loadPublicSessionShareTokenCodec() : undefined;
-        const { target: current } = access.current();
-        let changed = false;
-        let inspected = false;
-        await patchSessionEntryCore(
-          {
-            agentId: current.agentId,
-            sessionKey: current.storeKey,
-            storePath: current.storePath,
-          },
-          (entry) => {
-            inspected = true;
-            if (entry.sessionId !== params.expectedSessionId) {
-              throw new Error("session changed before sharing mutation");
-            }
-            if (entry.incognito || isIncognitoSessionKey(current.canonicalKey)) {
-              throw new Error("Incognito sessions cannot be published.");
-            }
-            access.assertEntryManageable(entry);
-            const previous = resolveSessionPublicShare(entry);
-            publicShareGrant = params.enabled
-              ? prepareSessionPublicShareGrant(entry, current.canonicalKey)
-              : undefined;
-            if (publicShareGrant) {
-              encodePublicSessionShareLocator({
-                agentId: current.agentId,
-                sessionKey: current.canonicalKey,
-                sessionId: publicShareGrant.sessionId,
-                shareId: publicShareGrant.id,
-              });
-            }
-            changed = publicShareGrant?.id !== previous?.id;
-            return changed ? { publicShare: publicShareGrant } : null;
-          },
-          {
-            // Entry patches await preparation before committing. Recheck current
-            // sharing authority on the synchronous commit edge, after that await.
-            ...sessionEntryCommitGuardOptions(access.assertCurrent),
-          },
+      const committed = await runExclusiveSharingMutation(
+        managed,
+        access.lifecycleStorePath,
+        async () => {
+          tokenCodec = params.enabled ? await loadPublicSessionShareTokenCodec() : undefined;
+          const { target: current } = access.current();
+          // A new share exposes the transcript to another audience. The existing
+          // lifecycle mutation fences new turns while we check for retained work.
+          const identities = [current.canonicalKey, ...current.storeKeys, params.expectedSessionId];
+          if (
+            params.enabled &&
+            !resolveSessionPublicShare(current.entry) &&
+            (isCompetingSessionControllerWorkActive(
+              access.lifecycleStorePath,
+              identities,
+              current.agentId,
+            ) ||
+              isCompetingSessionControllerWorkActive(
+                `agent:${current.agentId}`,
+                identities,
+                current.agentId,
+              ))
+          ) {
+            return false;
+          }
+          let changed = false;
+          let inspected = false;
+          await patchSessionEntryCore(
+            {
+              agentId: current.agentId,
+              sessionKey: current.storeKey,
+              storePath: current.storePath,
+            },
+            (entry) => {
+              inspected = true;
+              if (entry.sessionId !== params.expectedSessionId) {
+                throw new Error("session changed before sharing mutation");
+              }
+              if (entry.incognito || isIncognitoSessionKey(current.canonicalKey)) {
+                throw new Error("Incognito sessions cannot be published.");
+              }
+              access.assertEntryManageable(entry);
+              const previous = resolveSessionPublicShare(entry);
+              publicShareGrant = params.enabled
+                ? prepareSessionPublicShareGrant(entry, current.canonicalKey)
+                : undefined;
+              if (publicShareGrant) {
+                encodePublicSessionShareLocator({
+                  agentId: current.agentId,
+                  sessionKey: current.canonicalKey,
+                  sessionId: publicShareGrant.sessionId,
+                  shareId: publicShareGrant.id,
+                });
+              }
+              changed = publicShareGrant?.id !== previous?.id;
+              return changed ? { publicShare: publicShareGrant } : null;
+            },
+            {
+              // Entry patches await preparation before committing. Recheck current
+              // sharing authority on the synchronous commit edge, after that await.
+              ...sessionEntryCommitGuardOptions(access.assertCurrent),
+            },
+          );
+          if (!inspected) {
+            throw new Error("session changed before sharing mutation");
+          }
+          if (changed) {
+            access.current();
+            emitSessionsChanged(context, {
+              reason: "sharing",
+              sessionKey: current.canonicalKey,
+              agentId: current.agentId,
+            });
+          }
+          return true;
+        },
+      );
+      if (!committed) {
+        respondError(
+          respond,
+          ErrorCodes.UNAVAILABLE,
+          "Wait for the current Conversation work to finish before publishing.",
         );
-        if (!inspected) {
-          throw new Error("session changed before sharing mutation");
-        }
-        if (changed) {
-          access.current();
-          emitSessionsChanged(context, {
-            reason: "sharing",
-            sessionKey: current.canonicalKey,
-            agentId: current.agentId,
-          });
-        }
-      });
+        return;
+      }
       const { target: published } = access.current();
       const currentGrant = resolveSessionPublicShare(published.entry);
       if (currentGrant?.id !== publicShareGrant?.id) {

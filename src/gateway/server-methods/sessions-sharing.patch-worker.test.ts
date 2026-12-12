@@ -112,6 +112,39 @@ it("publishes sharing changes without caller-thread SQLite", () =>
     }
   }));
 
+it("defers a new public share while the exact Conversation has admitted work", () =>
+  withFixture(async (f) => {
+    const startWork = () =>
+      lifecycle.beginSessionEffect({
+        scope: "agent:main",
+        identities: [f.scope.sessionKey, f.sessionId],
+        agentId: f.scope.agentId,
+        assertAllowed: () => {},
+      });
+    const working = await startWork();
+    try {
+      const response = await f.call("publicShare");
+      expect(response).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({ code: "UNAVAILABLE" }),
+      );
+      expect((await readSessionMembersInWorker(f.scope)).entry?.publicShare).toBeUndefined();
+    } finally {
+      working.release();
+      await working.released;
+    }
+    expect((await f.call("publicShare")).mock.calls[0]?.[0]).toBe(true);
+    const publicWork = await startWork();
+    try {
+      expect((await f.call("publicShare", { enabled: false })).mock.calls[0]?.[0]).toBe(true);
+      expect((await readSessionMembersInWorker(f.scope)).entry?.publicShare).toBeUndefined();
+    } finally {
+      publicWork.release();
+      await publicWork.released;
+    }
+  }));
+
 it("rolls back session.visibility.set when sharing is disabled at the worker commit grant", () =>
   withFixture(async (f) => {
     const before = await readSessionMembersInWorker(f.scope);

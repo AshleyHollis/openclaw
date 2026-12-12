@@ -6,6 +6,7 @@ import {
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import { bindRequesterProfile } from "../../auto-reply/requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../../auto-reply/templating.js";
+import { resolveSessionPublicShare } from "../../config/sessions/session-public-share.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   DEFAULT_ECHO_TRANSCRIPT_FORMAT,
@@ -243,7 +244,18 @@ export function prepareChatSendUserTurn(params: {
   };
   const queuedFollowupOwnerDeviceId = normalizeOptionalString(client?.connect?.device?.id);
   const queuedFollowupOwnerConnId = normalizeOptionalString(client?.connId);
-  const gatewayUiCommandTarget = captureGatewayUiCommandTarget(client);
+  const uiCommandTarget = captureGatewayUiCommandTarget(client);
+  const admittedEntry = admission.admittedSessionEntry;
+  const gatewayUiCommandTarget =
+    uiCommandTarget && admittedEntry && admittedEntry.sessionId === admission.admittedSessionId
+      ? Object.freeze({
+          ...uiCommandTarget,
+          transcriptAudience: Object.freeze({
+            sessionId: admittedEntry.sessionId,
+            public: Boolean(resolveSessionPublicShare(admittedEntry)),
+          }),
+        })
+      : uiCommandTarget;
   const queuedFollowupOwnerKey = queuedFollowupOwnerDeviceId
     ? `device:${queuedFollowupOwnerDeviceId}`
     : queuedFollowupOwnerConnId

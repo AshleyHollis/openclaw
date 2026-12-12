@@ -63,7 +63,12 @@ export function captureRunMcpRequester(params: {
       ? Object.freeze({ id: profileId })
       : undefined;
   let admittedConversationReader: string | undefined;
-  if (browser && initiatingProfile && operatorAuthority?.grant.currentConversationRead) {
+  if (
+    browser?.transcriptAudience?.sessionId === params.sessionId &&
+    browser.transcriptAudience.public === false &&
+    initiatingProfile &&
+    operatorAuthority?.grant.currentConversationRead
+  ) {
     // Resolve the native principal at direct turn preparation. A later steer
     // cannot lend its participant authority to this invocation.
     try {
