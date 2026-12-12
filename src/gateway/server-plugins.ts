@@ -352,6 +352,7 @@ function createGatewayPluginRuntimeBindings(
           : await run();
       },
       gateway: {
+        sessionReadMethodAdmissionVersion: 1,
         sessionTranscriptSourceAdmissionVersion:
           SESSION_TRANSCRIPT_GATEWAY_SOURCE_ADMISSION_VERSION,
         authenticatedSessionTranscriptSourceAdmissionVersion:
