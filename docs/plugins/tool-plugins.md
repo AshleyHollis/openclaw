@@ -369,9 +369,12 @@ admitted direct Control UI turn from an individually verified operator with
 Conversation read access. The callback returns the exact current
 `{ profileId, sessionKey, sessionId }` admitted by the host. The resource owner
 still decides access to any linked records. The callback is absent on older
-hosts, shared-token turns without individual identity, and turns without direct
-admission. A retained callback cannot run outside its original invocation. Call
+hosts, shared-token turns without individual identity, publicly shared
+transcripts, and turns without direct admission to an exact existing
+Conversation. A retained callback cannot run outside its original invocation. Call
 it again before returning data from an awaited read to check invocation lifetime.
+Creating a public share waits for an explicit request after the Conversation's
+active work settles. A public share includes existing transcript messages.
 
 Client-input tools may also receive `assertInputCommitAllowed`. Carry this
 host-bound, synchronous policy callback to the storage owner's final admission

@@ -87,13 +87,13 @@ async function withTurn<T>(
   }) => Promise<T>,
   turnKind: "visible" | "queued_followup" = "visible",
   stampRequester = true,
-  scopes = ["operator.read", "operator.write"],
+  options: { scopes?: string[]; publicTranscript?: boolean } = {},
 ) {
   const stop = new AbortController();
   const authority = createTestOperatorAuthority({
     profileId,
     canonicalIdentity: { profileId },
-    scopes,
+    scopes: options.scopes ?? ["operator.read", "operator.write"],
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
   });
@@ -103,7 +103,14 @@ async function withTurn<T>(
       senderId: undefined,
       abortSignal: stop.signal,
       messageChannel: "webchat",
-      gatewayUiCommandTarget: { connId: `${profileId}-connection`, profileId },
+      gatewayUiCommandTarget: {
+        connId: `${profileId}-connection`,
+        profileId,
+        transcriptAudience: {
+          sessionId: attempt.sessionId,
+          public: options.publicTranscript ?? false,
+        },
+      },
     };
     // Real chat.send owns a visible reply before its native backend is selected.
     const operation = createReplyOperation({
@@ -348,7 +355,22 @@ it("gives V2 plugins only the direct operator's exact current Conversation read 
     },
     "visible",
     true,
-    ["operator.approvals"],
+    { scopes: ["operator.approvals"] },
+  );
+  await withTurn(
+    profileId,
+    async ({ turn, authority }) => {
+      const { sessionKey, sessionId } = turn;
+      const published = preparePluginToolExecutionCapabilities({
+        authority,
+        sessionId,
+        sessionKey,
+      })(() => {});
+      expect(published.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    },
+    "visible",
+    true,
+    { publicTranscript: true },
   );
 });
 
