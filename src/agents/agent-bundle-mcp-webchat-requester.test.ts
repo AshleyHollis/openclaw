@@ -82,16 +82,18 @@ async function withTurn<T>(
       senderId?: string;
       replyOperation?: ReturnType<typeof createReplyOperation>;
     };
+    authority: ReturnType<typeof createTestOperatorAuthority>;
     stop: () => void;
   }) => Promise<T>,
   turnKind: "visible" | "queued_followup" = "visible",
   stampRequester = true,
+  scopes = ["operator.read", "operator.write"],
 ) {
   const stop = new AbortController();
   const authority = createTestOperatorAuthority({
     profileId,
     canonicalIdentity: { profileId },
-    scopes: ["operator.read", "operator.write"],
+    scopes,
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
   });
@@ -133,6 +135,7 @@ async function withTurn<T>(
         async (prepared) =>
           run({
             turn: prepared,
+            authority,
             stop: () => stop.abort(),
           }),
       );
@@ -300,17 +303,13 @@ it("does not lend a captured personal credential to another session or run", asy
 
 it("gives V2 plugins only the direct operator's exact current Conversation read identity", async () => {
   const profileId = "ada-profile";
-  const authority = createTestOperatorAuthority({
-    profileId,
-    canonicalIdentity: { profileId },
-    scopes: ["operator.read"],
-  });
-  await withTurn(profileId, async ({ turn, stop }) => {
+  await withTurn(profileId, async ({ turn, authority, stop }) => {
     const { sessionKey, sessionId } = turn;
     const readIdentity = preparePluginToolExecutionCapabilities({
       authority,
       sessionId,
       sessionKey,
+      signal: turn.abortSignal,
     })(() => {}).runtimeContext?.readCurrentConversationIdentity;
     expect(readIdentity?.()).toEqual({ profileId, sessionId, sessionKey });
     const differentSession = preparePluginToolExecutionCapabilities({
@@ -319,22 +318,14 @@ it("gives V2 plugins only the direct operator's exact current Conversation read 
       sessionKey,
     })(() => {});
     expect(differentSession.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
-    const approvalsOnly = preparePluginToolExecutionCapabilities({
-      authority: createTestOperatorAuthority({
-        profileId,
-        canonicalIdentity: { profileId },
-        scopes: ["operator.approvals"],
-      }),
-      sessionId,
-      sessionKey,
-    })(() => {});
-    expect(approvalsOnly.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    steerAsGrace(turn.replyOperation);
+    expect(readIdentity?.()).toEqual({ profileId, sessionId, sessionKey });
     stop();
     expect(readIdentity).toThrow();
   });
   await withTurn(
     profileId,
-    async ({ turn }) => {
+    async ({ turn, authority }) => {
       const { sessionKey, sessionId } = turn;
       expect(
         preparePluginToolExecutionCapabilities({ authority, sessionId, sessionKey })(() => {})
@@ -343,6 +334,21 @@ it("gives V2 plugins only the direct operator's exact current Conversation read 
     },
     "visible",
     false,
+  );
+  await withTurn(
+    profileId,
+    async ({ turn, authority }) => {
+      const { sessionKey, sessionId } = turn;
+      const approvalsOnly = preparePluginToolExecutionCapabilities({
+        authority,
+        sessionId,
+        sessionKey,
+      })(() => {});
+      expect(approvalsOnly.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    },
+    "visible",
+    true,
+    ["operator.approvals"],
   );
 });
 
