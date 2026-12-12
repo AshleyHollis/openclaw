@@ -22,6 +22,11 @@ export type GatewayRequestAuthorityV1 = Readonly<{
   requiredGrantPluginId?: string;
   assertCurrent(requiredGrantPluginId?: string): void;
   revalidate(requiredGrantPluginId?: string): Promise<void>;
+  /** Borrow native management authority for a Session resolved inside this handler. */
+  withSessionManagement?<T>(
+    target: Readonly<{ sessionKey: string; sessionId: string }>,
+    use: (assertCurrent: () => void) => T,
+  ): Promise<Awaited<T>>;
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {

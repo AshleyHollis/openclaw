@@ -200,6 +200,13 @@ and after awaited preparation and immediately before effects. The router closes
 this invocation handle when the handler finishes; it cannot be reused to adopt
 new resources afterward.
 
+When an authenticated write handler resolves the Session from a durable record
+instead of request parameters, use the request authority's
+`withSessionManagement({ sessionKey, sessionId }, use)` callback. The callback
+receives the native management guard for that exact Session. Check that guard
+at the actual commit. The router keeps management access independent of Chat
+send policy and releases the borrowed grant when the callback finishes.
+
 Use `retain()` during the handler to obtain an original-person access borrow
 with `signal`, `assertCurrent()` and `release()`, for example for an interactive
 viewer. Use `retainSession()` for a resource shared by independently authorized

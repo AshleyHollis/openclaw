@@ -106,6 +106,7 @@ function collectMissingChannelMetaFields(meta?: Partial<ChannelMeta> | null): st
 function adaptPluginGatewayMethodHandler(
   handler: Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1],
   mayDispatch: boolean,
+  mayForkSession: boolean,
   captureCurrent: () => (() => boolean) | undefined,
 ): GatewayRequestHandler {
   return async (opts) => {
@@ -139,7 +140,7 @@ function adaptPluginGatewayMethodHandler(
               ...scope,
               revalidate: parent ? () => parent.revalidate() : scope.revalidate,
               gatewayMethodDispatchAllowed: mayDispatch && scope.client != null,
-              sessionResourceForFork: opts.sessionAccessAuthority,
+              sessionResourceForFork: mayForkSession ? opts.sessionAccessAuthority : undefined,
             },
             invoke,
             parent || operator
@@ -211,6 +212,7 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
     const wrappedHandler = adaptPluginGatewayMethodHandler(
       handler,
       canDispatchGatewayMethods(record),
+      opts?.sessionAccess?.mode === "write",
       () =>
         capturePluginLifecycleAuthority(getPluginRecordRegistry(registry, record), record, {
           scopedRuntime: true,
