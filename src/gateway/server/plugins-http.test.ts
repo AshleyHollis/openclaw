@@ -444,6 +444,7 @@ async function withCookieSessionReader(
               createRoute({
                 gatewayMethodDispatchAllowed: true,
                 handler: async () => {
+                  expect(getGatewayRequestAuthorityV1()?.requiresSessionReadTarget).toBe(roles);
                   result = await dispatchGatewayMethod(
                     method,
                     method === "sessions.list" ? {} : { key },
