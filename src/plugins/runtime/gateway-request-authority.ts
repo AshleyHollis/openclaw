@@ -63,6 +63,8 @@ export async function withPluginGatewayRequestAuthority<T>(
   const attributionProfileId = client.authenticatedUserProfile?.profileId;
   const access = client.internal?.operatorAccessAuthority;
   const context = scope.context;
+  const scopes = Object.freeze([...(client.connect.scopes ?? [])]);
+  const canManageSession = operatorScopeSatisfied("operator.write", scopes);
   const config =
     scope.context?.getCommittedRuntimeConfig?.() ?? scope.context?.getRuntimeConfig?.();
   const lease: RequestLease = {
@@ -72,19 +74,16 @@ export async function withPluginGatewayRequestAuthority<T>(
         { sessionKey, sessionId }: Readonly<{ sessionKey: string; sessionId: string }>,
         use: (assertSessionCurrent: () => void) => T,
       ): Promise<Awaited<T>> {
+        if (!canManageSession || !context || !sessionKey || !sessionId) {
+          throw new GatewayOperatorAccessDeniedError();
+        }
         const assertCurrent = () => {
           if (!lease.current) {
             throw new GatewayRequestAuthorityExpiredError();
           }
           lease.current.assertCurrent();
-          if (!operatorScopeSatisfied("operator.write", client.connect.scopes ?? [])) {
-            throw new GatewayOperatorAccessDeniedError();
-          }
         };
         assertCurrent();
-        if (!context || !sessionKey || !sessionId) {
-          throw new GatewayOperatorAccessDeniedError();
-        }
         const { prepareGatewaySessionAccessAuthority } =
           await import("../../gateway/session-access-authority.js");
         const { authority } = await prepareGatewaySessionAccessAuthority({
@@ -126,7 +125,7 @@ export async function withPluginGatewayRequestAuthority<T>(
     },
   };
   const authority: GatewayRequestAuthorityV1 = Object.freeze({
-    scopes: Object.freeze([...(client.connect.scopes ?? [])]),
+    scopes,
     clientIp: client.clientIp,
     attributionProfileId,
     personProfileId:

@@ -188,6 +188,9 @@ checks the shared effective session tool policy and an admitted agent run's
 tool limits. Agent callers are bound to their own conversation. Currently,
 resource tool-policy admission does not support locked model selection.
 
+A Session-bound write registered as `operator.admin` retains the administrator
+scope. It requires an authenticated profile and cannot use `allowOwnSessionScope`.
+
 For a read method, use `scope: "operator.read"` with
 `sessionAccess: { mode: "read" }` to admit `operator.sessions.read` on the
 exact Session. A method that also serves a workspace inventory can set

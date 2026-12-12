@@ -1,6 +1,6 @@
 import type { PluginRegistry } from "../../plugins/registry-types.js";
 import { normalizePluginGatewayMethodScope } from "../../shared/gateway-method-policy.js";
-import type { OperatorScope } from "../operator-scopes.js";
+import { ADMIN_SCOPE, type OperatorScope } from "../operator-scopes.js";
 import {
   DYNAMIC_GATEWAY_METHOD_SCOPE,
   type GatewayMethodDescriptor,
@@ -40,9 +40,14 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
     (input.sessionAccess || input.owner.kind !== "core" ? "required" : "independent");
   const sessionAccessScope =
     input.sessionAccess?.mode === "read" ? "operator.read" : "operator.write";
+  const adminSessionWrite =
+    normalizedScope === ADMIN_SCOPE &&
+    input.sessionAccess?.mode === "write" &&
+    !input.sessionAccess.allowOwnSessionScope;
   if (
     input.sessionAccess &&
-    (normalizedScope !== sessionAccessScope || profileAccess === "independent")
+    ((!adminSessionWrite && normalizedScope !== sessionAccessScope) ||
+      profileAccess === "independent")
   ) {
     throw new Error(
       `session-scoped gateway methods require ${sessionAccessScope} and an authenticated profile: ${name}`,
