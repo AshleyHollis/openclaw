@@ -13,8 +13,10 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { getGatewayRequestAuthorityV1 } from "../plugin-sdk/gateway-request-authority.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
+import { withPluginGatewayRequestAuthority } from "../plugins/runtime/gateway-request-authority.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { emitSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -528,6 +530,34 @@ describe("session resource admission", () => {
       expect(respond.mock.calls[0]?.[0]).toBe(allowed);
     },
   );
+
+  it("borrows native management for the exact Session and checks sharing again at commit", async () => {
+    const test = fixture();
+    await withPluginGatewayRequestAuthority(
+      { client: test.client, context: test.context, isWebchatConnect: () => false },
+      async () => {
+        const authority = expectDefined(getGatewayRequestAuthorityV1());
+        const target = { sessionKey: key, sessionId: "session-1" };
+        const use = vi.fn();
+        await expect(
+          authority.withSessionManagement!({ ...target, sessionId: "another" }, use),
+        ).rejects.toThrow();
+        expect(use).not.toHaveBeenCalled();
+        const finished = await authority.withSessionManagement!(target, (assertCurrent) => {
+          assertCurrent();
+          return assertCurrent;
+        });
+        expect(finished).toThrow();
+        await authority.withSessionManagement!(target, async (assertCurrent) => {
+          assertCurrent();
+          await Promise.resolve();
+          test.setVisibility("private");
+          expect(assertCurrent).toThrow();
+        });
+      },
+      { personProfileId: "alice", assertCurrent() {} },
+    );
+  });
 
   it.each(["receipt", "profile selection"])(
     "fences %s expiry without attaching it to retained actor or session lifetime",
