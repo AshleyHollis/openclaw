@@ -176,7 +176,18 @@ export type OpenClawPluginToolContext<Version extends 1 | 2 = 1> = Version exten
   ? OpenClawPluginToolContextBase & {
       assertInvocationCurrent: () => void;
       /** Optional on older hosts and on turns without admitted requester/session authority. */
-      runtimeContext?: { models?: PluginRequesterModels };
+      runtimeContext?: {
+        models?: PluginRequesterModels;
+        /**
+         * Read-only access proof for the exact current Conversation in a verified
+         * individual Control UI turn. Call again before publishing a scoped result.
+         */
+        readCurrentConversationIdentity?: () => Readonly<{
+          profileId: string;
+          sessionKey: string;
+          sessionId: string;
+        }>;
+      };
     }
   : OpenClawPluginToolContextBase;
 

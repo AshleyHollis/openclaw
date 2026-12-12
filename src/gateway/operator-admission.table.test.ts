@@ -102,6 +102,7 @@ const modeFor = (row: Row): Mode =>
 // them.
 const WRITER_GRANT: TurnGrant = {
   owner: false,
+  currentConversationRead: true,
   automations: "self",
   skillAuthoring: true,
   questionReplace: true,
@@ -109,6 +110,7 @@ const WRITER_GRANT: TurnGrant = {
 };
 const OWNER_GRANT: TurnGrant = {
   owner: true,
+  currentConversationRead: true,
   automations: "manage",
   skillAuthoring: true,
   questionReplace: true,

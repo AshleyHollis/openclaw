@@ -22,6 +22,7 @@ import { requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { withMcpOAuthTempHome } from "./mcp-oauth.test-harness.js";
 import { prepareOperatorModelPolicy } from "./operator-model-policy.js";
+import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -291,6 +292,54 @@ it("does not lend a captured personal credential to another session or run", asy
     "ada-profile",
     async ({ turn }) => {
       expect(readWebchatMcpRequester(turn)).toBeUndefined();
+    },
+    "visible",
+    false,
+  );
+});
+
+it("gives V2 plugins only the direct operator's exact current Conversation read identity", async () => {
+  const profileId = "ada-profile";
+  const authority = createTestOperatorAuthority({
+    profileId,
+    canonicalIdentity: { profileId },
+    scopes: ["operator.read"],
+  });
+  await withTurn(profileId, async ({ turn, stop }) => {
+    const { sessionKey, sessionId } = turn;
+    const readIdentity = preparePluginToolExecutionCapabilities({
+      authority,
+      sessionId,
+      sessionKey,
+    })(() => {}).runtimeContext?.readCurrentConversationIdentity;
+    expect(readIdentity?.()).toEqual({ profileId, sessionId, sessionKey });
+    const differentSession = preparePluginToolExecutionCapabilities({
+      authority,
+      sessionId: "foreign-session",
+      sessionKey,
+    })(() => {});
+    expect(differentSession.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    const approvalsOnly = preparePluginToolExecutionCapabilities({
+      authority: createTestOperatorAuthority({
+        profileId,
+        canonicalIdentity: { profileId },
+        scopes: ["operator.approvals"],
+      }),
+      sessionId,
+      sessionKey,
+    })(() => {});
+    expect(approvalsOnly.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    stop();
+    expect(readIdentity).toThrow();
+  });
+  await withTurn(
+    profileId,
+    async ({ turn }) => {
+      const { sessionKey, sessionId } = turn;
+      expect(
+        preparePluginToolExecutionCapabilities({ authority, sessionId, sessionKey })(() => {})
+          .runtimeContext?.readCurrentConversationIdentity,
+      ).toBeUndefined();
     },
     "visible",
     false,

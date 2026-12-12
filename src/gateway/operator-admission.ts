@@ -254,6 +254,7 @@ export function decideTurnGrant(scopes: readonly string[]): TurnGrant {
   const sessionsWrite = operatorScopeSatisfied("operator.sessions.write", scopes);
   return Object.freeze({
     owner,
+    currentConversationRead: operatorScopeSatisfied("operator.sessions.read", scopes),
     automations: owner
       ? "manage"
       : operatorScopeSatisfied("operator.cron", scopes)
