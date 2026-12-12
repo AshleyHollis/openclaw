@@ -115,6 +115,10 @@ It returns the scopes admitted for that request, an optional client IP, and the
 plugin ID of any access grant explicitly required by the caller's role.
 `personProfileId` identifies an authenticated individual. Use `attributionProfileId`
 for display. Shared credentials can carry Gateway owner attribution.
+When `requiresSessionReadTarget` is true, session-derived reads require an
+admitted native Session target. Use it to withhold unscoped inventories and
+summaries from roles with a Session boundary. A false value does not replace
+the scopes or a resource's own access checks.
 
 The Gateway authenticates the request once. `authority.assertCurrent()` checks
 the admitted handler's lifetime and identity. Credential rotation and ordinary

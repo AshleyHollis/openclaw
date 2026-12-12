@@ -1,4 +1,5 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { hasOperatorBoundary } from "../../gateway/operator-role-policy.js";
 import {
   GatewayOperatorAccessDeniedError,
   GatewayRequestAuthorityExpiredError,
@@ -49,6 +50,8 @@ export async function withPluginGatewayRequestAuthority<T>(
   }
   const attributionProfileId = client.authenticatedUserProfile?.profileId;
   const access = client.internal?.operatorAccessAuthority;
+  const config =
+    scope.context?.getCommittedRuntimeConfig?.() ?? scope.context?.getRuntimeConfig?.();
   const lease: RequestLease = {
     current: {
       revalidate: scope.revalidate,
@@ -79,6 +82,7 @@ export async function withPluginGatewayRequestAuthority<T>(
         ? admission.personProfileId
         : undefined,
     requiredGrantPluginId: access?.requiredPolicyPlugin,
+    ...(config ? { requiresSessionReadTarget: hasOperatorBoundary(client, config) } : {}),
     ...bindGuards(lease),
   });
   try {

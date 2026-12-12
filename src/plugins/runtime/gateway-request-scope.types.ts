@@ -16,6 +16,8 @@ export type GatewayRequestAuthorityV1 = Readonly<{
   attributionProfileId?: string;
   /** Present only for an individually authenticated operator. */
   personProfileId?: string;
+  /** When true, data derived from sessions must be admitted for a specific target. */
+  requiresSessionReadTarget?: boolean;
   /** Policy explicitly required by the admitted role and matched by its original grant. */
   requiredGrantPluginId?: string;
   assertCurrent(requiredGrantPluginId?: string): void;
