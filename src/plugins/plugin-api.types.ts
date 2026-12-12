@@ -287,7 +287,7 @@ export type OpenClawPluginApi = {
     opts?: {
       scope?: OperatorScope;
       profileAccess?: "independent" | "required";
-      /** Require a top-level sessionKey (and optional agentId) naming an existing session. */
+      /** Admit a top-level sessionKey (and optional agentId) with native sharing and lifetime checks. */
       sessionAccess?: import("../gateway/methods/descriptor.js").GatewayMethodSessionAccess;
       shareKey?: import("../gateway/methods/descriptor.js").GatewayReadSharing["shareKey"];
       shareInvalidationEvents?: readonly string[];

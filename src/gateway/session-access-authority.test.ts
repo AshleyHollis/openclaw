@@ -487,6 +487,48 @@ describe("session resource admission", () => {
     },
   );
 
+  it.each([
+    { scopes: ["operator.sessions.read"], params: { sessionKey: key }, allowed: true },
+    { scopes: ["operator.sessions.read"], params: {}, allowed: false },
+    { scopes: ["operator.read"], params: {}, allowed: true },
+  ])(
+    "admits optional Session reads only through the requested target",
+    async ({ scopes, params, allowed }) => {
+      const test = fixture(scopes, "alice");
+      const handler = vi.fn<GatewayRequestHandler>(({ sessionAccessAuthority, respond }) => {
+        if (Object.hasOwn(params, "sessionKey")) {
+          expect(sessionAccessAuthority?.target).toMatchObject({
+            sessionKey: key,
+            sessionId: "session-1",
+          });
+          sessionAccessAuthority?.assertCurrent();
+        } else {
+          expect(sessionAccessAuthority).toBeUndefined();
+        }
+        respond(true, { ok: true });
+      });
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: { type: "req", id: "session-access", method, params },
+        respond,
+        client: test.client,
+        context: test.context,
+        methodRegistry: createGatewayMethodRegistry([
+          createPluginGatewayMethodDescriptor({
+            pluginId: "fixture",
+            name: method,
+            handler,
+            scope: "operator.read",
+            sessionAccess: { mode: "read", optional: true },
+          }),
+        ]),
+        isWebchatConnect: () => false,
+      });
+      expect(handler).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(respond.mock.calls[0]?.[0]).toBe(allowed);
+    },
+  );
+
   it.each(["receipt", "profile selection"])(
     "fences %s expiry without attaching it to retained actor or session lifetime",
     async (kind) => {

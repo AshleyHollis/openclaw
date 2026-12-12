@@ -188,6 +188,13 @@ checks the shared effective session tool policy and an admitted agent run's
 tool limits. Agent callers are bound to their own conversation. Currently,
 resource tool-policy admission does not support locked model selection.
 
+For a read method, use `scope: "operator.read"` with
+`sessionAccess: { mode: "read" }` to admit `operator.sessions.read` on the
+exact Session. A method that also serves a workspace inventory can set
+`optional: true` in its read declaration. Without a `sessionKey`, the router
+requires the broad read scope and supplies no Session authority. Apply the
+caller's workspace and role restrictions before returning unscoped data.
+
 The handler receives `sessionAccessAuthority`. Call `assertCurrent()` before
 and after awaited preparation and immediately before effects. The router closes
 this invocation handle when the handler finishes; it cannot be reused to adopt

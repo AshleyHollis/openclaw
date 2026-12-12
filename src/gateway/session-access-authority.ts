@@ -75,9 +75,7 @@ export class SessionAccessPreparationPendingError extends SessionMutationAuthori
 
 /** Prepare session/profile facts through resident owners; retain the original source authority. */
 export async function prepareGatewaySessionAccessAuthority(request: {
-  policy:
-    | GatewayMethodSessionAccess
-    | (Omit<GatewayMethodSessionAccess, "mode"> & { mode: "read" });
+  policy: GatewayMethodSessionAccess;
   methodOwner?: GatewayMethodOwner;
   pluginRegistry?: PluginRegistry;
   requestParams: unknown;
