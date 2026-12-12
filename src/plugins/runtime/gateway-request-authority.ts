@@ -1,8 +1,10 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { hasOperatorBoundary } from "../../gateway/operator-role-policy.js";
 import {
   GatewayOperatorAccessDeniedError,
   GatewayRequestAuthorityExpiredError,
 } from "../../infra/operator-authority-error.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { withPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 import type {
   GatewayRequestAuthorityV1,
@@ -12,6 +14,7 @@ import type {
 type RequestGuards = {
   assertCurrent(requiredGrantPluginId?: string): void;
   revalidate?: () => Promise<void>;
+  withSessionManagement: NonNullable<GatewayRequestAuthorityV1["withSessionManagement"]>;
 };
 type RequestLease = { current?: RequestGuards };
 
@@ -24,6 +27,16 @@ function bindGuards(lease: RequestLease) {
   };
   return {
     assertCurrent,
+    withSessionManagement<T>(
+      target: Readonly<{ sessionKey: string; sessionId: string }>,
+      use: (assertSessionCurrent: () => void) => T,
+    ) {
+      const current = lease.current;
+      if (!current) {
+        throw new GatewayRequestAuthorityExpiredError();
+      }
+      return current.withSessionManagement(target, use);
+    },
     async revalidate(requiredGrantPluginId?: string) {
       assertCurrent(requiredGrantPluginId);
       if (lease.current?.revalidate) {
@@ -49,9 +62,52 @@ export async function withPluginGatewayRequestAuthority<T>(
   }
   const attributionProfileId = client.authenticatedUserProfile?.profileId;
   const access = client.internal?.operatorAccessAuthority;
+  const context = scope.context;
+  const config =
+    scope.context?.getCommittedRuntimeConfig?.() ?? scope.context?.getRuntimeConfig?.();
   const lease: RequestLease = {
     current: {
       revalidate: scope.revalidate,
+      async withSessionManagement<T>(
+        { sessionKey, sessionId }: Readonly<{ sessionKey: string; sessionId: string }>,
+        use: (assertSessionCurrent: () => void) => T,
+      ): Promise<Awaited<T>> {
+        const assertCurrent = () => {
+          if (!lease.current) {
+            throw new GatewayRequestAuthorityExpiredError();
+          }
+          lease.current.assertCurrent();
+          if (!operatorScopeSatisfied("operator.write", client.connect.scopes ?? [])) {
+            throw new GatewayOperatorAccessDeniedError();
+          }
+        };
+        assertCurrent();
+        if (!context || !sessionKey || !sessionId) {
+          throw new GatewayOperatorAccessDeniedError();
+        }
+        const { prepareGatewaySessionAccessAuthority } =
+          await import("../../gateway/session-access-authority.js");
+        const { authority } = await prepareGatewaySessionAccessAuthority({
+          policy: { mode: "write" },
+          requestParams: { sessionKey },
+          client,
+          context,
+          ownSessionOnly: false,
+          assertInvocationCurrent: assertCurrent,
+        });
+        try {
+          if (
+            authority.target.sessionKey !== sessionKey ||
+            authority.target.sessionId !== sessionId
+          ) {
+            throw new GatewayOperatorAccessDeniedError();
+          }
+          authority.assertCurrent();
+          return await use(authority.assertCurrent);
+        } finally {
+          authority.release();
+        }
+      },
       assertCurrent(requiredGrantPluginId) {
         if (
           client.invalidated ||
@@ -79,6 +135,7 @@ export async function withPluginGatewayRequestAuthority<T>(
         ? admission.personProfileId
         : undefined,
     requiredGrantPluginId: access?.requiredPolicyPlugin,
+    ...(config ? { requiresSessionReadTarget: hasOperatorBoundary(client, config) } : {}),
     ...bindGuards(lease),
   });
   try {

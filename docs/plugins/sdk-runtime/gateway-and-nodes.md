@@ -115,6 +115,10 @@ It returns the scopes admitted for that request, an optional client IP, and the
 plugin ID of any access grant explicitly required by the caller's role.
 `personProfileId` identifies an authenticated individual. Use `attributionProfileId`
 for display. Shared credentials can carry Gateway owner attribution.
+When `requiresSessionReadTarget` is true, session-derived reads require an
+admitted native Session target. Use it to withhold unscoped inventories and
+summaries from roles with a Session boundary. A false value does not replace
+the scopes or a resource's own access checks.
 
 The Gateway authenticates the request once. `authority.assertCurrent()` checks
 the admitted handler's lifetime and identity. Credential rotation and ordinary
@@ -184,10 +188,24 @@ checks the shared effective session tool policy and an admitted agent run's
 tool limits. Agent callers are bound to their own conversation. Currently,
 resource tool-policy admission does not support locked model selection.
 
+For a read method, use `scope: "operator.read"` with
+`sessionAccess: { mode: "read" }` to admit `operator.sessions.read` on the
+exact Session. A method that also serves a workspace inventory can set
+`optional: true` in its read declaration. Without a `sessionKey`, the router
+requires the broad read scope and supplies no Session authority. Apply the
+caller's workspace and role restrictions before returning unscoped data.
+
 The handler receives `sessionAccessAuthority`. Call `assertCurrent()` before
 and after awaited preparation and immediately before effects. The router closes
 this invocation handle when the handler finishes; it cannot be reused to adopt
 new resources afterward.
+
+When an authenticated write handler resolves the Session from a durable record
+instead of request parameters, use the request authority's
+`withSessionManagement({ sessionKey, sessionId }, use)` callback. The callback
+receives the native management guard for that exact Session. Check that guard
+at the actual commit. The router keeps management access independent of Chat
+send policy and releases the borrowed grant when the callback finishes.
 
 Use `retain()` during the handler to obtain an original-person access borrow
 with `signal`, `assertCurrent()` and `release()`, for example for an interactive

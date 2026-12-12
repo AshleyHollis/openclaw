@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
+import { GatewayRequestAuthorityExpiredError } from "../infra/operator-authority-error.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { createPluginRequesterModels } from "../plugins/requester-models.js";
 import type { OpenClawPluginToolContext } from "../plugins/tool-types.js";
@@ -11,6 +12,7 @@ import {
   bindOperatorModelExecution,
   type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
+import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
@@ -44,6 +46,18 @@ export function preparePluginToolExecutionCapabilities(params: {
         .containerPath
     : sandbox?.containerWorkdir;
   const authority = params.authority;
+  const { sessionKey, sessionId } = params;
+  const requester = sessionKey ? readWebchatMcpRequester({ sessionKey }) : undefined;
+  const profileId = requester?.admittedConversationReader;
+  const conversationIdentity =
+    profileId &&
+    sessionKey &&
+    sessionId &&
+    requester?.sessionId === sessionId &&
+    authority?.canonicalIdentity?.profileId === profileId &&
+    authority.grant.currentConversationRead
+      ? Object.freeze({ profileId, sessionKey, sessionId })
+      : undefined;
   const hostRoot = authority
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
     : null;
@@ -80,6 +94,20 @@ export function preparePluginToolExecutionCapabilities(params: {
   const resultBudget = resolveToolResultBudget(params.modelContextWindowTokens);
   return (assertInvocationCurrent, pluginSignal) => ({
     runtimeContext: {
+      ...(conversationIdentity && requester
+        ? {
+            readCurrentConversationIdentity() {
+              assertInvocationCurrent();
+              params.signal?.throwIfAborted();
+              authority?.signal?.throwIfAborted();
+              pluginSignal?.throwIfAborted();
+              if (readWebchatMcpRequester({ sessionKey }) !== requester) {
+                throw new GatewayRequestAuthorityExpiredError();
+              }
+              return conversationIdentity;
+            },
+          }
+        : {}),
       models: authority
         ? createPluginRequesterModels({
             ...params,

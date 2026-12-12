@@ -16,10 +16,17 @@ export type GatewayRequestAuthorityV1 = Readonly<{
   attributionProfileId?: string;
   /** Present only for an individually authenticated operator. */
   personProfileId?: string;
+  /** When true, data derived from sessions must be admitted for a specific target. */
+  requiresSessionReadTarget?: boolean;
   /** Policy explicitly required by the admitted role and matched by its original grant. */
   requiredGrantPluginId?: string;
   assertCurrent(requiredGrantPluginId?: string): void;
   revalidate(requiredGrantPluginId?: string): Promise<void>;
+  /** Borrow native management authority for a Session resolved inside this handler. */
+  withSessionManagement?<T>(
+    target: Readonly<{ sessionKey: string; sessionId: string }>,
+    use: (assertCurrent: () => void) => T,
+  ): Promise<Awaited<T>>;
 }>;
 
 export type PluginRuntimeGatewayRequestScope = {

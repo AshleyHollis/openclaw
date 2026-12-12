@@ -38,12 +38,14 @@ function normalizeDescriptor(input: GatewayMethodDescriptorInput): GatewayMethod
   const profileAccess =
     input.profileAccess ??
     (input.sessionAccess || input.owner.kind !== "core" ? "required" : "independent");
+  const sessionAccessScope =
+    input.sessionAccess?.mode === "read" ? "operator.read" : "operator.write";
   if (
     input.sessionAccess &&
-    (normalizedScope !== "operator.write" || profileAccess === "independent")
+    (normalizedScope !== sessionAccessScope || profileAccess === "independent")
   ) {
     throw new Error(
-      `session-scoped gateway methods require operator.write and an authenticated profile: ${name}`,
+      `session-scoped gateway methods require ${sessionAccessScope} and an authenticated profile: ${name}`,
     );
   }
   if (

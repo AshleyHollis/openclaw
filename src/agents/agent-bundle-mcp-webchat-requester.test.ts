@@ -22,6 +22,7 @@ import { requesterMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { withMcpOAuthTempHome } from "./mcp-oauth.test-harness.js";
 import { prepareOperatorModelPolicy } from "./operator-model-policy.js";
+import { preparePluginToolExecutionCapabilities } from "./plugin-tool-execution.js";
 import { closeProviderTransportDispatcherPool } from "./provider-transport-dispatcher-pool.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
@@ -81,16 +82,18 @@ async function withTurn<T>(
       senderId?: string;
       replyOperation?: ReturnType<typeof createReplyOperation>;
     };
+    authority: ReturnType<typeof createTestOperatorAuthority>;
     stop: () => void;
   }) => Promise<T>,
   turnKind: "visible" | "queued_followup" = "visible",
   stampRequester = true,
+  options: { scopes?: string[]; publicTranscript?: boolean } = {},
 ) {
   const stop = new AbortController();
   const authority = createTestOperatorAuthority({
     profileId,
     canonicalIdentity: { profileId },
-    scopes: ["operator.read", "operator.write"],
+    scopes: options.scopes ?? ["operator.read", "operator.write"],
     gatewayAccessGrant: null,
     modelPolicy: prepareOperatorModelPolicy({ cfg: {}, policy: {} }),
   });
@@ -100,7 +103,14 @@ async function withTurn<T>(
       senderId: undefined,
       abortSignal: stop.signal,
       messageChannel: "webchat",
-      gatewayUiCommandTarget: { connId: `${profileId}-connection`, profileId },
+      gatewayUiCommandTarget: {
+        connId: `${profileId}-connection`,
+        profileId,
+        transcriptAudience: {
+          sessionId: attempt.sessionId,
+          public: options.publicTranscript ?? false,
+        },
+      },
     };
     // Real chat.send owns a visible reply before its native backend is selected.
     const operation = createReplyOperation({
@@ -132,6 +142,7 @@ async function withTurn<T>(
         async (prepared) =>
           run({
             turn: prepared,
+            authority,
             stop: () => stop.abort(),
           }),
       );
@@ -294,6 +305,72 @@ it("does not lend a captured personal credential to another session or run", asy
     },
     "visible",
     false,
+  );
+});
+
+it("gives V2 plugins only the direct operator's exact current Conversation read identity", async () => {
+  const profileId = "ada-profile";
+  await withTurn(profileId, async ({ turn, authority, stop }) => {
+    const { sessionKey, sessionId } = turn;
+    const readIdentity = preparePluginToolExecutionCapabilities({
+      authority,
+      sessionId,
+      sessionKey,
+      signal: turn.abortSignal,
+    })(() => {}).runtimeContext?.readCurrentConversationIdentity;
+    expect(readIdentity?.()).toEqual({ profileId, sessionId, sessionKey });
+    const differentSession = preparePluginToolExecutionCapabilities({
+      authority,
+      sessionId: "foreign-session",
+      sessionKey,
+    })(() => {});
+    expect(differentSession.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    steerAsGrace(turn.replyOperation);
+    expect(readIdentity?.()).toEqual({ profileId, sessionId, sessionKey });
+    stop();
+    expect(readIdentity).toThrow();
+  });
+  await withTurn(
+    profileId,
+    async ({ turn, authority }) => {
+      const { sessionKey, sessionId } = turn;
+      expect(
+        preparePluginToolExecutionCapabilities({ authority, sessionId, sessionKey })(() => {})
+          .runtimeContext?.readCurrentConversationIdentity,
+      ).toBeUndefined();
+    },
+    "visible",
+    false,
+  );
+  await withTurn(
+    profileId,
+    async ({ turn, authority }) => {
+      const { sessionKey, sessionId } = turn;
+      const approvalsOnly = preparePluginToolExecutionCapabilities({
+        authority,
+        sessionId,
+        sessionKey,
+      })(() => {});
+      expect(approvalsOnly.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    },
+    "visible",
+    true,
+    { scopes: ["operator.approvals"] },
+  );
+  await withTurn(
+    profileId,
+    async ({ turn, authority }) => {
+      const { sessionKey, sessionId } = turn;
+      const published = preparePluginToolExecutionCapabilities({
+        authority,
+        sessionId,
+        sessionKey,
+      })(() => {});
+      expect(published.runtimeContext?.readCurrentConversationIdentity).toBeUndefined();
+    },
+    "visible",
+    true,
+    { publicTranscript: true },
   );
 });
 
