@@ -22,7 +22,10 @@ import {
   requiresSessionParticipation,
   resolveLeastPrivilegeOperatorScopesForMethod,
 } from "../method-scopes.js";
-import type { GatewayMethodRegistryView } from "../methods/descriptor.js";
+import {
+  resolveGatewayMethodSessionAccess,
+  type GatewayMethodRegistryView,
+} from "../methods/descriptor.js";
 import { isHostPluginApprovalCall } from "../operator-approval-authorization.js";
 import {
   authorizeCurrentOperatorRoleScopes,
@@ -49,15 +52,18 @@ function authorizeGatewayMethodScopes(
   operatorAuthority?: AdmittedRunOperatorAuthority,
 ) {
   const registeredScope = methodRegistry.getScope(method);
+  const sessionPolicy = resolveGatewayMethodSessionAccess(
+    methodRegistry.getSessionAccess?.(method),
+    params,
+  );
+  const sessionScope =
+    sessionPolicy?.mode === "read"
+      ? "operator.sessions.read"
+      : sessionPolicy?.allowOwnSessionScope
+        ? "operator.sessions.write"
+        : resolveSessionMethodScope(method, params);
   let scopeAuth = isOperatorScope(registeredScope)
-    ? authorizeOperatorScopesForRequiredScope(
-        registeredScope,
-        scopes,
-        methodRegistry.getSessionAccess?.(method)?.allowOwnSessionScope
-          ? "operator.sessions.write"
-          : resolveSessionMethodScope(method, params),
-        method,
-      )
+    ? authorizeOperatorScopesForRequiredScope(registeredScope, scopes, sessionScope, method)
     : authorizeOperatorScopesForMethod(method, scopes, params);
   if (!scopeAuth.allowed && isInProcessSessionRun(method, params)) {
     scopeAuth = authorizeOperatorScopesForRequiredScope(

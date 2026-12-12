@@ -480,6 +480,7 @@ export function resolveInProcessGatewayDispatch(
     scopedSystemScopes && sourceScopes
       ? intersectOperatorScopes(sourceScopes, scopedSystemScopes)
       : (scopedSystemScopes ?? sourceScopes);
+  const sessionAccess = context.getGatewayMethodRegistry?.().getSessionAccess?.(method);
   const syntheticScopes = resolveInProcessSyntheticScopes({
     method,
     params,
@@ -487,8 +488,8 @@ export function resolveInProcessGatewayDispatch(
     operatorAuthority: operatorRunAuthority,
     options,
     registeredScope: context.getGatewayMethodRegistry?.().getScope(method),
-    allowOwnSessionScope: context.getGatewayMethodRegistry?.().getSessionAccess?.(method)
-      ?.allowOwnSessionScope,
+    allowOwnSessionScope:
+      sessionAccess?.mode === "write" ? sessionAccess.allowOwnSessionScope : undefined,
     clientScopes: scope?.client?.connect.scopes,
     agentRuntime: Boolean(agentRuntimeIdentity),
   });

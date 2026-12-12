@@ -54,6 +54,7 @@ const loadGatewayPluginRuntime = createLazyRuntimeModule(
 
 function createRuntimeGateway(): PluginRuntime["gateway"] {
   return {
+    sessionReadMethodAdmissionVersion: 1,
     sessionTranscriptSourceAdmissionVersion: SESSION_TRANSCRIPT_GATEWAY_SOURCE_ADMISSION_VERSION,
     authenticatedSessionTranscriptSourceAdmissionVersion:
       SESSION_TRANSCRIPT_GATEWAY_SOURCE_ADMISSION_VERSION,

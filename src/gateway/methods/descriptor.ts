@@ -36,13 +36,26 @@ export type GatewayMethodOwner =
 type GatewayMethodStartupAvailability = "available" | "unavailable-until-sidecars";
 export type GatewayMethodProfileAccess = "independent" | "required";
 
-/** A plugin operation addresses one existing session through the shared participation policy. */
-export type GatewayMethodSessionAccess = {
-  mode: "write";
-  allowOwnSessionScope?: boolean;
+/** A plugin operation addresses one existing session through native sharing policy. */
+export type GatewayMethodSessionAccess = (
+  | { mode: "read"; optional?: boolean }
+  | { mode: "write"; allowOwnSessionScope?: boolean }
+) & {
   /** Reuse the complete effective session tool policy for this capability. */
   requiredTool?: string;
 };
+
+export function resolveGatewayMethodSessionAccess(
+  policy: GatewayMethodSessionAccess | undefined,
+  params: unknown,
+): GatewayMethodSessionAccess | undefined {
+  if (policy?.mode === "read" && policy.optional) {
+    return params && typeof params === "object" && Object.hasOwn(params, "sessionKey")
+      ? policy
+      : undefined;
+  }
+  return policy;
+}
 
 export type GatewayMethodHandler = (opts: never) => unknown;
 

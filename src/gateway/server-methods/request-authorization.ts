@@ -22,7 +22,10 @@ import {
   readAgentDatabaseReadAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
 import type { ExpectedProfileBinding } from "../expected-profile.js";
-import type { GatewayMethodRegistryView } from "../methods/descriptor.js";
+import {
+  resolveGatewayMethodSessionAccess,
+  type GatewayMethodRegistryView,
+} from "../methods/descriptor.js";
 import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import {
@@ -348,7 +351,10 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       }
       params.expectedProfileBinding?.assertCurrent();
     }
-    const sessionPolicy = params.methodRegistry.getSessionAccess?.(params.method);
+    const sessionPolicy = resolveGatewayMethodSessionAccess(
+      params.methodRegistry.getSessionAccess?.(params.method),
+      params.requestParams,
+    );
     if (params.consumeSessionTurn && (params.method !== "chat.send" || sessionPolicy)) {
       throw new Error("Session turn consumers require core chat.send admission");
     }
