@@ -74,6 +74,7 @@ export function resolveSessionToolPolicyDigest(
   agentId: string,
   participationCeiling?: ParticipationCeiling,
   toolBindings?: Readonly<Record<string, unknown>>,
+  currentConversationRead = false,
 ) {
   const scribe = toolBindings?.knowledge_scribe;
   return sha256Hex(
@@ -87,6 +88,9 @@ export function resolveSessionToolPolicyDigest(
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
       isKnowledgeScribeScope(scribe) ? scribe : null,
+      // A first send can precede a persisted private session. Retire its listing on
+      // grant or loss of read access without checkpointing a principal or session ID.
+      { currentConversationRead },
       // Hard participation ceilings must not revive the creator's pinned tools or
       // leave the next creator turn pinned to a participant's narrower inventory.
       ...(participationCeiling

@@ -1005,6 +1005,28 @@ describe("session tool surface", () => {
     },
   );
 
+  it.each([false, true])(
+    "rebuilds the listing when exact Conversation read eligibility changes (restored=%s)",
+    async (restored) => {
+      const entries: SessionEntry[] = [];
+      for (const eligible of [false, true, false]) {
+        const policy = resolveSessionToolPolicyDigest({}, "main", undefined, undefined, eligible);
+        const offered = eligible ? ["preview", "private_lookup"] : ["preview"];
+        const listed = surface(
+          offered.map((name) => tool(name)),
+          entries,
+          routeKey,
+          policy,
+        );
+        expect(names(listed)).toEqual(offered);
+        await persist(entries);
+        if (restored) {
+          fixture.reload();
+        }
+      }
+    },
+  );
+
   it("drops pinned tools when the tool policy changes", () => {
     surface([tool("read"), tool("exec")]);
     expect(surface([tool("read")], [], routeKey, "policy-b").map((entry) => entry.name)).toEqual([

@@ -6,6 +6,7 @@ import {
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
+import { resolveCurrentConversationReader } from "../../agent-bundle-mcp-webchat-requester.js";
 import { createAnthropicPayloadLogger } from "../../anthropic-payload-log.js";
 import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
@@ -264,11 +265,19 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
+  const authority = readRunOperatorAuthority(attempt);
   const toolPolicyDigest = resolveSessionToolPolicyDigest(
     attempt.config,
     sessionAgentId,
-    readRunOperatorAuthority(attempt)?.participationCeiling,
+    authority?.participationCeiling,
     attempt.toolBindings,
+    Boolean(
+      resolveCurrentConversationReader({
+        sessionKey: attempt.sessionKey,
+        sessionId: attempt.sessionId,
+        authority,
+      }),
+    ),
   );
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(
