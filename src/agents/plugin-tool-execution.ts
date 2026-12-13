@@ -26,6 +26,25 @@ export type PluginToolExecutionCapabilities = Pick<
   "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
+/** The listing and the plugin invocation must agree on the admitted private Conversation. */
+export function resolveCurrentConversationReader(params: {
+  sessionKey?: string;
+  sessionId?: string;
+  authority?: AdmittedRunOperatorAuthority;
+}) {
+  const { sessionKey, sessionId, authority } = params;
+  const requester = sessionKey ? readWebchatMcpRequester({ sessionKey }) : undefined;
+  const profileId = requester?.admittedConversationReader;
+  return profileId &&
+    sessionKey &&
+    sessionId &&
+    requester.sessionId === sessionId &&
+    authority?.canonicalIdentity?.profileId === profileId &&
+    authority.grant.currentConversationRead
+    ? { requester, identity: Object.freeze({ profileId, sessionKey, sessionId }) }
+    : undefined;
+}
+
 /** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
 export function preparePluginToolExecutionCapabilities(params: {
   sandbox?: SandboxContext | null;
@@ -46,18 +65,7 @@ export function preparePluginToolExecutionCapabilities(params: {
         .containerPath
     : sandbox?.containerWorkdir;
   const authority = params.authority;
-  const { sessionKey, sessionId } = params;
-  const requester = sessionKey ? readWebchatMcpRequester({ sessionKey }) : undefined;
-  const profileId = requester?.admittedConversationReader;
-  const conversationIdentity =
-    profileId &&
-    sessionKey &&
-    sessionId &&
-    requester?.sessionId === sessionId &&
-    authority?.canonicalIdentity?.profileId === profileId &&
-    authority.grant.currentConversationRead
-      ? Object.freeze({ profileId, sessionKey, sessionId })
-      : undefined;
+  const reader = resolveCurrentConversationReader(params);
   const hostRoot = authority
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
     : null;
@@ -94,17 +102,17 @@ export function preparePluginToolExecutionCapabilities(params: {
   const resultBudget = resolveToolResultBudget(params.modelContextWindowTokens);
   return (assertInvocationCurrent, pluginSignal) => ({
     runtimeContext: {
-      ...(conversationIdentity && requester
+      ...(reader
         ? {
             readCurrentConversationIdentity() {
               assertInvocationCurrent();
               params.signal?.throwIfAborted();
               authority?.signal?.throwIfAborted();
               pluginSignal?.throwIfAborted();
-              if (readWebchatMcpRequester({ sessionKey }) !== requester) {
+              if (readWebchatMcpRequester(reader.identity) !== reader.requester) {
                 throw new GatewayRequestAuthorityExpiredError();
               }
-              return conversationIdentity;
+              return reader.identity;
             },
           }
         : {}),

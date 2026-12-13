@@ -11,6 +11,7 @@ import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { getOpenClawSystemUpdateKind } from "../../internal-runtime-context.js";
+import { resolveCurrentConversationReader } from "../../plugin-tool-execution.js";
 import type { AgentSession } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
@@ -264,11 +265,19 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   if (usesSystemPromptSeries) {
     beginSessionSystemPrompt(sessionPromptState);
   }
+  const authority = readRunOperatorAuthority(attempt);
   const toolPolicyDigest = resolveSessionToolPolicyDigest(
     attempt.config,
     sessionAgentId,
-    readRunOperatorAuthority(attempt)?.participationCeiling,
+    authority?.participationCeiling,
     attempt.toolBindings,
+    Boolean(
+      resolveCurrentConversationReader({
+        sessionKey: attempt.sessionKey,
+        sessionId: attempt.sessionId,
+        authority,
+      }),
+    ),
   );
   if (usesSystemPromptSeries) {
     const changed = await input.toolCatalog.installToolListingPin(

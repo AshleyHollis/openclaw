@@ -750,7 +750,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         agentId: "main",
         sessionKey: "agent:main:context-propagation",
         sessionId: "context-propagation",
-        storePath: "/state/openclaw-agent.sqlite",
+        storePath: path.resolve("/state/openclaw-agent.sqlite"),
         env: { OPENCLAW_STATE_DIR: "/state" },
       };
       const reader: SessionEntryCohortReader = {
