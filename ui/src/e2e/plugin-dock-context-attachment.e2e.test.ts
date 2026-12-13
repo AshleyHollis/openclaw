@@ -41,6 +41,64 @@ const gatewayOptions = {
 };
 
 suite.define(() => {
+  it("keeps the draft unsent while a dock reference loads", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, gatewayOptions);
+      const sessionKey = "agent:main:card";
+      await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
+        route.fulfill({ contentType: "text/javascript", body: pluginModule(sessionKey) }),
+      );
+      const release = Promise.withResolvers<void>();
+      await page.route("**/assets/chat-work-context-attachment-*.js", async (route) => {
+        await release.promise;
+        await route.continue();
+      });
+      const dock = page.locator("openclaw-assistant-panel");
+      const input = dock.locator(".agent-chat__input textarea").first();
+      try {
+        await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
+        await Promise.all([
+          page.waitForRequest("**/assets/chat-work-context-attachment-*.js"),
+          page.getByRole("button", { name: "Open card", exact: true }).click(),
+        ]);
+        await input.fill("OK");
+        await input.press("Enter");
+        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      } finally {
+        release.resolve();
+      }
+      await dock.locator(".chat-attachment-thumb", { hasText: card.title }).waitFor();
+      // While Send is unavailable, plain Enter stays a textarea newline.
+      expect(await input.inputValue()).toBe("OK\n");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await input.press("Enter");
+      const first = await gateway.waitForRequest("chat.send");
+      expect(first.params).toMatchObject({ sessionKey, message: "OK", workContext: card });
+    });
+  });
+
+  it("retains the draft and blocks sending if the dock reference cannot load", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
+      const gateway = await installMockGateway(page, gatewayOptions);
+      await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
+        route.fulfill({ contentType: "text/javascript", body: pluginModule("agent:main:card") }),
+      );
+      await page.route("**/assets/chat-work-context-attachment-*.js", (route) => route.abort());
+      await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
+      await page.getByRole("button", { name: "Open card", exact: true }).click();
+      const dock = page.locator("openclaw-assistant-panel");
+      await dock
+        .getByText("Reference failed. Reload and reopen chat.", { exact: true })
+        .first()
+        .waitFor();
+      const input = dock.locator(".agent-chat__input textarea").first();
+      await input.fill("Keep me");
+      await input.press("Enter");
+      expect(await input.inputValue()).toBe("Keep me\n");
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+    });
+  });
+
   it("attaches a plugin reference to the dock composer for one accepted send", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {

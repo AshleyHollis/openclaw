@@ -95,6 +95,7 @@ export type ChatPaneInputChanges = {
 export abstract class ChatPaneStateOwner {
   protected readonly mobileScrollFades = createMobileSheetScrollFades();
   readonly presentation = {
+    failedWorkContext: undefined as ChatWorkContext | undefined,
     active: false,
     presented: true,
     visuallyPresented: true,

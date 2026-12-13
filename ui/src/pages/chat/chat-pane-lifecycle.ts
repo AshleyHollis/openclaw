@@ -231,6 +231,13 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     });
   }
 
+  protected get workContextAttachmentFailed(): boolean {
+    return (
+      this.workContextAttachment !== undefined &&
+      this.presentation.failedWorkContext === this.workContextAttachment
+    );
+  }
+
   /** Each supplied reference joins the composer once; sending or removing it consumes it.
    * It waits for composer custody and the saved draft so neither replaces it or is replaced. */
   protected adoptWorkContextAttachment(): void {
@@ -241,26 +248,46 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       !state ||
       !this.selected ||
       !this.presented ||
+      this.workContextAttachmentFailed ||
       adoptedWorkContextAttachments.has(context)
     ) {
       return;
     }
     adoptedWorkContextAttachments.add(context);
+    // Reserve a pending attachment before either await. This is not a user edit:
+    // the saved draft must still be allowed to restore.
+    const reads = this.chatState.attachmentReads;
+    const signal = reads.readSignal;
+    reads.updatePending(signal, 1);
     void (async () => {
-      await this.chatState.composerPersistence.restoring;
-      const { createChatWorkContextAttachment } =
-        await import("./components/chat-work-context-attachment.ts");
-      if (this.state !== state || this.workContextAttachment !== context) {
+      const current = () =>
+        !signal.aborted &&
+        this.chatState.attachmentReads === reads &&
+        this.state === state &&
+        this.workContextAttachment === context;
+      try {
+        await this.chatState.composerPersistence.restoring;
+        const { createChatWorkContextAttachment } =
+          await import("./components/chat-work-context-attachment.ts");
+        if (!current()) {
+          adoptedWorkContextAttachments.delete(context);
+          return;
+        }
+        this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
+        this.chatState
+          .attachmentInputProps(state)
+          .onAttachmentsChange([
+            ...state.chatAttachments.filter((attachment) => !attachment.workContext),
+            createChatWorkContextAttachment(context),
+          ]);
+      } catch {
+        if (current()) {
+          this.presentation.failedWorkContext = context;
+        }
         adoptedWorkContextAttachments.delete(context);
-        return;
+      } finally {
+        reads.updatePending(signal, -1);
       }
-      this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
-      this.chatState
-        .attachmentInputProps(state)
-        .onAttachmentsChange([
-          ...state.chatAttachments.filter((attachment) => !attachment.workContext),
-          createChatWorkContextAttachment(context),
-        ]);
     })();
   }
 

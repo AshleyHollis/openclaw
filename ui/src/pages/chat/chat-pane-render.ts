@@ -312,11 +312,12 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       );
     const composerAvailability = {
       canCompose: composerAccess && available,
-      canSend: composerAccess && available,
+      canSend: composerAccess && available && !this.workContextAttachmentFailed,
       modelRequiredReason: catalog || suggestionViewer ? undefined : requiredReason,
       disabledReason:
         catalogReason?.text ??
         (!composerAccess ? t("chat.sessionSharing.scopeReadOnlyNotice") : null) ??
+        (this.workContextAttachmentFailed ? t("chat.composer.referenceFailed") : null) ??
         disabledReason ??
         placementComposer.busyMessage ??
         (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction
