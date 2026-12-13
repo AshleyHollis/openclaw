@@ -15,25 +15,6 @@ export function readWebchatMcpRequester(run: {
   return caller?.sessionKey === run.sessionKey ? caller?.webchatMcpRequester : undefined;
 }
 
-/** The listing and the plugin invocation must agree on the admitted private Conversation. */
-export function resolveCurrentConversationReader(params: {
-  sessionKey?: string;
-  sessionId?: string;
-  authority?: AdmittedRunOperatorAuthority;
-}) {
-  const { sessionKey, sessionId, authority } = params;
-  const requester = sessionKey ? readWebchatMcpRequester({ sessionKey }) : undefined;
-  const profileId = requester?.admittedConversationReader;
-  return profileId &&
-    sessionKey &&
-    sessionId &&
-    requester.sessionId === sessionId &&
-    authority?.canonicalIdentity?.profileId === profileId &&
-    authority.grant.currentConversationRead
-    ? { requester, identity: Object.freeze({ profileId, sessionKey, sessionId }) }
-    : undefined;
-}
-
 /** Only the host's prepared tool-authority scope can supply these admission facts. */
 export function captureRunMcpRequester(params: {
   sessionId: string;

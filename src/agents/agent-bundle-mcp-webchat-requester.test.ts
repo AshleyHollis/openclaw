@@ -79,6 +79,7 @@ async function withTurn<T>(
   profileId: string,
   run: (context: {
     turn: Omit<typeof attempt, "senderId"> & {
+      abortSignal: AbortSignal;
       senderId?: string;
       replyOperation?: ReturnType<typeof createReplyOperation>;
     };

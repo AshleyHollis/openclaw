@@ -12,10 +12,7 @@ import {
   bindOperatorModelExecution,
   type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
-import {
-  readWebchatMcpRequester,
-  resolveCurrentConversationReader,
-} from "./agent-bundle-mcp-webchat-requester.js";
+import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
@@ -28,6 +25,25 @@ export type PluginToolExecutionCapabilities = Pick<
   OpenClawPluginToolContext<2>,
   "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
+
+/** The listing and the plugin invocation must agree on the admitted private Conversation. */
+export function resolveCurrentConversationReader(params: {
+  sessionKey?: string;
+  sessionId?: string;
+  authority?: AdmittedRunOperatorAuthority;
+}) {
+  const { sessionKey, sessionId, authority } = params;
+  const requester = sessionKey ? readWebchatMcpRequester({ sessionKey }) : undefined;
+  const profileId = requester?.admittedConversationReader;
+  return profileId &&
+    sessionKey &&
+    sessionId &&
+    requester.sessionId === sessionId &&
+    authority?.canonicalIdentity?.profileId === profileId &&
+    authority.grant.currentConversationRead
+    ? { requester, identity: Object.freeze({ profileId, sessionKey, sessionId }) }
+    : undefined;
+}
 
 /** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
 export function preparePluginToolExecutionCapabilities(params: {
