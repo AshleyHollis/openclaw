@@ -1,10 +1,9 @@
 import type { JSX } from "@solidjs/web";
-import { createMemo, createSignal, For, lazy, Show, onSettled } from "solid-js";
+import { createMemo, createSignal, For, lazy, Loading, Show, onSettled } from "solid-js";
 import {
   isPluginsHubRoute,
   isRailSectionPin,
   SIDEBAR_NAV_ROUTES,
-  USERS_SECTION_PLUGIN_PAGES,
   sidebarSectionForRoute,
   parseSidebarEntry,
   titleForRoute,
@@ -35,7 +34,6 @@ import {
 } from "./app-sidebar-render.tsx";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 import { personActivityLink, personActivityRouting } from "./person-activity-link.ts";
-import { SidebarViewBoundary } from "./sidebar-view-boundary.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { Popover, type PopoverHandle } from "./solid/popover.tsx";
 import { SessionOwnerAvatar } from "./solid/session-owner-chip.tsx";
@@ -262,18 +260,19 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     return sidebarNavigationDestinations(host);
   });
   const current = (key: string, section: boolean) => {
+    if (key.startsWith("portal:")) {
+      opened();
+      // A pinned portal is current while the Portals page shows it, expanded or in the list.
+      return (
+        host.activeRouteId === "portals" &&
+        new URLSearchParams(window.location.search).get("portal") === key.slice(7)
+      );
+    }
     const items = destinations();
     const item = items.find((candidate) => candidate.key === key);
     return item
       ? navigationItemCurrent(items, item, window.location, section)
       : host.activeRouteId === "plugin" && host.activePluginTabId === key;
-  };
-  const portalCurrent = (key: string) => {
-    opened();
-    return (
-      host.activeRouteId === "portals" &&
-      new URLSearchParams(window.location.search).get("portal") === key
-    );
   };
   // "More" marks where you are when the open page lives in its menu and no rail item marks it,
   // read by the rule each item marks itself with.
@@ -282,9 +281,9 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
     const route = host.activeRouteId;
     const pluginPage = host.activePluginTabId;
     const menuRoute = route && isPluginsHubRoute(route) ? "plugins" : route;
-    const inMenu = pluginPage
-      ? !USERS_SECTION_PLUGIN_PAGES.has(pluginPage)
-      : menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute);
+    const inMenu =
+      Boolean(pluginPage) ||
+      (menuRoute !== "sessions" && SIDEBAR_NAV_ROUTES.some((entry) => entry === menuRoute));
     if (!inMenu) {
       return false;
     }
@@ -294,7 +293,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
         return isSidebarRouteActive(route, entry.route);
       }
       if (entry?.type === "portal") {
-        return portalCurrent(entry.key);
+        return current(key, false);
       }
       if (entry?.type !== "plugin") {
         return false;
@@ -315,8 +314,7 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
   });
   const standsForSection = (key: string) =>
     !openChildren().some((child) => child.parentKey === key);
-  const renderPin = (key: string) =>
-    renderRailPin(host, key, zone, standsForSection, current, portalCurrent);
+  const renderPin = (key: string) => renderRailPin(host, key, zone, standsForSection, current);
   return [
     <nav
       ref={elementRef((element: HTMLElement) => attachRailPeek(host, element))}
@@ -385,19 +383,18 @@ export function renderSidebarRail(host: AppSidebarRenderHost): JSX.Element {
       onOpenChange={setPagesMenuOpen}
       ref={(handle) => (pagesMenu = handle)}
     >
-      <SidebarViewBoundary fallback={<span aria-hidden="true" />}>
+      <Loading>
         <SidebarPagesMenu
           host={host}
           destinations={destinations()}
           openChild={openChildren()[0]}
           current={current}
-          portalCurrent={portalCurrent}
           onNavigate={(entry) => {
             pagesMenu?.hide();
             revealDestination(entry);
           }}
         />
-      </SidebarViewBoundary>
+      </Loading>
     </Popover>,
   ];
 }
@@ -408,7 +405,6 @@ function renderRailPin(
   zone: () => SidebarZone,
   standsForSection: (key: string) => boolean,
   isCurrent: (key: string, section: boolean) => boolean,
-  portalCurrent: (key: string) => boolean,
 ): JSX.Element {
   const entry = parseSidebarEntry(serialized)!;
   const session = () => (entry.type === "session" ? zone().sessionRows.get(entry.key) : undefined);
@@ -480,14 +476,14 @@ function renderRailPin(
     ) : entry.type === "route" ? (
       host.sidebarMenus.renderRoute(entry.route, host, triggerRef, { rail: true })
     ) : entry.type === "portal" ? (
-      <SidebarViewBoundary fallback={<span aria-hidden="true" />}>
+      <Loading>
         <PortalPinLink
           host={host}
           portalKey={entry.key}
-          current={portalCurrent(entry.key)}
+          current={isCurrent(serialized, false)}
           triggerRef={triggerRef}
         />
-      </SidebarViewBoundary>
+      </Loading>
     ) : entry.type === "plugin" ? (
       renderAppSidebarPluginEntry(
         host,

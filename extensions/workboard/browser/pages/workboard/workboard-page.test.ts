@@ -124,6 +124,9 @@ it("opens only the exact Workboard card and tenant supplied by a native page lin
   expect(page.container.querySelector(".workboard-detail h2")?.textContent).toContain(
     "Fictional linked card",
   );
+  page.navigate("default", { cardId: "linked-card", tenant: "other" });
+  await afterWorkboardUpdate(() => expect(page.workboard.state.detailCardId).toBeNull());
+  expect(page.container.querySelector(".workboard-detail h2")).toBeNull();
 });
 
 it("keeps scope writer recoverable after the roster shrinks to one agent", async () => {

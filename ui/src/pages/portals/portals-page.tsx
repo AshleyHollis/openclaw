@@ -170,8 +170,6 @@ function PortalPreview(props: {
 }) {
   const state = () => props.model.state();
   const embedded = () => props.model.presentation().embedded;
-  const closeDisabled = () =>
-    !state().canClosePortal || state().closingPortalIds.has(props.portal.id);
   const desktop = () => embedded() && !props.mobile;
   const menuId = createUniqueId();
   let originLabel: HTMLSpanElement | undefined;
@@ -192,6 +190,8 @@ function PortalPreview(props: {
   });
   const portalUrl = () => props.portal.url ?? "";
   const previewError = () => state().error ?? state().closeFailures.get(props.portal.id);
+  const closeDisabled = () =>
+    !state().canClosePortal || state().closingPortalIds.has(props.portal.id);
   const origin = () => new URL(props.portal.publicUrl).origin;
   const canLaunch = () => Boolean(props.portal.tokenQuery && portalUrl());
   const displayUrl = () => {

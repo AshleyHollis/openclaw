@@ -479,12 +479,12 @@ export function createPortals(
     });
   }
 
-  async function loadPortals(refreshAfterMutation = false): Promise<void> {
+  async function loadPortals(afterClose = false): Promise<void> {
     if (
       state.pendingEnvironmentId ||
       !state.canReadPortalState ||
       !state.portalListSupported ||
-      (state.loading && !refreshAfterMutation) ||
+      (state.loading && !afterClose) ||
       (presentation().embedded && !presentation().presented)
     ) {
       return;
@@ -493,9 +493,11 @@ export function createPortals(
     if (!scope) {
       return;
     }
-    // Close and reopen must read a list sampled after the mutation.
+    // A successful close needs a list sampled after it, even if an older list is in flight.
     const completion = Promise.withResolvers<void>();
-    const read = { result: Promise.race([completion.promise, listLifetime.promise]) };
+    const read = {
+      result: Promise.race([completion.promise, listLifetime.promise]),
+    };
     state.listRead = read;
     const isCurrent = () => lifecycle.isCurrent(scope) && state.listRead === read;
     state.loading = true;
@@ -509,7 +511,9 @@ export function createPortals(
       }
     } catch (error) {
       if (isCurrent() && state.portalListSupported) {
-        state.error = t("portalsPage.loadFailed", { error: formatUiError(error) });
+        state.error = t("portalsPage.loadFailed", {
+          error: formatUiError(error),
+        });
         state.loaded = true;
       }
     } finally {
