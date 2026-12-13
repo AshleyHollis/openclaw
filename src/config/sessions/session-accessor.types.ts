@@ -569,6 +569,8 @@ export type SessionAbortTargetContext = {
 
 export type SessionAbortTargetIdentity = SessionAbortTargetContext & {
   sessionId?: string;
+  /** Physical store selected by the session reader, when an entry was found. */
+  storePath?: string;
 };
 
 export type SessionAbortTargetResult = SessionAbortTargetIdentity & {

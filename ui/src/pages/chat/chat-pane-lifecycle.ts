@@ -83,6 +83,9 @@ import { subscribeInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { applyChatCacheSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 import { closeSlot } from "./sidebar-layout.ts";
 
+// Hosts pass one object per explicit attach, so a remounted pane never stages it twice.
+const adoptedWorkContextAttachments = new WeakSet<object>();
+
 export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
   protected abstract forkConversation(title?: string): Promise<ChatCommandDispatchResult>;
   private panelActions: { syncLaunch: () => void; flush: () => void } | undefined;
@@ -122,7 +125,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
               presented: this.presented,
               agentId: this.agentId,
               launch: this.mcpAppLaunch,
-              replaceAttachments: this.chatState.attachmentInputProps(state).onAttachmentsChange,
               openFile: (path) => openSessionWorkspaceFile(state, { path }),
               openAppPanel: this.onSidebarPanelOpened,
             }
@@ -141,6 +143,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     if (this.selected && this.presented) {
       this.composerPresentation?.claim();
       this.adoptCreatedComposer();
+      this.adoptWorkContextAttachment();
     }
   }
 
@@ -226,6 +229,66 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       composer: () => getChatComposerState(this.presentationId).composerTextarea,
       updateComplete: this.awaitDomCommit(),
     });
+  }
+
+  protected get workContextAttachmentFailed(): boolean {
+    return (
+      this.workContextAttachment !== undefined &&
+      this.presentation.failedWorkContext === this.workContextAttachment
+    );
+  }
+
+  /** Each supplied reference joins the composer once; sending or removing it consumes it.
+   * It waits for composer custody and the saved draft so neither replaces it or is replaced. */
+  protected adoptWorkContextAttachment(): void {
+    const context = this.workContextAttachment;
+    const state = this.state;
+    if (
+      !context ||
+      !state ||
+      !this.selected ||
+      !this.presented ||
+      this.workContextAttachmentFailed ||
+      adoptedWorkContextAttachments.has(context)
+    ) {
+      return;
+    }
+    adoptedWorkContextAttachments.add(context);
+    // Reserve a pending attachment before either await. This is not a user edit:
+    // the saved draft must still be allowed to restore.
+    const reads = this.chatState.attachmentReads;
+    const signal = reads.readSignal;
+    reads.updatePending(signal, 1);
+    void (async () => {
+      const current = () =>
+        !signal.aborted &&
+        this.chatState.attachmentReads === reads &&
+        this.state === state &&
+        this.workContextAttachment === context;
+      try {
+        await this.chatState.composerPersistence.restoring;
+        const { createChatWorkContextAttachment } =
+          await import("./components/chat-work-context-attachment.ts");
+        if (!current()) {
+          adoptedWorkContextAttachments.delete(context);
+          return;
+        }
+        this.stagedAttachmentGatewayOwner ??= this.context.gateway.snapshot.client;
+        this.chatState
+          .attachmentInputProps(state)
+          .onAttachmentsChange([
+            ...state.chatAttachments.filter((attachment) => !attachment.workContext),
+            createChatWorkContextAttachment(context),
+          ]);
+      } catch {
+        if (current()) {
+          this.presentation.failedWorkContext = context;
+        }
+        adoptedWorkContextAttachments.delete(context);
+      } finally {
+        reads.updatePending(signal, -1);
+      }
+    })();
   }
 
   protected readonly handleDocumentKeydown = (event: KeyboardEvent) => {
@@ -634,6 +697,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     ) {
       this.state.handleChatDraftChange(this.draft, []);
     }
+    this.adoptWorkContextAttachment();
     this.syncSessionReactions();
     this.syncRetainedBoardSession(this.resolveBoardView());
     this.resumeConfirmedRouteWork(changes.routeResolutionPending);
