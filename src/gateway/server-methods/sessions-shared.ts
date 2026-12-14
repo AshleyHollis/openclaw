@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
+import { hasSessionLifecycleProtection } from "../../config/sessions/session-lifecycle-protection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -179,7 +180,14 @@ export function resolveProtectedSessionVisibilityError(
   cfg: OpenClawConfig,
   canonicalKey: string,
   action: "archive" | "snooze",
+  entry?: SessionEntry,
 ): ErrorShape | undefined {
+  if (action === "archive" && hasSessionLifecycleProtection(canonicalKey, entry)) {
+    return errorShape(
+      ErrorCodes.INVALID_REQUEST,
+      "Cannot archive a session with lifecycle protection.",
+    );
+  }
   if (canonicalKey === "unknown") {
     return errorShape(ErrorCodes.INVALID_REQUEST, `Cannot ${action} the unknown session sentinel.`);
   }

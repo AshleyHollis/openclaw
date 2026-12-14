@@ -5,7 +5,9 @@ import * as processControl from "../agents/bash-process-control.js";
 import { getSession, listRunningSessions } from "../agents/bash-process-registry.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { prepareSessionEntryPatch } from "../plugin-sdk/session-store-runtime.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
@@ -16,6 +18,7 @@ import {
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   disposeSessionReadContexts,
@@ -700,6 +703,51 @@ archiveTest(
   },
 );
 
+test("durable lifecycle protection survives reopen and denies archive and delete before drain", async () => {
+  const { sessionKey, sessionId, storePath, read } = await createArchiveSession("protected");
+  const scope = { storePath, sessionKey, preserveActivity: true, requireWriteSuccess: true };
+  const lifecycleProtection = { owner: "fixture", sessionKey, sessionId };
+  const saved = await prepareSessionEntryPatch({
+    ...scope,
+    prepare: () => ({ lifecycleProtection }),
+  });
+  expect(saved?.lifecycleProtection).toEqual(lifecycleProtection);
+  await closeOpenClawAgentDatabaseByPathAsync(
+    resolveSqliteTargetFromSessionStorePath(storePath).path,
+  );
+  expect(read()?.lifecycleProtection).toEqual(lifecycleProtection);
+  expect(await archiveSession(sessionKey, sessionId)).toMatchObject({
+    ok: false,
+    error: {
+      code: "INVALID_REQUEST",
+      message: "Cannot archive a session with lifecycle protection.",
+    },
+  });
+  expect(await directSessionReq("sessions.delete", { key: sessionKey })).toMatchObject({
+    ok: false,
+    error: {
+      code: "INVALID_REQUEST",
+      message: "Cannot delete a session with lifecycle protection.",
+    },
+  });
+  const bypass = await directSessionReq("sessions.patch", {
+    key: sessionKey,
+    archived: true,
+    lifecycleProtection: null,
+  });
+  expect(bypass.ok).toBe(false);
+  expectNoSessionQueueCleanup();
+  expect((await directSessionReq("sessions.reset", { key: sessionKey })).ok).toBe(true);
+  expect(read()).toMatchObject({ lifecycleProtection, sessionId });
+  expect(read()?.archivedAt).toBeUndefined();
+  await prepareSessionEntryPatch({
+    ...scope,
+    prepare: () => ({ lifecycleProtection: undefined }),
+  });
+  expect((await archiveSession(sessionKey, sessionId)).ok).toBe(true);
+  expect(read()?.archivedAt).toBeDefined();
+});
+
 test.each(["main", "global", "unknown"] as const)(
   "sessions.patch rejects %s before cancellation or entry creation",
   async (key) => {
@@ -818,6 +866,30 @@ test("sessions.patchMany isolates a failed archive drain and continues later tar
   expect(loadSessionEntry({ storePath, sessionKey: stuckKey })?.archivedAt).toBeUndefined();
   expectArchived(storePath, idleKey);
 });
+
+archiveTest(
+  "sessions.patch respects lifecycle protection acquired during drain",
+  async (cleanup) => {
+    const session = await activeArchive("archive-protection-race", cleanup);
+    const { sessionKey, sessionId, storePath, active, persistence } = session;
+    const archive = cleanup.track(
+      archiveSession(sessionKey, sessionId, { context: active.context }),
+    );
+    await waitForArchivePhase(active.terminalStarted, archive, cleanup.signal);
+    const lifecycleProtection = { owner: "fixture", sessionKey, sessionId };
+    await prepareSessionEntryPatch({
+      storePath,
+      sessionKey,
+      preserveActivity: true,
+      requireWriteSuccess: true,
+      prepare: () => ({ lifecycleProtection }),
+    });
+    persistence.resolve();
+    expect((await archive).ok).toBe(false);
+    expect(session.read()?.lifecycleProtection).toEqual(lifecycleProtection);
+    expect(session.read()?.archivedAt).toBeUndefined();
+  },
+);
 
 archiveTest(
   "sessions.patch rejects a generation replaced after the exact preparation read",

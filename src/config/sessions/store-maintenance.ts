@@ -12,6 +12,7 @@ import {
 } from "../../sessions/session-key-utils.js";
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
 import type { SessionMaintenanceConfig, SessionMaintenanceMode } from "../types.base.js";
+import { hasSessionLifecycleProtection } from "./session-lifecycle-protection.js";
 import { isPinnableSessionEntry } from "./session-pin-policy.js";
 import {
   getSessionMaintenanceActivityAt,
@@ -448,6 +449,7 @@ function shouldPreserveNonArchivedMaintenanceEntry(params: SessionMaintenanceEnt
     params.entry?.resumeAfterRestart !== undefined ||
     params.entry?.pendingFinalDelivery?.kind === "transport-only" ||
     params.entry?.modelSelectionLocked === true ||
+    hasSessionLifecycleProtection(params.key, params.entry) ||
     params.preserveKeys?.has(params.key) === true ||
     isRecentSessionMaintenanceEntry(params) ||
     isProtectedSessionMaintenanceEntry(params.key, params.entry)

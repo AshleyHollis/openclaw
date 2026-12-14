@@ -424,6 +424,35 @@ it("caps only the oldest eligible activity ties", async () => {
   }
 });
 
+it.each(["age", "cap"] as const)(
+  "honors only exact durable lifecycle protection during %s maintenance",
+  async (mode) => {
+    const { key, set, load, prepare } = createPlannerStore(0, undefined, "bounded");
+    const lifecycleProtection = { owner: "fixture", sessionKey: key("keep"), sessionId: "kept" };
+    set("keep", { sessionId: "kept", lifecycleProtection });
+    set("reused", {
+      sessionId: "replacement",
+      lifecycleProtection: { ...lifecycleProtection, sessionKey: key("reused") },
+    });
+    set("copy", {
+      sessionId: "copy",
+      lifecycleProtection: { ...lifecycleProtection, sessionId: "copy" },
+    });
+    const maintain = await prepare();
+    maintain({
+      maintenanceConfig: {
+        preserveRecentMs: null,
+        pruneAfterMs: mode === "age" ? day : 0,
+        maxEntries: mode === "age" ? 10 : 1,
+      },
+    });
+    expectUnarchived(load("keep"), { lifecycleProtection });
+    const reason = mode === "age" ? "age-retention" : "active-session-cap";
+    expectArchived(load("reused"), reason);
+    expectArchived(load("copy"), reason);
+  },
+);
+
 it.each(["session-key", "session-id"] as const)(
   "preserves aged sessions during a lifecycle mutation and resumes retention afterward (%s)",
   async (identityKind) => {

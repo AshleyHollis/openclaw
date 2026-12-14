@@ -27,6 +27,7 @@ import type { SessionActorStorageBinding } from "../../config/sessions/session-a
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { assertCapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.js";
 import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
+import { hasSessionLifecycleProtection } from "../../config/sessions/session-lifecycle-protection.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { failChatDeliveries } from "../../infra/outbound/delivery-queue-storage.js";
@@ -163,6 +164,7 @@ async function deleteGatewaySessionInScope(
                     [
                       "sessionId",
                       "lifecycleRevision",
+                      "lifecycleProtection",
                       "modelSelectionLocked",
                       "pluginOwnerId",
                       "agentHarnessId",
@@ -260,6 +262,12 @@ async function deleteGatewaySessionInScope(
       return { ok: true, result };
     }
     const resolveEntryError = (entry: SessionEntry | undefined) => {
+      if (hasSessionLifecycleProtection(target.canonicalKey, entry)) {
+        return errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Cannot delete a session with lifecycle protection.",
+        );
+      }
       const deletablePluginOwnedSession =
         normalizeOptionalString(entry?.pluginOwnerId) !== undefined &&
         entry?.agentHarnessId === undefined &&

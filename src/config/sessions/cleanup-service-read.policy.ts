@@ -1,5 +1,6 @@
 import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { hasSessionLifecycleProtection } from "./session-lifecycle-protection.js";
 import { shouldPreserveMaintenanceEntry } from "./store-maintenance.js";
 import type { SessionEntry } from "./types.js";
 
@@ -8,6 +9,9 @@ export function shouldPreserveSessionCleanupEntry(
   sessionKey: string,
   entry: SessionEntry,
 ): boolean {
+  if (hasSessionLifecycleProtection(sessionKey, entry)) {
+    return true;
+  }
   if (
     (entry.modelSelectionLocked === true || entry.archivedAt !== undefined) &&
     shouldPreserveMaintenanceEntry({ key: sessionKey, entry })

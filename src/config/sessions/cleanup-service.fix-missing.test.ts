@@ -229,6 +229,16 @@ it("rolls back the canonical archive when lifecycle deletion fails", async () =>
   expect(archiveRow(sessionId)).toBeUndefined();
 });
 
+it("keeps exact lifecycle protection through missing-history cleanup without a plugin", async () => {
+  const scope = sessionScope(storePath, "empty-protected");
+  const { sessionId, sessionKey } = scope;
+  const lifecycleProtection = { owner: "fixture", sessionKey, sessionId };
+  await replaceSessionEntry(scope, { sessionId, updatedAt: Date.now(), lifecycleProtection });
+  const result = await cleanup();
+  expect(result.appliedSummaries[0]?.missing).toBe(0);
+  expectRetained(scope);
+});
+
 it("keeps a foreign append after worker classification through lifecycle commit", async () => {
   const scope = await seed("worker-classification");
   let classified = 0;
