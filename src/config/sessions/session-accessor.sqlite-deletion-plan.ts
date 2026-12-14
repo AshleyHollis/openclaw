@@ -46,6 +46,7 @@ import {
 import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
+import { hasSessionLifecycleProtection } from "./session-lifecycle-protection.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export function prepareSessionDeletionInDatabase(
@@ -98,7 +99,10 @@ function prepareSessionEntryDeletionInDatabase(
   if (!current) {
     return { kind: "missing" };
   }
-  if (!shouldDeleteSqliteSessionEntryLifecycle(database, current.entry, params)) {
+  if (
+    targetSnapshot.some((row) => hasSessionLifecycleProtection(row.sessionKey, row.entry)) ||
+    !shouldDeleteSqliteSessionEntryLifecycle(database, current.entry, params)
+  ) {
     return { kind: "expected-entry-mismatch" };
   }
   if (current.entry.modelSelectionLocked === true && !allowLockedEntryRemoval) {
@@ -334,6 +338,7 @@ export function readValidatedSessionDeletionTarget(
   const entry = snapshot[0]?.entry;
   if (
     !sqliteLifecycleTargetSnapshotsEqual(validation.preparedTargetSnapshot, snapshot) ||
+    snapshot.some((row) => hasSessionLifecycleProtection(row.sessionKey, row.entry)) ||
     !shouldDeleteSqliteSessionEntryLifecycle(
       database,
       entry,

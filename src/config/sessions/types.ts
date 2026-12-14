@@ -291,6 +291,8 @@ type SessionEntryCore = SessionEntryProvenance &
     incognito?: true;
     /** Opaque owner revision used to reject stale lifecycle mutations. */
     lifecycleRevision?: string;
+    /** Trusted SDK retention claim. Applies only to this exact persisted key and session ID. */
+    lifecycleProtection?: { owner: string; sessionKey: string; sessionId: string };
     /** Current provider precaution; only its acknowledged continuation may start work. */
     providerReview?: import("./provider-review.types.js").SessionProviderReview;
     // archivedAt/pinnedAt mirror the Codex thread-management shape (state DB

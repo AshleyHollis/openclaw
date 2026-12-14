@@ -576,6 +576,25 @@ Each `SessionTranscriptMessageEntry` contains:
 
     Prefer `getSessionEntryAsync(...)`, `getSessionEntryByIdAsync(...)`, `prepareSessionEntryPatch(...)`, or `upsertSessionEntry(...)` for session workflows. These helpers address sessions by agent/session identity so plugins do not depend on the legacy `sessions.json` storage shape. Use `preserveActivity: true` for metadata-only patches that should not refresh session activity, and `replaceEntry: true` only when the callback returns a complete entry and deleted fields must stay deleted. Doctor and migration paths can combine `fallbackEntry`, `skipMaintenance`, and `requireWriteSuccess` for one atomic repair of the underlying store.
 
+    **Durable lifecycle protection (downstream host extension).** A trusted plugin can claim
+    `lifecycleProtection: { owner, sessionKey, sessionId }` on an existing durable session.
+    Use an opaque, nonempty ownership token prefixed by the trusted plugin ID (for
+    example, `plugin-id:revision`) for `owner` and the exact canonical key and current ID.
+    While this pair matches, the host refuses native archive and delete and preserves the
+    row during retention and missing-history cleanup, even after restart without the plugin.
+    Reset remains available. A replacement ID or copied key does not inherit protection.
+    The claim grants no access to the session or its history.
+
+    Use `prepareSessionEntryPatch` with `preserveActivity: true`, `requireWriteSuccess: true`
+    and no fallback. In `prepare`, check the existing row, current ID and any existing claim.
+    Refuse another owner or a mismatched pair. Return the claim to acquire it or
+    `{ lifecycleProtection: undefined }` to release your exact claim. An authorized repair
+    can also clear `archivedAt`, `archivedBy` and `archiveReason` in the same patch.
+    Preparation runs outside the database transaction. The writer compares the snapshot
+    before commit. Check the returned row and fail closed on a missing or changed session.
+    Ownership is cooperative among trusted store writers. Gateway clients cannot set or
+    clear this field through `sessions.patch`.
+
     The deprecated synchronous `listSessionEntries(...)` accepts `projection: "list"` for metadata-only scans. Its default remains `"full"`. The list projection omits saved `skillsSnapshot`, `systemPromptReport`, and `sessionDiffBaseline` payloads; never write a projected entry back as a complete replacement. New asynchronous callers should use the existing metadata-only `listSessionEntriesAsync(...)`.
 
     `listSessionCatalogEntries(...)` from `openclaw/plugin-sdk/session-catalog` uses metadata entries in its direct-listing fallback, matching the Gateway-supplied catalog snapshot. Consumers needing saved snapshots should read that session with `getSessionEntryAsync(...)`.

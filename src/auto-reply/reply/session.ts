@@ -619,6 +619,7 @@ async function initSessionStateAttemptLocked(
     sessionId,
     previousSessionId: retainedTranscript?.previousSessionId,
     lifecycleRevision: isNewSession ? crypto.randomUUID() : baseEntry?.lifecycleRevision,
+    lifecycleProtection: retainedTranscript?.lifecycleProtection,
     updatedAt: retainPendingResetMarker
       ? 0
       : recordedActivity

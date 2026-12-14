@@ -159,6 +159,7 @@ type SessionPatchArchiveParams = {
 const archivePolicyFields = [
   "sessionId",
   "lifecycleRevision",
+  "lifecycleProtection",
   "archivedAt",
   "sandbox",
   "sandboxMode",
@@ -300,7 +301,12 @@ async function prepareSessionPatchArchiveFromSource(
     if (missingHarnessSessionError) {
       return err(errorShape(ErrorCodes.INVALID_REQUEST, missingHarnessSessionError));
     }
-    const protectedError = resolveProtectedSessionVisibilityError(cfg, canonicalKey, "archive");
+    const protectedError = resolveProtectedSessionVisibilityError(
+      cfg,
+      canonicalKey,
+      "archive",
+      entry,
+    );
     if (protectedError) {
       return err(protectedError);
     }
@@ -483,7 +489,12 @@ export function validateSessionPatchArchiveProjection(params: {
     return archiveChangedError(params.key);
   }
   return (
-    resolveProtectedSessionVisibilityError(params.cfg, params.primaryKey, "archive") ??
+    resolveProtectedSessionVisibilityError(
+      params.cfg,
+      params.primaryKey,
+      "archive",
+      params.existingEntry,
+    ) ??
     resolvePluginSessionOwnershipError({
       action: "patch",
       entry: params.existingEntry,

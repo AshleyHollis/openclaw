@@ -773,6 +773,7 @@ async function performPreparedGatewaySessionReset({
               sessionId: nextSessionId,
               previousSessionId: currentEntry?.previousSessionId,
               lifecycleRevision: randomUUID(),
+              lifecycleProtection: currentEntry?.lifecycleProtection,
               updatedAt: now,
               sessionStartedAt: now,
               systemSent: false,

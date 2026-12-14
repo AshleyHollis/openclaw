@@ -521,6 +521,20 @@ test.each(["controller cancellation", "cleanup"] as const)(
   },
 );
 
+test("sessions.delete refuses lifecycle protection acquired during cleanup of the same session", async () => {
+  const session = await seedSession("agent:main:protect-during-cleanup", "original");
+  const lifecycleProtection = {
+    owner: "fixture:v1",
+    sessionKey: session.key,
+    sessionId: session.id,
+  };
+  disposeRuntime.mockImplementationOnce(async () => {
+    await session.write(undefined, { lifecycleProtection });
+  });
+  expect((await deleteSession({ key: session.key })).ok).toBe(false);
+  expect(session.read()).toMatchObject({ sessionId: session.id, lifecycleProtection });
+});
+
 test("sessions.delete includes cleanup-owned row changes and saved snapshots in its guarded deletion", async () => {
   const lifecycleRevision = "cleanup-revision";
   const updatedAt = 1_737_600_000_000;

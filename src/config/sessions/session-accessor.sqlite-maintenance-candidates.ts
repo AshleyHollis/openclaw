@@ -24,6 +24,7 @@ const maintenanceFields = [
   "spawnedBy",
   "parentSessionKey",
   "modelSelectionLocked",
+  "lifecycleProtection",
   "resumeAfterRestart",
   "pendingFinalDelivery",
   "chatType",
