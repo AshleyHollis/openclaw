@@ -118,17 +118,15 @@ describe("resolveMcpLoopbackScopedTools", () => {
   });
 
   it.each([
-    { mode: "exact", allow: ["write"], expected: ["write"] },
-    { mode: "policy", allow: ["write"], expected: ["write", "apply_patch"] },
+    { mode: "exact", allow: [" Write ", "bash"], expected: ["write"] },
+    { mode: "policy", allow: ["write", "bash"], expected: ["write", "apply_patch", "exec"] },
     { mode: "policy", allow: [] as string[], expected: [] },
   ])(
     "resolves $mode names without confusing grants and policy: $allow",
     async ({ mode, allow, expected }) => {
       const exact = mode === "exact";
       resolveGatewayScopedTools.mockReturnValue(
-        scopedToolFixture(
-          exact ? ["write", "apply_patch"] : ["read", "write", "apply_patch", "message"],
-        ),
+        scopedToolFixture(["read", "write", "apply_patch", "exec", "message"]),
       );
       const resolve = exact ? resolveExact : resolvePolicy;
       const scoped = await resolve(
@@ -264,9 +262,12 @@ describe("McpLoopbackToolCache", () => {
   it("lists one tool set for every grant of a session and refuses what a grant omits", async () => {
     const cfg = {};
     const admittedRunContext = createTestAdmittedRunContext("run-session-grants");
+    const fixture = scopedToolFixture(["memory_search", "exec"]);
+    const offline = gateAgentToolExecution(createComputerTool(), "Unavailable on this turn");
+    resolveGatewayScopedTools.mockReturnValue({ ...fixture, tools: [...fixture.tools, offline] });
     const unrestricted = await cache.resolve({ ...scopeParams({ cfg }), admittedRunContext });
     const restricted = await cache.resolve({
-      ...scopeParams({ cfg, toolsAllow: ["memory_search"] }),
+      ...scopeParams({ cfg, toolsAllow: ["memory_search", "bash"] }),
       admittedRunContext,
     });
 
@@ -283,6 +284,7 @@ describe("McpLoopbackToolCache", () => {
     expect(
       restricted.tools.filter((tool) => isAgentToolRunPolicyDenied(tool)).map((tool) => tool.name),
     ).toEqual(toolNames(unrestricted).filter((name) => name !== "memory_search"));
+    expect(unrestricted.tools.filter(isAgentToolRunPolicyDenied)).toEqual([]);
   });
 
   it("carries only a grant's allowed tools into automation authority", async () => {

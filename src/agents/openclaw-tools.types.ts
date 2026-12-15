@@ -114,6 +114,7 @@ export type OpenClawSharedToolsOptions = {
   /** Mutable model-context generation used to expire screenshot coordinate frames. */
   computerContextEpoch?: { value: number };
   computerExecutionId?: string;
+  boundComputerClose?: true;
   /** Registers run-owned cleanup for tools that hold node resources. */
   registerRunCleanup?: (cleanup: (reason: string) => Promise<void>) => void;
   inboundEventKind?: InboundEventKind;
@@ -185,8 +186,7 @@ export type OpenClawToolsOptions = {
   agentTo?: string;
   /** Thread/topic identifier for routing replies to the originating thread. */
   agentThreadId?: string | number;
-  /** Message-only authority from a CLI grant; does not authorize plugin delivery. */
-  messageToolTurnCapability?: { token: string; sessionKey: string };
+  loopbackTurnCapability?: { token: string; sessionKey: string };
   /** Private factory admission for a new scheduled message invocation. */
   admitScheduledMessageInvocation?: () => OpenClawConfig;
   sandboxRoot?: string;

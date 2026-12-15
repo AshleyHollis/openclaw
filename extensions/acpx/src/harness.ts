@@ -201,6 +201,47 @@ export function createAcpAgentHarness(params: {
       await runtime.prepareFreshSession({ handle: ownedHandle });
     }
   };
+  type SessionRetirementMutation = Parameters<
+    Parameters<NonNullable<AgentHarnessV2["withSessionDeletion"]>>[1]
+  >[0];
+  const withSessionRetirement = async <T>(
+    input: {
+      agentId: string;
+      sessionId: string;
+      previousSessionId?: string;
+      sessionKey: string;
+      assertCurrent: () => void;
+    },
+    run: (mutation: SessionRetirementMutation) => Promise<T>,
+  ): Promise<T> => {
+    input.assertCurrent();
+    const { createNativeSessionCommitFinalizer } =
+      await import("openclaw/plugin-sdk/agent-harness-session-runtime");
+    let committed = false;
+    try {
+      const mutation = {
+        commit: () => {
+          committed = true;
+        },
+        rollback: () => {
+          committed = false;
+        },
+      };
+      return await run(createNativeSessionCommitFinalizer(mutation));
+    } finally {
+      if (committed) {
+        for (const sessionId of new Set([
+          input.sessionId,
+          input.previousSessionId ?? input.sessionId,
+        ])) {
+          await retire(
+            { agentId: input.agentId, sessionId, sessionKey: input.sessionKey },
+            input.assertCurrent,
+          );
+        }
+      }
+    }
+  };
   return {
     id,
     label: params.label,
@@ -213,6 +254,9 @@ export function createAcpAgentHarness(params: {
       if (!params.isEnabled()) {
         return { supported: false, reason: `${params.label} is disabled in Models settings.` };
       }
+      if (provider !== id && !modelProvider?.runtimePolicy?.compatibleIds?.includes(id)) {
+        return { supported: false, reason: `${params.label} does not own the ${provider} route` };
+      }
       if (requestedRuntime !== id && !(requestedRuntime === "auto" && provider === id)) {
         return { supported: false, reason: `Choose ${params.label} explicitly` };
       }
@@ -224,7 +268,7 @@ export function createAcpAgentHarness(params: {
         modelProvider?.endpointOverrides === "present" ||
         modelProvider?.preparedAuth?.source === "profile" ||
         modelProvider?.preparedAuth?.source === "direct" ||
-        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds.includes(id))
+        (modelProvider?.runtimePolicy && !modelProvider.runtimePolicy.compatibleIds?.includes(id))
       ) {
         return {
           supported: false,
@@ -345,26 +389,8 @@ export function createAcpAgentHarness(params: {
         );
       }
     },
-    async withSessionDeletion(input, run) {
-      const { createNativeSessionCommitFinalizer } =
-        await import("openclaw/plugin-sdk/agent-harness-session-runtime");
-      let committed = false;
-      try {
-        const mutation = {
-          commit: () => {
-            committed = true;
-          },
-          rollback: () => {
-            committed = false;
-          },
-        };
-        return await run(createNativeSessionCommitFinalizer(mutation));
-      } finally {
-        if (committed) {
-          await retire(input, input.assertCurrent);
-        }
-      }
-    },
+    withSessionContextReset: withSessionRetirement,
+    withSessionDeletion: withSessionRetirement,
     async dispose() {
       generation.abort();
       await params.shutdown();

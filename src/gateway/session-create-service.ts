@@ -735,6 +735,8 @@ async function createGatewaySessionInScope(
           isLabelInUse: () => labelInUse,
           storeKey: target.canonicalKey,
           agentId: target.agentId,
+          recordFullAccessConsent:
+            params.recordFullAccessConsent === true && params.permissionMode === "full",
           preparedSessionRoot: sessionRoot,
           preparedAgentRuntime: catalogAgentRuntime,
           patch: buildSessionCreateSettingsPatch(
@@ -821,7 +823,11 @@ async function createGatewaySessionInScope(
             preparedLifecycle,
           }),
           ...(catalogAgentRuntime
-            ? { agentRuntimeOverride: catalogAgentRuntime, pluginOwnerId: catalogPluginOwnerId }
+            ? {
+                agentRuntimeOverride: catalogAgentRuntime,
+                agentRuntimeOverrideSource: "user" as const,
+                pluginOwnerId: catalogPluginOwnerId,
+              }
             : {}),
           ...(catalogResolvedModel
             ? {
@@ -969,10 +975,14 @@ async function createGatewaySessionInScope(
           entry.publicShare = prepareSessionPublicShareGrant(entry, target.canonicalKey);
         }
         if (params.fork !== true) {
-          return withInitialSessionTranscript(patched, entry, params, {
+          const prepared = withInitialSessionTranscript(patched, entry, params, {
             cwd: runtimeCwd,
             isNew: createdNewEntry,
           });
+          if (params.beforeCreateCommit) {
+            await params.beforeCreateCommit(prepared.entry, createdNewEntry);
+          }
+          return prepared;
         }
         if (!canonicalParentSessionKey || !currentParentSessionEntry || !parentSessionTarget) {
           return unavailableSessionRequest("failed to resolve parent session for fork");

@@ -134,6 +134,7 @@ export function ApplicationShell(props: {
     },
   );
   // Single-attribute bindings lack an equality guard; resize-only updates keep inert unchanged.
+  const sidebarAlongsidePage = createMemo(() => view().sidebarProperties.sidebarAlongsidePage);
   const navBackdropInert = createMemo(() => !view().navDrawerOpen);
   const settingsSaveStatusInert = createMemo(() => view().mobileNavLayout && view().navDrawerOpen);
   const sessionOwner = createMemo(() => view().context.sessions);
@@ -419,15 +420,7 @@ export function ApplicationShell(props: {
             </Show>
           </div>
         </Show>
-        <Show
-          when={
-            !view().nativeEmbed &&
-            !view().mobileNavLayout &&
-            !view().navCollapsed &&
-            !view().onboarding &&
-            !view().settingsTakeover
-          }
-        >
+        <Show when={sidebarAlongsidePage()}>
           <SidebarDivider />
         </Show>
         <Show
@@ -505,6 +498,9 @@ export function ApplicationShell(props: {
           </Show>
           <ShellLayoutProvider
             value={{
+              get sidebarAlongsidePage() {
+                return sidebarAlongsidePage();
+              },
               get owner() {
                 return props.host.shellLayout;
               },
