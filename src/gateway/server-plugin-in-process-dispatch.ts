@@ -373,10 +373,9 @@ export async function dispatchGatewayMethodInProcessRaw(
         },
       },
     );
-    // Accepted chat input belongs to its host, independently of this invocation.
     const assertCreatedInputSourceCurrent =
       resolved.assertCreatedInputSourceCurrent ??
-      (method === "chat.send" ? resolved.assertSourceCurrent : undefined);
+      (method === "chat.send" || method === "wake" ? resolved.assertSourceCurrent : undefined);
     const sessionMutationCommitGuard = composeSessionSourceAssertion([
       resolved.assertContextCurrent,
       resolved.assertInvocationCurrent,
@@ -417,7 +416,7 @@ export async function dispatchGatewayMethodInProcessRaw(
         ? {
             assertCreatedInputSourceCurrent: composeSessionSourceAssertion([
               assertCreatedInputSourceCurrent,
-              assertExplicitCommitCurrent,
+              method === "wake" ? undefined : assertExplicitCommitCurrent,
               options?.signal
                 ? () => throwIfGatewayDispatchAborted(method, options.signal)
                 : undefined,
