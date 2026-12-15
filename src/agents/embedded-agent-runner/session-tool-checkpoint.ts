@@ -76,7 +76,8 @@ export function resolveSessionToolPolicyDigest(
   toolBindings?: Readonly<Record<string, unknown>>,
   currentConversationRead = false,
 ) {
-  const scribe = toolBindings?.knowledge_scribe;
+  const binding = toolBindings?.knowledge_scribe;
+  const scribe = isKnowledgeScribeScope(binding) ? binding : null;
   return sha256Hex(
     stableStringify([
       config?.tools,
@@ -87,7 +88,7 @@ export function resolveSessionToolPolicyDigest(
       readGitHubPublicationToolSelection(config ?? {}),
       // Start a new pin when entering or leaving a Scribe, including pre-scope pins
       // that listed its tools in ordinary chats. Never key on volatile callback bindings.
-      isKnowledgeScribeScope(scribe) ? scribe : null,
+      scribe && scribe !== "conversations" ? { scribe, readReceipt: true } : scribe,
       // A first send can precede a persisted private session. Retire its listing on
       // grant or loss of read access without checkpointing a principal or session ID.
       { currentConversationRead },

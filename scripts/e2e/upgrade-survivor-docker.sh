@@ -58,6 +58,12 @@ cleanup_outer() {
       echo "Preserved failed synthetic worker-cell state: $WORKER_RUNTIME_HOST_ROOT" >&2
     fi
   fi
+  if [ -n "${CRON_REQUESTER_BUILD_DIR:-}" ]; then
+    rm -rf "$CRON_REQUESTER_BUILD_DIR"
+  fi
+  if [ -n "${CRON_REQUESTER_IMAGE:-}" ]; then
+    docker_e2e_docker_cmd image rm "$CRON_REQUESTER_IMAGE" >/dev/null 2>&1 || true
+  fi
   if [ "$exit_status" -ne 0 ]; then
     printf '[upgrade-survivor] FAILED (exit %s)\n' "$exit_status" >&2
   fi
@@ -84,6 +90,8 @@ source "$HARNESS_ROOT_DIR/scripts/e2e/lib/prepublish-plugin-registry.sh"
 UPGRADE_SCENARIO_ARGS=()
 UPGRADE_COMPAT_ENV_ARGS=()
 UPGRADE_SCENARIO_STAGE=""
+CRON_REQUESTER_BUILD_DIR=""
+CRON_REQUESTER_IMAGE=""
 UPGRADE_RUNNER="$HARNESS_ROOT_DIR/scripts/e2e/lib/upgrade-survivor/run.sh"
 UPGRADE_SCENARIO_DIR=""
 UPGRADE_TARGET_TRAIN=""
@@ -281,10 +289,11 @@ if [ "$SCENARIO" = "package-installed-recovery" ] && {
   exit 1
 fi
 
-if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
   worker_baseline_supported=0
-  if [ "$BASELINE_SPEC" = "openclaw@2026.9.4" ] ||
-    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.7" ]; }; then
+  if { [ "$SCENARIO" != "cron-requester-admission" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.4" ]; } ||
+    { [ "$SCENARIO" = "cron-owner-doctor" ] && [ "$BASELINE_SPEC" = "openclaw@2026.9.7" ]; } ||
+    { [ "$SCENARIO" = "cron-requester-admission" ] && { [ "$BASELINE_SPEC" = "openclaw@2026.11.5" ] || [ "$BASELINE_SPEC" = "openclaw@2026.12.7" ]; }; }; then
     worker_baseline_supported=1
   fi
   if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" != "1" ] ||
@@ -406,7 +415,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
   fi
 
   mkdir -p "$ARTIFACT_DIR"
-  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
     ARTIFACT_DIR="$(mktemp -d "$ARTIFACT_DIR/worker-run.XXXXXX")"
     echo "Worker survivor artifacts: $ARTIFACT_DIR"
   fi
@@ -432,43 +441,39 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     git_baseline_label="${OPENCLAW_UPGRADE_SURVIVOR_GIT_BASELINE_SHA:-v${BASELINE_SPEC#openclaw@}}"
     git_baseline_ref="$git_baseline_label"
     [ "$git_baseline_ref" != main ] || git_baseline_ref=origin/main
-    git_baseline_fetch_args=()
+    git_shallow="$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)"
+    git_baseline_fetch_args=(--no-tags --no-auto-maintenance --recurse-submodules=no)
     git_baseline_fetch_refs=("$git_baseline_label")
-    if [ "$(git -C "$ROOT_DIR" rev-parse --is-shallow-repository)" = true ]; then
-      # The container's alternates do not inherit shallow boundaries, and its
-      # merge-base needs both histories. Fetch ancestry but hydrate only tip blobs below.
-      git_baseline_fetch_args+=(--unshallow)
-      # Fetch remote boundary commits, not HEAD: the candidate may be unpublished.
+    if [ "$git_shallow" = true ]; then
+      # Fetch remote boundaries, not HEAD: the candidate may be unpublished.
+      git_baseline_fetch_args+=(--unshallow --filter=blob:none)
       while IFS= read -r git_shallow_sha; do
         git_baseline_fetch_refs+=("$git_shallow_sha")
       done <"$source_git/shallow"
     fi
-    if [ "${#git_baseline_fetch_args[@]}" -ne 0 ] ||
-      ! baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
-      # Request exact refs; an absent commit must use its full object ID.
-      git -C "$ROOT_DIR" fetch --no-tags --filter=blob:none --recurse-submodules=no \
-        "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
+    if [ "$git_shallow" = true ] ||
+      ! baseline_sha="$(GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" rev-parse --verify --quiet "$git_baseline_ref^{commit}")"; then
+      git -C "$ROOT_DIR" fetch "${git_baseline_fetch_args[@]}" origin "${git_baseline_fetch_refs[@]}"
       baseline_sha="$(git -C "$ROOT_DIR" rev-parse --verify 'FETCH_HEAD^{commit}')"
     fi
-    # The container shares this repository's objects read-only. A partial clone lacks
-    # blobs it never checked out, which the container cannot fetch; fetch them here.
+    git_merge_base="$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
     # Match DEV_UPDATE_CANDIDATE_LIMIT in src/infra/update-runner-git-replay.ts.
     git_preflight_max_commits=10
-    git_hydration_commits="$(
+    git_missing="$(
       {
-        printf '%s\n' "$baseline_sha" "$(git -C "$ROOT_DIR" merge-base "$baseline_sha" "$CANDIDATE_SPEC")"
+        printf '%s\n' "$baseline_sha" "$git_merge_base"
         git -C "$ROOT_DIR" rev-list --max-count="$git_preflight_max_commits" "$CANDIDATE_SPEC"
-      } | sort -u
+      } | git -C "$ROOT_DIR" rev-list --stdin --no-walk --objects --no-object-names \
+        --filter=blob:none --filter-print-omitted |
+        sed -n 's/^~//p' |
+        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check='%(objectname)' |
+        awk '$2 == "missing" { print $1 }'
     )"
-    while IFS= read -r git_tree; do
-      git_missing="$(git -C "$ROOT_DIR" ls-tree -r "$git_tree" | awk '$2 == "blob" { print $3 }' |
-        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" cat-file --batch-check | awk '$2 == "missing" { print $1 }')"
-      if [ -n "$git_missing" ]; then
-        # shellcheck disable=SC2086 # one object ID per word
-        git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch --no-tags --no-write-fetch-head \
-          --recurse-submodules=no --filter=blob:none origin $git_missing
-      fi
-    done <<<"$git_hydration_commits"
+    if [ -n "$git_missing" ]; then
+      printf '%s\n' "$git_missing" |
+        GIT_NO_LAZY_FETCH=1 git -C "$ROOT_DIR" -c fetch.negotiationAlgorithm=noop fetch \
+          --stdin --no-tags --no-write-fetch-head --no-auto-maintenance --recurse-submodules=no origin
+    fi
     git_package_spec="${OPENCLAW_UPGRADE_SURVIVOR_GIT_PACKAGE_SPEC:-openclaw@latest}"
     # `current` installs this checkout's packed package, so its own updater runs the switch.
     if [ "$git_package_spec" = current ]; then
@@ -500,7 +505,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     CANDIDATE_SPEC="$(normalize_npm_candidate "$CANDIDATE_RAW")"
   fi
 
-  if { [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "dreaming-cron-doctor" ]; } && [ "$CANDIDATE_KIND" != "tarball" ]; then
+  if { [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ] || [ "$SCENARIO" = "dreaming-cron-doctor" ]; } && [ "$CANDIDATE_KIND" != "tarball" ]; then
     echo "$SCENARIO requires a frozen candidate tarball" >&2
     exit 1
   fi
@@ -553,7 +558,7 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     )
   fi
 
-  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ]; then
+  if [ "$SCENARIO" = "projects-doctor" ] || [ "$SCENARIO" = "projects-startup-migration" ] || [ "$SCENARIO" = "cron-owner-doctor" ] || [ "$SCENARIO" = "cron-requester-admission" ]; then
     WORKER_RUNTIME_HOST_ROOT="$(mktemp -d "$ARTIFACT_DIR/worker-runtime.XXXXXX")"
     chmod a+rwxt "$WORKER_RUNTIME_HOST_ROOT"
     UPGRADE_SCENARIO_ARGS+=(
@@ -563,7 +568,23 @@ if [ "${OPENCLAW_UPGRADE_SURVIVOR_PUBLISHED_BASELINE:-0}" = "1" ]; then
     SURVIVOR_RUNTIME_ROOT="$SURVIVOR_RUNTIME_ROOT/runtime"
   fi
 
-  docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "bare" "$SKIP_BUILD"
+  if [ "$SCENARIO" = "cron-requester-admission" ]; then
+    docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor-requester-base "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "functional" "$SKIP_BUILD"
+    CRON_REQUESTER_BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/openclaw-cron-requester-browser.XXXXXX")"
+    cron_requester_base_id="$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$IMAGE_NAME")"
+    cron_requester_image="$(docker_e2e_cron_requester_image_definition "$IMAGE_NAME" "$cron_requester_base_id" "$CRON_REQUESTER_BUILD_DIR")"
+    cron_requester_skip_build="$SKIP_BUILD"
+    if docker_e2e_docker_cmd image inspect "$cron_requester_image" >/dev/null 2>&1; then
+      cron_requester_skip_build=1
+    else
+      CRON_REQUESTER_IMAGE="$cron_requester_image"
+    fi
+    docker_e2e_build_or_reuse "$cron_requester_image" upgrade-survivor-requester-browser \
+      "$CRON_REQUESTER_BUILD_DIR/Dockerfile" "$CRON_REQUESTER_BUILD_DIR" "" "$cron_requester_skip_build"
+    IMAGE_NAME="$cron_requester_image"
+  else
+    docker_e2e_build_or_reuse "$IMAGE_NAME" upgrade-survivor "$ROOT_DIR/scripts/e2e/Dockerfile" "$ROOT_DIR" "bare" "$SKIP_BUILD"
+  fi
   if [ "$UPDATE_RESTART_MODE" = auto-auth ]; then
     # Have Docker load its default AppArmor profile before the setup process reattaches it.
     docker_e2e_docker_cmd run --rm --network none --entrypoint true "$IMAGE_NAME"

@@ -21,6 +21,30 @@ import { MEDIA_FILE_MODE } from "./store.shared.js";
 
 type ReadScope = NonNullable<ReturnType<typeof captureChannelReadScope>>;
 
+export async function writeReadScopeMediaBuffer(params: {
+  dir: string;
+  id: string;
+  bytes: Uint8Array;
+  inboundMediaRoot?: string;
+  scope?: ReadScope;
+  assertCommitAllowed?: () => void;
+}): Promise<void> {
+  await writeReadScopeMedia({
+    dir: params.dir,
+    tempPrefix: `.${params.id}`,
+    scope: params.scope,
+    assertCommitAllowed: params.assertCommitAllowed,
+    durable: true,
+    inboundMediaRoot: params.inboundMediaRoot,
+    write: async (handle) => {
+      params.scope?.assertCurrent();
+      params.assertCommitAllowed?.();
+      await handle.writeFile(params.bytes);
+      return { id: params.id };
+    },
+  });
+}
+
 const exitCleanups = resolveGlobalSingleton(Symbol.for("openclaw.readMediaExitCleanup"), () => {
   const callbacks = new Set<() => void>();
   registerProcessExitCleanup(() => {

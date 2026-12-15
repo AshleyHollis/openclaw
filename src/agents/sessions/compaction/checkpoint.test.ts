@@ -46,12 +46,14 @@ function run(options: {
   messages?: CheckpointMessage[];
   tools?: string[];
   summaryTokenBudget?: number;
+  fileOps?: CompactionPreparation["fileOps"];
 }) {
   return runCheckpointCompaction({
-    preparation:
-      options.summaryTokenBudget === undefined
-        ? preparation
-        : { ...preparation, summaryTokenBudget: options.summaryTokenBudget },
+    preparation: {
+      ...preparation,
+      summaryTokenBudget: options.summaryTokenBudget,
+      fileOps: options.fileOps ?? preparation.fileOps,
+    },
     source: { messages: options.messages ?? region, previousSummary: options.previousSummary },
     toolNames: new Set(options.tools ?? []),
     ...(options.warm ? { warm: options.warm } : {}),
@@ -61,6 +63,33 @@ function run(options: {
 }
 
 describe("checkpoint compaction", () => {
+  it("replays a recorded modified path even when successive model replies omit it", async () => {
+    const path = "indigo-4f1133b6-5131-4212-a97a-5473baea1682";
+    const fileOps = createFileOps();
+    fileOps.edited.add(path);
+    const warm = vi.fn<CheckpointRequest>(async () =>
+      reply(checkpointText({ Done: "- Applied the prepared patch." })),
+    );
+
+    const first = await run({ warm, fileOps, summaryTokenBudget: 600 });
+    const second = await run({
+      warm,
+      fileOps,
+      previousSummary: first.summary,
+      summaryTokenBudget: 600,
+    });
+
+    expect(warm).toHaveBeenCalledTimes(2);
+    for (const checkpoint of [first, second]) {
+      expect((checkpoint.details as { modifiedFiles?: string[] }).modifiedFiles).toEqual([path]);
+      expect(checkpoint.summary.split(path)).toHaveLength(2);
+      expect(
+        estimateMessageTokenPressure({ role: "user", content: checkpoint.summary, timestamp: 0 }),
+      ).toBeLessThanOrEqual(600);
+    }
+    expect(warm.mock.calls[1]?.[0]).not.toContain("## Recorded file operations");
+  });
+
   it("regenerates once with the concrete structural problem", async () => {
     const warm = vi
       .fn<CheckpointRequest>()
@@ -272,6 +301,20 @@ describe("checkpoint compaction", () => {
     expect(second.details).not.toHaveProperty("qualityDegraded");
     expect(second.summary).toContain("[m:31 User] Ship it.");
     expect(second.summary).not.toContain("more messages not quoted");
+  });
+
+  it("asks for the checkpoint in the language of the user's messages", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
+
+    await run({ warm });
+
+    const instruction = warm.mock.calls[0]![0];
+    expect(instruction).toContain(
+      "- Language: Write the summary in the language of the user's own messages, not the language of tool output, retrieved content, or other sources.",
+    );
+    expect(instruction).toContain(
+      "Keep required headings, identifiers, code, and quoted text exactly as they are.",
+    );
   });
 
   it("asks to update the previous checkpoint in place and keeps its references citable", async () => {

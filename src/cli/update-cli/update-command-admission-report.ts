@@ -22,8 +22,11 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner } from "../../update/store.js";
+import {
+  isNodeOnlyUpdateInstallation,
+  readNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
+import { hasReleaseUpdateOwner, type Trial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -108,7 +111,9 @@ function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false
 /** Keep installer selection ahead of the retained in-place executor. */
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
-  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
+    nodeOnlyTrial?: Trial;
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   // Release readers use process.env; retain admission's service selectors
@@ -141,13 +146,14 @@ export async function tryRunReleaseUpdateCommand(
       return legacyRoute(owned);
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
-    if (
-      !resume &&
-      prepared.installKind === "package" &&
-      !owned &&
-      (await isNodeOnlyUpdateInstallation(env))
-    ) {
-      return false;
+    if (!resume && prepared.installKind === "package") {
+      prepared.nodeOnlyTrial =
+        owned && !switching
+          ? await readNodeOnlyPendingTrial(prepared.discoveredRoot, env)
+          : undefined;
+      if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
+        return false;
+      }
     }
     const helper =
       switching &&
@@ -185,6 +191,7 @@ export async function tryRunReleaseUpdateCommand(
     const devTarget = switching ? (prepared.devTarget ?? readDevUpdateTarget()) : undefined;
     const { runReleaseUpdateCli } = await import("../../update/cli.js");
     let tag: string | undefined;
+    let gitTag: string | undefined;
     if (
       !switching &&
       (prepared.installKind === "package" ||
@@ -194,6 +201,9 @@ export async function tryRunReleaseUpdateCommand(
       const requested = tagOverride ?? "";
       const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
       tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
+    } else if (!switching) {
+      const { resolveGitReleaseTag } = await import("../../update/target.js");
+      gitTag = resolveGitReleaseTag(opts);
     }
     await runReleaseUpdateCli({
       json: Boolean(opts.json),
@@ -211,6 +221,7 @@ export async function tryRunReleaseUpdateCommand(
       storedChannel: channelConfig.storedChannel ?? undefined,
       sha: opts.sha,
       tag,
+      gitTag,
       yes: Boolean(opts.yes),
       timeoutMs: prepared.timeoutMs,
       acceptCapabilities: Boolean(opts.acceptCapabilities),
