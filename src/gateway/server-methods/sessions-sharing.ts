@@ -503,7 +503,9 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      if (managed.entry.sessionId !== params.expectedSessionId) {
+      const requestedId = params.expectedSessionId;
+      const matchesRequest = (entry: { sessionId: string }) => entry.sessionId === requestedId;
+      if (!matchesRequest(managed.entry)) {
         respondError(
           respond,
           ErrorCodes.INVALID_REQUEST,
@@ -512,6 +514,18 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
         return;
       }
       let publicShareGrant: ReturnType<typeof resolveSessionPublicShare>;
+      const publicationError = () =>
+        new Error("session publication changed before sharing response");
+      const requirePublication = (entry: Parameters<typeof resolveSessionPublicShare>[0]) => {
+        if (
+          !entry ||
+          !matchesRequest(entry) ||
+          resolveSessionPublicShare(entry)?.id !== publicShareGrant?.id
+        ) {
+          throw publicationError();
+        }
+        return entry;
+      };
       let tokenCodec: PublicSessionShareTokenCodec | undefined;
       let newlyPublished = false;
       const admitted = await runExclusiveSharingMutation(
@@ -522,7 +536,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           const { target: current } = access.current();
           // A new share exposes the transcript to another audience. The existing
           // lifecycle mutation fences new turns while we check for retained work.
-          const identities = [current.canonicalKey, ...current.storeKeys, params.expectedSessionId];
+          const identities = [current.canonicalKey, ...current.storeKeys, requestedId];
           if (
             params.enabled &&
             !resolveSessionPublicShare(current.entry) &&
@@ -549,7 +563,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
             },
             (entry) => {
               inspected = true;
-              if (entry.sessionId !== params.expectedSessionId) {
+              if (!matchesRequest(entry)) {
                 throw new Error("session changed before sharing mutation");
               }
               if (entry.incognito || isIncognitoSessionKey(current.canonicalKey)) {
@@ -609,20 +623,14 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
       });
       // The worker snapshot can outlive the caller or the selected generation.
       access.current(committed.entry);
-      if (
-        !committed.entry ||
-        committed.entry.sessionId !== params.expectedSessionId ||
-        resolveSessionPublicShare(committed.entry)?.id !== publicShareGrant?.id
-      ) {
-        throw new Error("session publication changed before sharing response");
-      }
+      requirePublication(committed.entry);
       let notification: Promise<void> | undefined;
       // Reacquire after the worker read so intervening sharing mutations are visible.
       await runExclusiveSharingMutation(managed, access.lifecycleStorePath, async () => {
         const location = selected.readSource?.path ?? selected.storePath;
         const scopes = [
           ...collectSessionEntryLookupKeys(selected.storeKey),
-          sqliteSessionIdWriteScope(params.expectedSessionId),
+          sqliteSessionIdWriteScope(requestedId),
         ];
         const before = readSqliteDatabaseScopedWriteTokenForPath(location, scopes);
         const current = await readSessionEntryReadOnlyInWorker(
@@ -636,13 +644,11 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
         const { target: published } = access.current(current);
         if (
           before === undefined ||
-          before !== readSqliteDatabaseScopedWriteTokenForPath(location, scopes) ||
-          !current ||
-          current.sessionId !== params.expectedSessionId ||
-          resolveSessionPublicShare(current)?.id !== publicShareGrant?.id
+          before !== readSqliteDatabaseScopedWriteTokenForPath(location, scopes)
         ) {
-          throw new Error("session publication changed before sharing response");
+          throw publicationError();
         }
+        const validatedEntry = requirePublication(current);
         const publicShare =
           publicShareGrant && tokenCodec
             ? projectPublicSessionShare({
@@ -666,7 +672,7 @@ export const sessionSharingHandlers: GatewayRequestHandlers = {
           notification = notifyPublicSessionPublished(
             published.agentId,
             publicShareGrant.id,
-            current,
+            validatedEntry,
           );
         }
       });
