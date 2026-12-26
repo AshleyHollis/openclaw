@@ -69,7 +69,9 @@ jobs:
         run: pnpm ui:build
       - name: Check Workboard card views
         if: ${{ !cancelled() && matrix.check == 'ui' && steps.setup.outcome == 'success' }}
-        run: pnpm exec oxlint --type-aware --threads=1 --tsconfig extensions/tsconfig.json extensions/workboard/browser/pages/workboard/view-card-*.tsx
+        run: |
+          pnpm --filter @openclaw/gateway-protocol build
+          pnpm exec oxlint --type-aware --threads=1 --tsconfig extensions/tsconfig.json extensions/workboard/browser/pages/workboard/view-card-*.tsx
 
   media-case-alias:
     # Linux skips these three assertions on case-sensitive volumes.
