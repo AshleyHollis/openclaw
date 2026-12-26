@@ -45,6 +45,7 @@ jobs:
             src/gateway/session-access-authority.test.ts \
             src/gateway/server.guest-session-access.test.ts \
             src/gateway/server-plugin-rpc-authority.test.ts \
+            src/gateway/server-plugin-in-process-dispatch.scopes.test.ts \
             src/gateway/server-methods/sessions-sharing.patch-worker.test.ts \
             src/gateway/server-methods/sessions-public-share.test.ts \
             src/gateway/server-methods.workboard-source-handoff.test.ts
