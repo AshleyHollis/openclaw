@@ -22,7 +22,6 @@ import { currentThemeBranding, setCurrentThemeBranding } from "./theme-branding.
 
 let faviconSvg: string;
 beforeAll(async () => {
-  // Vitest serves its own /favicon.svg; load the shipped asset from the UI root.
   faviconSvg = await commands.readFile("public/favicon.svg", "utf8");
 });
 
@@ -131,8 +130,6 @@ it("keeps personal artwork SVG-preferred without cropping or changing its status
   });
   await Promise.resolve();
   const idleHref = svgIcon.href;
-  // Firefox prefers any queued SVG candidate over a newer PNG, including a
-  // default restored briefly while personal artwork is being decoded.
   expect(idleHref).toMatch(/^data:image\/svg\+xml,/u);
   expect([svgIcon.type, pngIcon.type]).toEqual(["image/svg+xml", "image/svg+xml"]);
   expect(decode).not.toHaveBeenCalled();
@@ -174,7 +171,6 @@ it("changes favicon shapes and badges without changing the full-square Apple tou
   touchDrawing.drawImage(touch, 0, 0);
   expect([...touchDrawing.getImageData(0, 0, 1, 1).data]).toEqual([32, 36, 44, 255]);
   expect([...touchDrawing.getImageData(90, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
-  // Artwork reaches the square's side: the rounded mask only belongs to the preview.
   expect([...touchDrawing.getImageData(0, 90, 1, 1).data]).toEqual([180, 40, 110, 255]);
   const drawing = drawingContext();
   const pixels = async () => {
@@ -456,6 +452,17 @@ it("keeps the original links when SVG and PNG sources cannot be decoded", async 
 });
 
 it("preserves each active presentation when the environment or status is independently removed", async () => {
+  const expectDots = async (environment: boolean, attention: boolean) => {
+    await vi.waitFor(async () => {
+      expect(pngIcon.type).toBe("image/png");
+      const png = await imageFrom(pngIcon.href);
+      const ctx = drawingContext(32);
+      ctx.drawImage(png, 0, 0);
+      const pixel = (n: number) => [...ctx.getImageData(n, n, 1, 1).data];
+      expect(pixel(6)).toEqual(environment ? [40, 100, 180, 255] : [0, 0, 0, 0]);
+      expect(pixel(25)).toEqual(attention ? [210, 150, 60, 255] : [0, 0, 0, 0]);
+    });
+  };
   const environment = { label: "Preview", color: "blue" } as const;
   applyControlUiPresentation({ environment });
   await vi.waitFor(() => {
@@ -475,19 +482,20 @@ it("preserves each active presentation when the environment or status is indepen
     expect(dotColor()).toBe("rgb(210, 150, 60)");
   });
   expect(appleIcon.href).toBe(environmentTouchHref);
+  await expectDots(true, true);
   const environmentWithStatus = svgIcon.href;
   applyControlUiPresentation({ environment: null });
   await vi.waitFor(() => {
     expect(svgIcon.href).not.toBe(environmentWithStatus);
     expect(animations().length).toBeGreaterThan(0);
     expect(dotColor()).toBe("rgb(210, 150, 60)");
-    expect(pngIcon.type).toBe("image/png");
   });
+  await expectDots(false, true);
   expect(appleIcon.href).toBe(originalAppleHref);
   applyControlUiPresentation({ environment });
   applyControlUiFaviconStatus("idle");
   await vi.waitFor(() => expect(svgIcon.href).toBe(environmentHref));
-  expect(pngIcon.type).toBe("image/png");
+  await expectDots(true, false);
   expect(svgIcon.hasAttribute("data-openclaw-original-favicon")).toBe(true);
   applyControlUiPresentation({ environment: null });
   expectOriginals();

@@ -4,10 +4,10 @@ import fs from "node:fs";
 import { hostname } from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { waitForGate } from "../agents/entered-gate.test-support.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
 import { createCliTtyMock } from "../cli/test-runtime-capture.js";
 import type { maybeStopManagedServiceBeforeMutableUpdate } from "../cli/update-cli/update-command-service-maintenance.js";
@@ -40,7 +40,6 @@ const boundary = vi.hoisted(() => ({
   stop: vi.fn<typeof maybeStopManagedServiceBeforeMutableUpdate>(),
 }));
 
-// The service is synthetic; lease storage, physical contention, and Doctor's reader stay real.
 vi.mock("../cli/update-cli/update-command-service-maintenance.js", async (original) => ({
   ...(await original<typeof import("../cli/update-cli/update-command-service-maintenance.js")>()),
   maybeStopManagedServiceBeforeMutableUpdate: boundary.stop,
@@ -268,7 +267,6 @@ it.each([
             await settled;
           }
           expect(boundary.stop).toHaveBeenCalledTimes(live ? 2 : 1);
-          // Includes the service-stop boundary: no lease query may run on this thread.
           expect(leaseQueries()).toEqual([]);
           expect(fs.existsSync(databasePath)).toBe(before !== undefined);
           if (before) {
@@ -338,10 +336,7 @@ it.for([
         const changeLease = async (action: "acquire" | "release") => {
           const changed = once(holder, "message");
           holder.send(action);
-          await withinTest(
-            awaitGateBeforeSettlement(changed, closed, "Maintenance owner exited"),
-            signal,
-          );
+          await waitForGate(changed, closed, "Maintenance owner exited", signal);
         };
         const actual = await vi.importActual<typeof staleService>(
           "./doctor-maintenance-stale-service.js",
@@ -409,10 +404,7 @@ it.for([
           }),
         );
         try {
-          await withinTest(
-            awaitGateBeforeSettlement(ready, closed, "Maintenance owner exited before readiness"),
-            signal,
-          );
+          await waitForGate(ready, closed, "Maintenance owner exited before readiness", signal);
           await expect(
             beginDoctorRepair({
               root: state.root,

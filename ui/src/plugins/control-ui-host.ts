@@ -8,7 +8,6 @@ import type {
 } from "../../../src/plugin-sdk/control-ui.js";
 import { isPluginInlineViewVersion } from "../../../src/shared/plugin-inline-view.js";
 import { serializeSidebarEntry } from "../app-navigation.ts";
-import { isRouteId, pathForRoute, pluginTabLocation } from "../app-route-paths.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../app/operator-access.ts";
 import {
@@ -27,6 +26,7 @@ import { showToast } from "../lib/toast.ts";
 import { createControlUiComponents } from "./control-ui-components.ts";
 import { createPluginRecoveryStorage } from "./control-ui-recovery-storage.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
+import { pluginPageLocation } from "./page-location.ts";
 
 export function createControlUiPluginHost(
   getContext: () => ApplicationContext,
@@ -73,37 +73,17 @@ export function createControlUiPluginHost(
     ) {
       throw new Error("The requested plugin page is unavailable.");
     }
-    const tab = context.gateway.snapshot.hello?.controlUiTabs?.find(
-      (candidate) => candidate.pluginId === pluginId && candidate.id === target.id,
+    return pluginPageLocation(
+      context.gateway.snapshot.hello?.controlUiTabs,
+      pluginId,
+      target,
+      context.basePath,
+      options?.preserveSearch ? window.location.search : "",
     );
-    const route = tab?.placement?.startsWith("route:")
-      ? tab.placement.slice("route:".length)
-      : null;
-    const nativeRoute = route && isRouteId(route) ? route : null;
-    const tabLocation = pluginTabLocation(tab ?? { pluginId, id: target.id }, context.basePath);
-    const path = nativeRoute ? pathForRoute(nativeRoute, context.basePath) : tabLocation.pathname;
-    const suffix = nativeRoute ? target.path?.map(encodeURIComponent).join("/") : undefined;
-    const search = new URLSearchParams(options?.preserveSearch ? window.location.search : "");
-    if (!nativeRoute) {
-      search.delete("plugin");
-      search.delete("id");
-      for (const [key, value] of new URLSearchParams(tabLocation.search)) {
-        search.set(key, value);
-      }
-    }
-    for (const [key, value] of Object.entries(target.params ?? {})) {
-      search.set(`p.${key}`, value);
-    }
-    return {
-      route: nativeRoute ?? ("plugin" as const),
-      pathname: suffix ? `${path}/${suffix}` : path,
-      search: search.size ? `?${search}` : "",
-    };
   };
   const dock = getContext().assistantDock;
   let rosterSource: readonly ControlUiSession[] | undefined;
   let rosterSnapshot: readonly ControlUiSession[] = Object.freeze([]);
-  // Only an activation that actually docked a conversation owns a close-on-dispose.
   let dockCloseRetained = false;
   return {
     apiVersion: 1,
@@ -167,7 +147,6 @@ export function createControlUiPluginHost(
           listener();
         }
       };
-      // The public SDK subscription delivers each owner publication within its activation.
       const stops = [
         context.gateway,
         context.sessions,
@@ -184,7 +163,6 @@ export function createControlUiPluginHost(
         const rows = current().sessions.state.result?.sessions;
         if (rows !== rosterSource) {
           const snapshot = structuredClone(rows ?? []);
-          // The cloned rows are plain RPC data. Freeze them before sharing the snapshot.
           const pending: object[] = [snapshot];
           while (pending.length) {
             const value = Object.freeze(pending.pop()!);
@@ -258,8 +236,6 @@ export function createControlUiPluginHost(
         call((context) => context.sessions.create(params, { signal: owner.abort.signal })),
       patch: ({ sessionKey, agentId }, patch) =>
         call(async (context) => {
-          // A plugin query may target another global owner. Its mutation does not
-          // own the primary roster's optimistic model or remembered list scope.
           const result = await context.sessions.patch(sessionKey, patch, {
             agentId,
             ownsModelOverride: () => false,
@@ -323,6 +299,13 @@ export function createControlUiPluginHost(
       openPage(target, options) {
         const location = pageLocation(target, options);
         const context = current();
+        if (owner.activation && options?.replace) {
+          const page = owner.contributions.pages.get(target.id);
+          if (page) {
+            owner.activation.landing = { ...location, signal: page.signal };
+          }
+          return;
+        }
         if (options?.replace) {
           context.replace(location.route, location);
         } else {
@@ -433,6 +416,7 @@ export function createControlUiPluginHost(
           runtime.selectReplacement(
             surface,
             id === null ? null : `${owner.descriptor.pluginId}/${id}`,
+            owner.abort.signal,
           );
         }
       },

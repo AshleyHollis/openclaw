@@ -130,7 +130,7 @@ describe("runPostCorePluginConvergence", () => {
     mocks.smokeCheck.mockResolvedValue({ checked: [], failures: [] });
   });
 
-  function writeBundledPlugin(pluginDir: string, version = "2026.5.20-beta.1") {
+  function writeBundledPlugin(pluginDir: string, version: string) {
     const pluginId = path.basename(pluginDir);
     fs.mkdirSync(pluginDir, { recursive: true });
     fs.writeFileSync(path.join(pluginDir, "index.js"), "export default {};\n", "utf8");
@@ -157,7 +157,6 @@ describe("runPostCorePluginConvergence", () => {
         try {
           beforePersistentApply?.();
         } catch {}
-        // A sibling must still be fenced after the raw one-shot guard resets.
         beforePersistentApply?.();
         laterWrite();
         return peerResult;

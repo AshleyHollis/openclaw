@@ -16,10 +16,16 @@ import {
 } from "../agents/workspace-legacy-state.js";
 import type { OpenClawConfig } from "../config/config.js";
 import { resolveGatewayLockDir } from "../config/paths.js";
+import {
+  buildHiddenLauncherScript,
+  encodeWindowsLauncherScript,
+  resolveStartupEntryPath,
+} from "../daemon/schtasks-layout.js";
 import * as gatewayLocks from "../infra/gateway-lock.js";
 import { hasNodeErrorCode } from "../infra/path-guards.js";
 import type { RuntimeEnv } from "../runtime.js";
 import * as agentDatabaseRegistry from "../state/openclaw-agent-db-registry-listing.js";
+import { withMockedWindowsPlatform } from "../test-utils/vitest-spies.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -42,7 +48,6 @@ async function attemptGatewayLockInChild(env: NodeJS.ProcessEnv): Promise<string
       report("blocked");
     }
   `;
-  // The lock-only probe must not recreate state with diagnostic log files during cleanup.
   const childEnv: NodeJS.ProcessEnv = { ...env, OPENCLAW_LOG_LEVEL: "silent" };
   delete childEnv.NODE_ENV;
   delete childEnv.VITEST;
@@ -76,6 +81,13 @@ const workspaceStateMocks = vi.hoisted(() => ({
 
 const fsSafeMocks = vi.hoisted(() => ({
   movePathToTrash: vi.fn(async (targetPath: string) => `${targetPath}.trashed`),
+}));
+
+const packageSlotMocks = vi.hoisted(() => ({ ownedPrefix: false }));
+
+vi.mock("../infra/package-release-slot.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../infra/package-release-slot.js")>()),
+  isOpenClawOwnedPackagePrefix: () => packageSlotMocks.ownedPrefix,
 }));
 
 vi.mock("../infra/fs-safe.js", async (importOriginal) => ({
@@ -783,6 +795,68 @@ describe("cleanup path removals", () => {
     },
   );
 
+  it("removes the Windows login item with its script on full reset", async () => {
+    const fixture = await cleanupFixture();
+    const env = { ...fixture.env, APPDATA: fixture.tmpRoot };
+    const scriptPath = path.join(fixture.stateDir, "gateway.cmd");
+    const launcher = resolveStartupEntryPath(env, "vbs");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(scriptPath, "@echo off");
+    await fs.writeFile(
+      launcher,
+      encodeWindowsLauncherScript({
+        format: "vbs",
+        content: buildHiddenLauncherScript({
+          description: "OpenClaw Gateway",
+          scriptPath,
+          taskSupervisor: true,
+        }),
+      }),
+    );
+
+    const reset = (dryRun: boolean) =>
+      withMockedWindowsPlatform(() =>
+        removeStateAndLinkedPaths({ ...fixture, env }, fixture.runtime, {
+          dryRun,
+          preserveInstallation: "cli",
+        }),
+      );
+    await reset(true);
+    await fs.access(launcher);
+    await reset(false);
+    await expect(fs.access(scriptPath)).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.access(launcher)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(fixture.runtime.log).toHaveBeenCalledWith(
+      expect.stringContaining(path.basename(launcher)),
+    );
+  });
+
+  it("keeps the installer-provisioned CLI when only state is removed", async () => {
+    const fixture = await cleanupFixture();
+    packageSlotMocks.ownedPrefix = true;
+    const launcher = path.join(fixture.stateDir, "bin", "openclaw");
+    const tools = path.join(fixture.stateDir, "tools");
+    const node = path.join(tools, "node");
+    const packageRoot = path.join(node, "lib", "node_modules", "openclaw");
+    await fs.mkdir(path.dirname(launcher), { recursive: true });
+    await fs.writeFile(launcher, "#!/bin/sh\n");
+    await fs.mkdir(packageRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(packageRoot, "package.json"),
+      JSON.stringify({ name: "openclaw" }),
+    );
+
+    const removed = await fixture.remove({}, { preserveInstallation: "service" });
+
+    expect(fixture.runtime.error).not.toHaveBeenCalled();
+    expect(removed).toBe(true);
+    await expect(fs.access(launcher)).resolves.toBeUndefined();
+    await expect(fs.access(node)).resolves.toBeUndefined();
+    await expect(fs.access(path.join(fixture.stateDir, "openclaw.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
   it("keeps the canonical state lock visible until state removal completes", async () => {
     const { stateDir, env, remove } = await cleanupFixture();
     const markerPath = path.join(stateDir, "keep.txt");
@@ -815,7 +889,6 @@ describe("cleanup path removals", () => {
     "retains current and published Gateway exclusion through linked-path cleanup (%s lock directory)",
     async (layout) => {
       const { tmpRoot, stateDir, configPath, env, remove } = await cleanupFixture(true);
-      // The real startup probe must not recreate the state tree just to write a refusal log.
       await fs.writeFile(
         configPath,
         JSON.stringify({ logging: { file: path.join(tmpRoot, "gateway-probe.log") } }),
@@ -846,7 +919,6 @@ describe("cleanup path removals", () => {
         let legacyBlocked = false;
         let legacyDescriptor: number | undefined;
         try {
-          // Published 2026.9.4 startup must exclusively create this same marker.
           fsSync.mkdirSync(path.dirname(stateLockPath), { recursive: true });
           legacyDescriptor = fsSync.openSync(stateLockPath, "wx", 0o600);
         } catch (error) {
@@ -1540,7 +1612,6 @@ describe("cleanup path removals", () => {
   it.runIf(process.platform !== "win32")(
     "preserves a workspace spelled through a state-dir alias",
     async () => {
-      // Config names ~/.openclaw/workspace while OPENCLAW_STATE_DIR is the real directory.
       const { tmpRoot, stateDir, remove } = await cleanupFixture();
       const alias = path.join(tmpRoot, "state-alias");
       await fs.symlink(stateDir, alias);

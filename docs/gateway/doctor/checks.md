@@ -21,6 +21,7 @@ full behavior and rationale of each numbered check, follow the links under
     - Windows AppContainer child-pipe support. With libuv older than 1.53.0, child commands fail promptly instead of hanging. Run OpenClaw outside the AppContainer or use a Node build with libuv 1.53.0 or newer.
     - Problem-only skill and plugin notes; healthy inventory stays in `openclaw skills check` and `openclaw plugins list`.
     - Runtime tool schema checks report failing MCP servers and continue with the remaining checks. If subprocess cleanup cannot be confirmed, Doctor retains the server findings and adds a cleanup diagnostic; inspect or stop the affected MCP processes before rerunning Doctor.
+    - If a plugin's data or settings upgrade is unfinished, Doctor reports why its tool schemas were not inspected and shows the upgrade guidance rather than reporting a registration failure.
     - During updates, Doctor defers MCP connections and records each enabled server with a follow-up command. Core tool schemas are still checked. Run `openclaw doctor --lint --only core/doctor/runtime-tool-schemas` after the update to inspect MCP tools.
 
   </Accordion>
@@ -82,7 +83,6 @@ full behavior and rationale of each numbered check, follow the links under
     - Shallow registry-owned project clone warnings; `--fix` fetches full history while retaining blob filtering, skips busy clones, and reports per-clone outcomes without repacking or pruning.
     - systemd linger check on Linux.
     - Workspace bootstrap file size check (truncation/near-limit warnings for context files).
-    - Memory provenance check: root `MEMORY.md`, `USER.md`, or personal `users/<profile-id>/USER.md` recorded as `untrusted` and therefore excluded from automatic context, with the last recorded tracked write.
     - Skills readiness checks for every configured agent; missing local binaries produce warnings and leave skills enabled because paired nodes may provide them. `--fix` can still disable skills with other missing requirements when no configured agent can use them. Updates leave optional skills enabled.
     - Shell completion status check and auto-install/upgrade.
     - Memory search embedding provider readiness check (local model or remote API key).

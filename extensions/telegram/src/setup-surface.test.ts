@@ -1,13 +1,78 @@
-import { createTestWizardPrompter } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  createPluginSetupWizardConfigure,
+  createQueuedWizardPrompter,
+  createTestWizardPrompter,
+  runSetupWizardConfigure,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
+import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
+import { telegramSetupPlugin } from "./channel.setup.js";
+import { probeTelegram } from "./probe.js";
 import { telegramSetupContract } from "./setup-core.js";
 import { telegramSetupDmPolicy } from "./setup-surface.helpers.js";
 import { telegramSetupWizard } from "./setup-surface.js";
+import { resolveTelegramToken } from "./token.js";
+
+vi.mock(import("./probe.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  probeTelegram: vi.fn(),
+}));
+
+async function setupBot(...textValues: string[]) {
+  const { prompter } = createQueuedWizardPrompter({ textValues });
+  const { cfg } = await runSetupWizardConfigure({
+    configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+    cfg: { channels: { telegram: { accounts: { default: { botToken: "previous" } } } } },
+    prompter,
+    options: { secretInputMode: "plaintext" as const },
+  });
+  return { token: resolveTelegramToken(cfg).token, prompter };
+}
 
 describe("Telegram setup", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it("checks each correction and keeps only the accepted bot", async () => {
+    vi.mocked(probeTelegram)
+      .mockResolvedValueOnce({ ok: false, status: 401, elapsedMs: 1 })
+      .mockResolvedValueOnce({ ok: false, status: 404, elapsedMs: 1 })
+      .mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
+    const { token, prompter } = await setupBot("mistyped", "revoked", "corrected");
+    expect(token).toBe("corrected");
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringMatching(/Telegram rejected.*@BotFather/),
+      "Telegram connection",
+    );
+  });
+  it("allows offline setup with a connection warning", async () => {
+    vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status: null, elapsedMs: 1 });
+    const { token, prompter } = await setupBot("bot-secret");
+    expect(token).toBe("bot-secret");
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringMatching(/offline\.\nDocs: .*docs\.openclaw\.ai\/cli\/channels/),
+      "Telegram connection",
+    );
+  });
+  it("shows the allowlist command for a named Telegram account", async () => {
+    const { prompter } = createQueuedWizardPrompter({ textValues: [] });
+    await telegramSetupWizard.finalize?.({
+      cfg: { channels: { telegram: { accounts: { work: { dmPolicy: "pairing" } } } } },
+      accountId: "work",
+      credentialValues: {},
+      runtime: createRuntimeSpies(),
+      prompter,
+      forceAllowFrom: false,
+    });
+    expect(prompter.note).toHaveBeenCalledWith(
+      expect.stringContaining(
+        formatCliCommand(
+          `openclaw config set channels.telegram.accounts.work.allowFrom "['YOUR_USER_ID']"`,
+        ),
+      ),
+      "Telegram DM access warning",
+    );
+  });
   it("enables environment credentials without authoring an inline or file token", () => {
     const input = {
       cfg: {},

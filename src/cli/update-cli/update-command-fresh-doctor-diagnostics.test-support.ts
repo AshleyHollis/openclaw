@@ -12,6 +12,7 @@ import {
   writeTriageUpdateFailure,
 } from "../../commands/triage-update.js";
 import { readReleasedTriageUpdateFailure } from "../../commands/triage-update.released-reader.test-support.js";
+import type { UpdateDoctorConfigChange } from "../../infra/update-doctor-config.js";
 import { UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV } from "../../infra/update-doctor-result.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
@@ -46,6 +47,9 @@ export function registerFreshDoctorDiagnosticTests({
       const release = createDeferred();
       const output = new UpdateFinalizationOutput();
       const onDoctorStep = vi.fn();
+      const configChanges: UpdateDoctorConfigChange[] = [
+        { kind: "migration", message: "Moved legacy heartbeat settings to Automations." },
+      ];
       const captured = {
         stdout: "Captured Doctor stdout\n",
         stderr: "Doctor: private fixture label\nDoctor: state schema\n",
@@ -57,7 +61,7 @@ export function registerFreshDoctorDiagnosticTests({
         await release.promise;
         await fs.writeFile(
           options.env![UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]!,
-          JSON.stringify({ status: "ok" }),
+          JSON.stringify({ status: "ok", configChanges }),
         );
         return captured;
       });
@@ -91,9 +95,8 @@ export function registerFreshDoctorDiagnosticTests({
         release.resolve();
         await withinTest(work, signal);
         expect(onDoctorStep).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ name: `${phase} doctor`, exitCode: 0 }),
+          expect.objectContaining({ name: `${phase} doctor`, exitCode: 0, configChanges }),
         );
-        // Terminal replay retains both diagnostic streams, including the live phase.
         expect(vi.mocked(defaultRuntime.error).mock.calls).toEqual([
           [captured.stdout.trimEnd()],
           [captured.stderr.trimEnd()],
@@ -279,10 +282,11 @@ export function registerFreshDoctorDiagnosticTests({
       { result: updateResult },
       { env: process.env, outputPath: path.join(root, "failure.json") },
     );
-    const readCurrent: typeof readReleasedTriageUpdateFailure = async (input, redaction) =>
-      (await readTriageUpdateArtifact(input, redaction)).failure;
-    for (const read of [readCurrent, readReleasedTriageUpdateFailure]) {
-      const failure = await read(outputPath, { env: process.env, stateDir });
+    const readContext = { env: process.env, stateDir };
+    for (const failure of [
+      (await readTriageUpdateArtifact(outputPath, readContext)).failure,
+      await readReleasedTriageUpdateFailure(outputPath, readContext),
+    ]) {
       expect(failure).toMatchObject({
         result: {
           reason: "post-update-plugins",

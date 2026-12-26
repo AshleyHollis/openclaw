@@ -13,11 +13,14 @@ import { buildAgentSystemPrompt } from "../../agents/system-prompt.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createGatewayTool } from "../../agents/tools/gateway-tool.js";
 import { createMacosAppInstallOwner } from "../../commands/test-runtime-config-helpers.js";
+import { resolveConfigPath } from "../../config/paths.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { deferGatewayRestartUntilIdle } from "../../infra/restart.js";
 import {
   createGatewayUpdateLifecycle,
   type UpdateCheckLifecycle,
@@ -28,6 +31,7 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createTempHomeEnv, type TempHomeEnv } from "../../test-utils/temp-home.js";
 import { resolvePrefix } from "../../update/store.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { resolveGatewayScopedTools } from "../tool-resolution.js";
 
@@ -389,6 +393,43 @@ it.each(["git", "package"] as const)(
   },
 );
 
+it.each(["before", "during"])(
+  "keeps one update running when plugin recovery requests a restart %s preparation",
+  async (order) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+    const recovery = vi.fn(() => ({ status: "failed" as const }));
+    const defer = () =>
+      deferGatewayRestartUntilIdle({
+        reason: "config reload: hot reload recovery",
+        getPendingCount: () => (order === "before" ? 1 : 0),
+        maxWaitMs: 300_000,
+        timeoutIntent: { force: true, reason: "config reload forced restart" },
+        emitHooks: { emitRestart: recovery },
+      });
+    const build = createDeferred<{ status: string }>();
+    prepareUpdate.mockImplementationOnce(() => build.promise);
+    let restart = order === "before" ? defer() : undefined;
+    try {
+      const { payload } = await invoke({});
+      expect(payload).toMatchObject({ ok: true, runId: expect.any(String) });
+      expect(prepareUpdate).toHaveBeenCalledOnce();
+      restart ??= defer();
+      await vi.advanceTimersByTimeAsync(301_000);
+      expect(recovery).not.toHaveBeenCalled();
+      build.resolve({ status: "pending" });
+      await vi.waitFor(() =>
+        expect(scheduleGatewayRestart).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ reason: "update.run", updateRunId: payload.runId }),
+        ),
+      );
+    } finally {
+      restart?.cancel();
+      build.resolve({ status: "failed" });
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("restarts into the prepared release after the requested delay", async () => {
   prepareUpdate.mockResolvedValueOnce({
     status: "pending",
@@ -512,6 +553,30 @@ it("prepares package installs through the release path on the stable channel", a
   );
 });
 
+it("aborts preparation when the Gateway stops", async () => {
+  await invoke({});
+  await vi.waitFor(() => expect(prepareUpdate).toHaveBeenCalledOnce());
+  const [params] = prepareUpdate.mock.calls[0] as unknown as [{ signal: AbortSignal }];
+  expect(params.signal.aborted).toBe(false);
+  await lifecycle.stop();
+  expect(params.signal.aborted).toBe(true);
+});
+
+it("prepares the channel saved by update --channel before the runtime config reloads", async () => {
+  install.kind = "package";
+  const configPath = resolveConfigPath();
+  await fs.mkdir(path.dirname(configPath), { recursive: true });
+  await fs.writeFile(configPath, JSON.stringify({ update: { channel: "beta" } }));
+  const { payload } = await invoke({}, null, {
+    getRuntimeConfig: () => ({ update: { channel: "stable" } }),
+    broadcast: vi.fn(),
+  });
+  expect(payload).toMatchObject({ ok: true });
+  await vi.waitFor(() =>
+    expect(prepareUpdate).toHaveBeenCalledWith(expect.objectContaining({ channel: "beta" })),
+  );
+});
+
 it("refuses an unrecognized installation before recording or preparing an update", async () => {
   install.kind = "unknown";
   const { payload } = await invoke({});
@@ -570,6 +635,73 @@ async function expectPolicyAccepted(
   );
   expect(scheduleGatewayRestart).not.toHaveBeenCalled();
 }
+
+it("reports skipped completion notices when an owner updates from a Discord guild channel", async () => {
+  const notifier = await preparePolicyCase({ commands: { ownerAllowFrom: ["discord:owner"] } });
+  notifier.mockRestore();
+  const sessionKey = "agent:main:discord:channel:123456789012345678";
+  const route = { channel: "discord", to: "channel:123456789012345678", accountId: "primary" };
+  const entry = {
+    sessionId: "guild-update",
+    updatedAt: 1,
+    delivery: normalizeSessionDeliveryState({
+      context: route,
+      origin: { provider: "discord", chatType: "channel" },
+    }),
+  };
+  await upsertSessionEntryCore(
+    {
+      agentId: "main",
+      sessionKey,
+      storePath: path.join(home.home, ".openclaw", "agents", "main", "sessions", "sessions.json"),
+    },
+    entry,
+  );
+  const transport = await import("../server-restart-sentinel-notice.js");
+  vi.spyOn(transport, "resolveGatewayLifecycleNoticeRoute").mockResolvedValue(route);
+  const send = vi.spyOn(transport, "sendGatewayLifecycleNotice").mockResolvedValue(false);
+  const result = await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey,
+      turnSourceChannel: route.channel,
+      turnSourceTo: route.to,
+      turnSourceAccountId: route.accountId,
+    },
+    () =>
+      createGatewayTool({ senderIsOwner: true, requesterSenderId: "owner" }).execute("update", {
+        action: "update.run",
+      }),
+  );
+  await expectPolicyAccepted(
+    policyHost.payload,
+    { channel: "discord", accountId: "primary", senderId: "owner" },
+    "chat",
+    sessionKey,
+  );
+  const [run] = await listUpdateRunsAsync();
+  const reason = "target is not a current command owner";
+  expect(run?.steps).toContainEqual(
+    expect.objectContaining({ step: "notice:ack", status: "skipped", detail: reason }),
+  );
+  expect(send).not.toHaveBeenCalled();
+  const valid = validateUpdateRunResult(policyHost.payload);
+  expect.soft(valid, JSON.stringify(validateUpdateRunResult.errors)).toBe(true);
+  expect.soft(policyHost.payload).toMatchObject({
+    ackDelivered: false,
+    ackQueued: false,
+    acknowledgement: expect.stringMatching(
+      /Automatic completion notices.+Settings → Updates.+openclaw update status/u,
+    ),
+  });
+  expect.soft(result.details).toMatchObject({
+    ok: true,
+    next: expect.stringMatching(/Reply with the update acknowledgement.+Do not wait/u),
+  });
+  expect(result.details).not.toMatchObject({
+    next: expect.stringContaining("Wait for the automatic"),
+  });
+});
 
 it.each(["revoked", "reassigned", "unchanged", "webchat", "channel-less"])(
   "uses current owner policy after tool construction: %s",
@@ -648,7 +780,7 @@ it.each(["slack", "discord"] as const)(
         runtimeInfo: { channel },
       });
       const action = expectDefined(
-        prompt.match(/`gateway`\s+([\w.]+)\s+only for built-in-updater installs/u)?.[1],
+        prompt.match(/`gateway` runs `([\w.]+)` \(built-in-updater installs\)/u)?.[1],
         "prompt-advertised update action",
       );
       expect(action).toBe("update.run");

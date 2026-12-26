@@ -659,7 +659,6 @@ describe("mobile release CI tools", () => {
         stat: '#!/bin/bash\nprintf "%s:kvm:660\\n" "$(/usr/bin/id -u)"\n',
         emulator: emulatorSource,
       });
-      // The real action runs unchanged except for host-only paths and privileged tool boundaries.
       const body = kvmSetup
         .replaceAll("/usr/bin/timeout", executable("timeout"))
         .replaceAll("/usr/bin/sudo", executable("sudo"))
@@ -858,12 +857,10 @@ describe("mobile release CI tools", () => {
           "-c",
           [
             "set -euo pipefail",
-            // Observation waits use a clock; the timeout and cleanup probes below use real time.
             "unset SECONDS",
             "SECONDS=0",
             "sleep() {",
             '  if [[ -n "${probe_pid:-}" ]]; then',
-            // Join the short-lived adb fixture without racing its output or exit status.
             '    wait "$probe_pid" 2>/dev/null || :',
             "  else",
             "    SECONDS=$((SECONDS + $1))",
@@ -895,7 +892,6 @@ describe("mobile release CI tools", () => {
           cause: error,
         });
       });
-      // A rejected managed join leaves this root outside automatic cleanup.
       joinedObservationRoots.push(root);
       const snapshotsRoot = path.join(diagnosticDir, "cold-boot-snapshots");
       return {
@@ -1028,7 +1024,6 @@ describe("mobile release CI tools", () => {
         "SECONDS=0",
         'mkfifo "$PROBE_READY_FILE"',
         'exec 3<>"$PROBE_READY_FILE"',
-        // Expire only after the child has installed its TERM trap and recorded its PID.
         "sleep() {",
         "  read -r ready <&3",
         '  [[ "$ready" == ready ]]',
@@ -1175,7 +1170,6 @@ describe("mobile release CI tools", () => {
       const aptSourceParts = path.join(runnerTemp, "openclaw-android-apt-sourceparts-disabled");
       const aptLog = path.join(root, "apt.log");
       const installSentinel = path.join(root, "install-ran");
-      const adapterSentinel = path.join(root, "adapter-ran");
       const kvmSentinel = path.join(root, "kvm-ran");
       const adapterSource = shell(
         'output=""',
@@ -1184,7 +1178,6 @@ describe("mobile release CI tools", () => {
         "done",
         'test -n "$output"',
         'printf "jpeg\\n" >"$output"',
-        'printf "adapter\\n" >"$ADAPTER_SENTINEL"',
       );
       fs.mkdirSync(bin);
       fs.mkdirSync(runnerTemp);
@@ -1272,7 +1265,6 @@ describe("mobile release CI tools", () => {
       const result = bash(
         [body, 'printf "kvm\\n" >"$KVM_SENTINEL"'].join("\n"),
         {
-          ADAPTER_SENTINEL: adapterSentinel,
           ADAPTER_SOURCE: path.join(root, "adapter-source.sh"),
           APT_LOG: aptLog,
           APT_SOURCE: aptSource,
@@ -1735,7 +1727,6 @@ describe("mobile release CI tools", () => {
         timeoutMs: number;
       }) => {
         const pidFile = path.join(runnerTemp, `${name}.pid`);
-        // Publish both PIDs before the grandchild can trigger the output cap.
         const childSource = `process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.env.PID_FILE, \`\${process.ppid}\\n\${process.pid}\\n\`); ${grandchildSource}`;
         const parentSource = [
           'process.on("SIGTERM", () => {});',

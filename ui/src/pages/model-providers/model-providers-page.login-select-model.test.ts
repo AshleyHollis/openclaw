@@ -21,7 +21,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// A local model (for example a running llama.cpp) is available, but it is not the agent's choice.
 const localModel = { provider: "llama-cpp", id: "local", name: "Local model", available: true };
 
 it.each([
@@ -33,7 +32,6 @@ it.each([
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, answer } = loginHarness();
     const originalRequest = request.getMockImplementation()!;
-    // Hold every catalog read after sign-in: the dialog must not depend on one.
     const laterCatalog = deferred<unknown>();
     let catalogReads = 0;
     request.mockImplementation(async (method, ...args) => {
@@ -76,6 +74,29 @@ it.each([
         );
         expect(text(".model-setup-wizard__success-description")).toBe(
           "Example best is ready for your agent.",
+        );
+        const starter = page.querySelector<HTMLButtonElement>("[data-login-start-chat]")!;
+        starter.focus();
+        expect(document.activeElement).toBe(starter);
+        laterCatalog.resolve({
+          models: [
+            localModel,
+            { provider: "example", id: "other", name: "Example other", available: true },
+            { provider: "example", id: "best", name: "Example best", available: true },
+          ],
+        });
+        await waitForSolid(() =>
+          expect(page.querySelector(".model-setup-wizard__success .model-picker")).not.toBeNull(),
+        );
+        expect(page.querySelector("[data-login-start-chat]")).toBe(starter);
+        expect(document.activeElement).toBe(starter);
+        expect(starter.textContent).toBe("Start a new chat with Example best");
+        starter.click();
+        await waitForSolid(() =>
+          expect(create).toHaveBeenCalledWith(
+            { agentId: "writer", model: "example/best" },
+            { signal: expect.any(AbortSignal) },
+          ),
         );
       } else {
         await waitForSolid(() =>
@@ -122,8 +143,6 @@ it("names the account a sign-in connected under its heading", async () => {
   }
 });
 
-// The provider's rolled-up status is its worst account, so one expired account must not hide
-// which account this sign-in added or renewed.
 const account = (
   id: string,
   status: "ok" | "expired",

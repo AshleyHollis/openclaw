@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
@@ -22,14 +23,8 @@ async function readLegacyTrial(prefix: string) {
   const text = await fs
     .readFile(path.join(prefix, "releases", ".trial"), "utf8")
     .catch(ignoreMissingPath);
-  if (text === undefined) {
-    return null;
-  }
-  try {
-    return legacyTrialSchema.safeParse(JSON.parse(text)).data;
-  } catch {
-    return undefined; // Malformed JSON: JSON.parse throws only SyntaxError.
-  }
+  const record = text === undefined ? null : safeParseJsonRecord(text);
+  return record && legacyTrialSchema.safeParse(record).data;
 }
 
 async function matchesSelectedRelease(root: string, target: string, prefix: string) {
@@ -48,7 +43,6 @@ async function matchesSelectedRelease(root: string, target: string, prefix: stri
   );
 }
 
-/** Called only inside the candidate daemon command's already-admitted executor grant. */
 export async function prepareLegacyTrialRun(
   runId: string,
   root: string,
@@ -104,16 +98,10 @@ export async function captureLegacyTrial(
   return trial;
 }
 
-/** Core readiness ends only the legacy trial this Gateway actually runs, without opening history. */
 export async function disarmLegacyTrial(
-  root: string | null,
-  buildId: string | null,
-  captured?: LegacyTrial,
+  root: string,
+  trial: LegacyTrial,
 ): Promise<LegacyTrialReceipt | undefined> {
-  const trial = captured ?? (await captureLegacyTrial(root, buildId));
-  if (!root || !trial || trial.buildId !== buildId) {
-    return undefined;
-  }
   const prefix = resolvePrefix();
   if (!(await matchesSelectedRelease(root, trial.target, prefix))) {
     return undefined;

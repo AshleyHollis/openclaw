@@ -93,6 +93,24 @@ describe("CORE_HEALTH_CHECKS", () => {
     tmp = undefined;
   });
 
+  it.each(["work", "default"])(
+    "keeps the checked profile in Gateway mode repairs (%s)",
+    async (profile) => {
+      const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/gateway-config");
+      const findings = await withEnvAsync(
+        { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: "other-container" },
+        () => check.detect({ ...context({}), env: { OPENCLAW_PROFILE: profile } }),
+      );
+      const commands = [...(findings[0]?.fixHint?.matchAll(/`([^`]+)`/g) ?? [])].map(
+        (match) => match[1],
+      );
+      expect(commands).toEqual([
+        `openclaw --profile ${profile} configure`,
+        `openclaw --profile ${profile} config set gateway.mode local`,
+      ]);
+    },
+  );
+
   it("does not discover unavailable skills without an unambiguous workspace", async () => {
     const check = getCheck(createCoreHealthChecks(), "core/doctor/skills-readiness");
     expect(check).toMatchObject({ defaultEnabled: false, repair: expect.any(Function) });
@@ -270,7 +288,6 @@ describe("CORE_HEALTH_CHECKS", () => {
       "openai/not-in-the-local-catalog",
       "google/not-in-the-local-catalog",
     ];
-    // OpenRouter's decision-only seed rows do not establish a conversational catalog.
     const accepted = [
       "groq/openai/gpt-oss-120b",
       "google/gemini-2.5-flash",

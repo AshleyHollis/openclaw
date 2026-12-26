@@ -39,6 +39,25 @@ Status and audit output use **Tailscale exposure** for this OpenClaw Serve/Funne
 
 Open: `https://<magicdns>/` (or your configured `gateway.controlUi.basePath`)
 
+Managed Serve also claims a separate tailnet-only HTTPS port for isolated
+widgets, such as Canvas documents and MCP Apps. The port matches
+`mcp.apps.sandboxPort` (by default, the Gateway port plus one). Tailnet grants or
+ACLs must allow that HTTPS port as well as the main UI port. The sandbox route
+serves only the isolated sandbox, not the Gateway UI or API. OpenClaw releases
+the claim when the Gateway stops.
+
+If the sandbox HTTPS port is already in use, OpenClaw leaves the existing route
+alone. The main UI remains available, but widgets that need the isolated host
+show an error with a Retry button instead of loading over managed Serve. Choose
+a free sandbox port or configure a dedicated sandbox origin manually, then
+restart. If you added a manual Serve route for the sandbox port before this
+feature, remove it or keep your explicit `mcp.apps.sandboxOrigin`.
+
+An explicit `mcp.apps.sandboxOrigin` takes precedence over the automatic
+sandbox route. Setting or removing it while the Gateway runs releases or claims
+the automatic route without a restart. Local access, externally managed proxies,
+and Funnel retain their existing behavior.
+
 ### Tailnet-only (bind to Tailnet IP)
 
 Use this to have the gateway listen directly on the Tailnet IP, with no Serve/Funnel:
@@ -58,7 +77,7 @@ Connect a native or CLI client from another Tailnet device:
 
 The browser Control UI can create and sign device identity over the direct plain-HTTP address using pure-JavaScript Ed25519. With token/password auth, the shared secret still does not replace browser device identity.
 
-Plain HTTP remains a downgraded transport: identity signing does not encrypt the page, shared secret, or Gateway traffic. Prefer Tailscale Serve for HTTPS. See [Insecure HTTP](/web/control-ui#insecure-http).
+Plain HTTP remains a downgraded transport: identity signing does not encrypt the page, shared secret, or Gateway traffic. Prefer Tailscale Serve for HTTPS. See [Insecure HTTP](/web/control-ui/connect-and-pair#insecure-http).
 
 Loading the Control UI from the Tailnet address itself is a private same-origin request and needs no `gateway.controlUi.allowedOrigins` entry. Public or cross-origin browser deployments need an allowed origin.
 

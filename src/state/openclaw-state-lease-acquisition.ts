@@ -19,10 +19,10 @@ import type { OpenClawStateLeaseAcquisition } from "./openclaw-state-lease.types
 
 const log = createSubsystemLogger("state/lease");
 
-/** Wait for recorded holders; each storage owner admits and settles its own write. */
 export async function acquireOpenClawStateLease(params: {
   label: string;
   waitMs: number;
+  onHeld?: (elapsedMs: number) => void;
   signal?: AbortSignal;
   assertCurrent(): void;
   prepare?(this: void): void;
@@ -134,7 +134,6 @@ export async function acquireOpenClawStateLease(params: {
         );
       }
       if (outcome.kind === "acquired") {
-        // Publish cleanup custody before cancellation can reject callback entry.
         params.acquired(outcome.expiresAt);
         assertCurrent();
         return;
@@ -154,6 +153,7 @@ export async function acquireOpenClawStateLease(params: {
           `Waiting for ${params.label} held by ${outcome.holder.owner}; current lease ${expiry}.`,
         );
       }
+      params.onHeld?.(now - startedAt);
       attempt += 1;
       try {
         await sleepWithAbort(

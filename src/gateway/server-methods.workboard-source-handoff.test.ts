@@ -57,6 +57,12 @@ it("refuses an independently injected legacy host before invoking its transport"
     gateway: {
       isAvailable: async () => true,
       request,
+      appendAgentMessage: async () => {
+        throw new Error("Legacy append must not be invoked");
+      },
+      notifyPage: async () => {
+        throw new Error("Legacy notification must not be invoked");
+      },
       openPluginPanel: async () => {
         throw new Error("Legacy panel broker must not be invoked");
       },
