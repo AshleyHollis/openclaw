@@ -27,6 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-node-env
+        id: setup
         with:
           cache-mode: "off"
           install-bun: "false"
@@ -66,6 +67,9 @@ jobs:
           OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
           OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS: "1"
         run: pnpm ui:build
+      - name: Check Workboard card views
+        if: ${{ !cancelled() && matrix.check == 'ui' && steps.setup.outcome == 'success' }}
+        run: pnpm exec oxlint --type-aware --threads=1 --tsconfig extensions/tsconfig.json extensions/workboard/browser/pages/workboard/view-card-*.tsx
 
   media-case-alias:
     # Linux skips these three assertions on case-sensitive volumes.
