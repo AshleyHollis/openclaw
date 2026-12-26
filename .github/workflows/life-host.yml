@@ -1,0 +1,67 @@
+name: Life host comparison
+
+# Run alongside CI until coverage and timings have been verified.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: life-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    if: github.repository == 'AshleyHollis/openclaw'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [contracts, authority, persistence, ui]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: "off"
+          install-bun: "false"
+      - name: Production types and plugin boundaries
+        if: matrix.check == 'contracts'
+        run: |
+          pnpm tsgo:prod
+          pnpm lint:kysely
+          pnpm lint:extensions:no-src-outside-plugin-sdk
+          pnpm lint:extensions:no-relative-outside-package
+          pnpm lint:extensions:no-normalization-core-bypass
+      - name: Session visibility and publication
+        if: matrix.check == 'authority'
+        run: |
+          node scripts/run-vitest.mjs --maxWorkers=2 \
+            src/gateway/session-access-authority.test.ts \
+            src/gateway/server.guest-session-access.test.ts \
+            src/gateway/server-plugin-rpc-authority.test.ts \
+            src/gateway/server-methods/sessions-sharing.patch-worker.test.ts \
+            src/gateway/server-methods/sessions-public-share.test.ts \
+            src/gateway/server-methods.workboard-source-handoff.test.ts
+      - name: Storage, media custody and review rollback
+        if: matrix.check == 'persistence'
+        run: |
+          node scripts/run-vitest.mjs --maxWorkers=2 \
+            src/infra/filesystem-identity.test.ts \
+            src/infra/sqlite-coordinator.test.ts \
+            src/media/store.read-scope.test.ts \
+            src/media/inbound-original-custody.test.ts \
+            extensions/workboard/src/result-review.test.ts \
+            extensions/workboard/src/sqlite-result-review.test.ts \
+            test/extension-test-boundary.test.ts
+      - name: Enforce release asset budgets
+        if: matrix.check == 'ui'
+        env:
+          OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
+          OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS: "1"
+        run: pnpm ui:build
