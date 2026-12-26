@@ -3315,3 +3315,95 @@ it.skipIf(process.platform === "win32").each([
   const outcome = runCiGateFixture(results);
   expect(outcome.status, `${outcome.stdout}\n${outcome.stderr}`).toBe(exit);
 });
+
+describe("Life fork affected test selection", () => {
+  const fixture = {
+    eventName: "pull_request" as const,
+    repository: "AshleyHollis/openclaw",
+    runnerProfile: "github" as const,
+    checkFamilyScope: true,
+    changedPaths: ["src/focused.ts"],
+    selectedTestTargets: ["src/focused.test.ts"],
+    scopeEnv: {
+      OPENCLAW_CI_CHANGED_BASE: "b".repeat(40),
+      OPENCLAW_CI_WORKFLOW_REVISION: "a".repeat(40),
+      GITHUB_SHA: "a".repeat(40),
+    },
+  };
+
+  it("selects the changed owner without a full-validation receipt or losing the build", () => {
+    const { outputs, summary } = runBundledManifest({ ...fixture, startupCorpusSelection: true });
+    const full = runBundledManifest({
+      ...fixture,
+      startupCorpusSelection: true,
+      scopeEnv: { ...fixture.scopeEnv, OPENCLAW_CI_NODE_SELECTION: "full" },
+    });
+    const steps = readCiWorkflow().jobs["build-artifacts"].steps as WorkflowStep[];
+    const verifiers = requiredWorkflowStep(steps, "Run built artifact checks");
+    expect(
+      String(
+        evaluateWorkflowExpression(
+          verifiers.env?.RUN_CORE_SUPPORT_BOUNDARY,
+          planningContext("pull_request", outputs),
+        ),
+      ),
+    ).toBe("true");
+    expect(readJsonOutput(outputs, "startup_corpus_test_files_json").length).toBeGreaterThan(0);
+    expect(outputs.startup_corpus_test_files_json).toBe(
+      full.outputs.startup_corpus_test_files_json,
+    );
+    expect(outputs.validation_tier).toBe("affected");
+    expect(outputs.run_check).toBe("true");
+    expect(outputs.run_build_artifacts).toBe("true");
+    expect(outputs.run_pr_kysely_guardrails).toBe("true");
+    expect(outputs.run_pr_madge_import_cycles).toBe("true");
+    expect(readJsonOutput(outputs, "checks_node_core_nondist_matrix").include).toMatchObject([
+      { check_name: "changed-node-plan" },
+    ]);
+    expect(summary).not.toContain("### CI release qualification");
+  });
+
+  const broad: [string, NonNullable<Parameters<typeof runBundledManifest>[0]>][] = [
+    ["upgrade", { changedPaths: ["package.json", "src/focused.ts"] }],
+    ["manual dispatch", { eventName: "workflow_dispatch", historicalCompatibility: false }],
+    ["unknown diff", { changedPaths: null }],
+    ["stale workflow", { scopeEnv: { OPENCLAW_CI_WORKFLOW_REVISION: "b".repeat(40) } }],
+    ["stale checkout", { scopeEnv: { GITHUB_SHA: "c".repeat(40) } }],
+    ["unowned source", { changedPaths: ["src/unowned.ts"] }],
+    ["mixed ownership", { changedPaths: ["src/focused.ts", "src/unowned.ts"] }],
+    ["invalid path", { changedPaths: ["src/./focused.ts"] }],
+    ["removed test", { changedPaths: ["src/focused.test.ts"], checkFamilyScope: false }],
+    ["renamed source", { changedPaths: ["src/old.ts", "src/focused.ts"], checkFamilyScope: false }],
+    [
+      "empty shards",
+      { changedPlannerSource: "export const createChangedNodeTestShards = () => [];" },
+    ],
+    [
+      "unresolved shards",
+      { changedPlannerSource: "export const createChangedNodeTestShards = () => null;" },
+    ],
+    ["zero base", { scopeEnv: { OPENCLAW_CI_CHANGED_BASE: "0".repeat(40) } }],
+    ["missing file", { checkFamilyScope: false }],
+    ["empty selection", { selectedTestTargets: [] }],
+    ["unverified base", { scopeEnv: { OPENCLAW_CI_CHANGED_BASE: "" } }],
+    ["external PR", { scopeEnv: { OPENCLAW_CI_HEAD_REPOSITORY: "other/openclaw" } }],
+    ["full label", { scopeEnv: { OPENCLAW_CI_FULL: "true" } }],
+    ["UI integration", { scopeEnv: { OPENCLAW_CI_RUN_UI_TESTS: "true" } }],
+    ["full selection", { scopeEnv: { OPENCLAW_CI_NODE_SELECTION: "full" } }],
+  ];
+  it.each(broad)("keeps broad Node coverage for %s", (_, options) => {
+    const { outputs } = runBundledManifest({
+      ...fixture,
+      ...options,
+      scopeEnv: {
+        ...fixture.scopeEnv,
+        ...options.scopeEnv,
+      },
+    });
+    expect(outputs.validation_tier).toBe("full");
+    expect(readJsonOutput(outputs, "checks_node_core_nondist_matrix").include).toMatchObject([
+      { check_name: "bundled-node-plan" },
+    ]);
+    expect(outputs.run_build_artifacts).toBe("true");
+  });
+});

@@ -649,11 +649,37 @@ const splitRuntimeJobs =
   typeof testRuntimePolicy?.ciTestShardRuntimes === "function";
 process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = testRuntimeMode;
 const nodeSelectionMode = process.env.OPENCLAW_CI_NODE_SELECTION === "full" ? "full" : "aggressive";
+// Only reduce the Node matrix for routine same-repository PRs. The preflight
+// diff uses --no-renames, so a removed source path also excludes renames.
+const lifeSourcePullRequest =
+  ordinaryPullRequest &&
+  process.env.OPENCLAW_CI_REPOSITORY === "AshleyHollis/openclaw" &&
+  process.env.OPENCLAW_CI_HEAD_REPOSITORY === process.env.OPENCLAW_CI_REPOSITORY &&
+  !releaseGate &&
+  !runUiTests &&
+  !fullUiPullRequest &&
+  checkoutRevision === workflowRevision &&
+  checkoutRevision === process.env.GITHUB_SHA &&
+  nodeSelectionMode !== "full" &&
+  process.env.OPENCLAW_CI_CHANGED_BASE !== "0".repeat(40) &&
+  /^[a-f0-9]{40}$/u.test(process.env.OPENCLAW_CI_CHANGED_BASE ?? "") &&
+  changedPaths !== null &&
+  changedPaths.length > 0 &&
+  changedPaths.every(
+    (file) =>
+      /^(?:src|extensions\/[^/]+\/src)\/[A-Za-z0-9_./-]+\.tsx?$/u.test(file) &&
+      !file.endsWith(".d.ts") &&
+      !file.includes("..") &&
+      !file.includes("/./") &&
+      !file.includes("//") &&
+      existsSync(file),
+  );
+const useOwnerSelection = runtimePullRequest || lifeSourcePullRequest;
 const nodeSelectionReasons = [];
 let selectedTestTargets;
 let nodeVolumeBaseline;
 const nodeVolumeContext =
-  runtimePullRequest && changedPaths !== null
+  useOwnerSelection && changedPaths !== null
     ? Object.freeze({
         revision: checkoutRevision,
         runtimePolicy: testRuntimeMode,
@@ -672,7 +698,7 @@ const nodeVolumeContext =
         }),
       })
     : undefined;
-if (runtimePullRequest && runNodeFull) {
+if (useOwnerSelection && runNodeFull) {
   if (changedPaths === null) {
     throw new Error("Current PR CI requires complete changed paths for Node test planning");
   }
@@ -697,6 +723,20 @@ if (runtimePullRequest && runNodeFull) {
       console.log(`Node test selection provenance: ${JSON.stringify(selection)}`);
     },
   });
+}
+// Don't pass fork narrowing to independent startup, UI or database plans.
+// A nearby test must be selected for every file, not just a shared smoke test.
+const lifeTargets =
+  lifeSourcePullRequest &&
+  changedPaths.every((file) =>
+    selectedTestTargets?.includes(
+      /\.test\.tsx?$/u.test(file) ? file : file.replace(/\.(tsx?)$/u, ".test.$1"),
+    ),
+  )
+    ? selectedTestTargets
+    : undefined;
+if (lifeSourcePullRequest) {
+  selectedTestTargets = undefined;
 }
 const selectedOwnerTestTargets = selectedTestTargets;
 const selectUiE2eFamily = (family) =>
@@ -984,7 +1024,7 @@ function createFullNodeTestPlan(options = {}) {
 let changedNodeTestShards = null;
 /** @type {string | undefined} */
 let changedNodeTestFallbackReason;
-if (runtimePullRequest && runNodeFull) {
+if (runNodeFull && (runtimePullRequest || lifeTargets)) {
   if (typeof changedNodeTestPlan.createChangedNodeTestShards !== "function") {
     throw new Error("Current PR CI target does not export createChangedNodeTestShards");
   }
@@ -992,7 +1032,7 @@ if (runtimePullRequest && runNodeFull) {
     volumeContext: nodeVolumeContext,
     baseRef: process.env.OPENCLAW_CI_CHANGED_BASE,
     compactNodeJobCap: compactPlanMode ? nodeMatrixLimit : undefined,
-    selectedTestTargets,
+    selectedTestTargets: lifeTargets ?? selectedTestTargets,
     dedicatedCoreTypeChecks: runNodeFull,
     dedicatedBuildArtifacts: runBuiltSourceVerifiers,
     dedicatedNativeChecks: { macos: runMacos, ios: runIosBuild, android: runAndroid },
@@ -1009,15 +1049,19 @@ if (runtimePullRequest && runNodeFull) {
     dedicatedUiE2e: (runUiE2e || runUiRealGateway) && !compatibilityTarget,
     dedicatedUiTests: runUiTests,
   });
-  if (changedNodeTestShards === null) {
+  if (lifeTargets && !changedNodeTestShards?.length) {
+    changedNodeTestShards = null;
+  } else if (changedNodeTestShards === null) {
     throw new Error(
       `Current PR CI requires a bounded changed-owner Node plan: ${changedNodeTestFallbackReason ?? "selector returned no plan"}`,
     );
+  } else {
+    console.log(
+      `Node test plan changed-set: ${changedNodeTestShards.filter((shard) => !shard.requiresDist).length} rows`,
+    );
   }
-  console.log(
-    `Node test plan changed-set: ${changedNodeTestShards.filter((shard) => !shard.requiresDist).length} rows`,
-  );
 }
+const lifeAffected = Boolean(lifeTargets && changedNodeTestShards);
 const narrowCheckScope = proposedCheckScope?.mode === "scoped" ? proposedCheckScope : null;
 const extensionLintMode =
   workflowEventName === "pull_request" &&
@@ -1378,7 +1422,8 @@ const runBuildArtifacts =
   publishedDriverUpdate ||
   (runMacosSwift && existsSync("apps/macos/Sources/OpenClaw/NativeExecPolicyOwner.swift")) ||
   (runNodeFull &&
-    (changedScopeHasBuildImpact ||
+    (lifeAffected ||
+      changedScopeHasBuildImpact ||
       runSqliteSessionLifecycle ||
       runBrowserNativeHost ||
       runDoctorPluginIndex ||
@@ -2054,7 +2099,7 @@ if (runCheckPlan && runNodeFull && !releaseFastLane) {
 const manifest = {
   release_scope: releaseScope,
   release_fast_lane: releaseFastLane,
-  validation_tier: validationTier,
+  validation_tier: lifeAffected ? "affected" : validationTier,
   docs_only: docsOnly,
   docs_changed: docsChanged,
   run_node: runNode,
@@ -2086,7 +2131,8 @@ const manifest = {
   run_skills_python: runSkillsPython,
   run_windows: runWindows,
   run_build_artifacts: runBuildArtifacts,
-  run_built_source_verifiers: runBuiltSourceVerifiers,
+  // Retain core-support verification even if no selected Node shard needs dist.
+  run_built_source_verifiers: runBuiltSourceVerifiers || lifeAffected,
   run_proof_tier: runProofTier,
   run_browser_native_host: runBrowserNativeHost,
   run_doctor_plugin_index: runDoctorPluginIndex,
@@ -2507,7 +2553,11 @@ for (const [key, value] of Object.entries(manifest)) {
     "utf8",
   );
 }
-console.log(`CI release scope: ${releaseScope}`);
+if (lifeAffected) {
+  console.log("CI affected owner validation");
+} else {
+  console.log(`CI release scope: ${releaseScope}`);
+}
 if (releaseFastLane) {
   const running = `security-fast, check-shard (lint, prod/test types, guards, dependencies), check-docs when docs changed, and ${nodeTestShards.length} changed Node rows${runBuildArtifacts ? ", build-artifacts for selected owners" : ""}${dockerSeedLanes.length ? ", owner-selected Docker seed" : ""}${runQaSmokeCi ? ", owner-selected QA Smoke" : ""}`;
   console.log(
@@ -2571,7 +2621,8 @@ if (process.env.GITHUB_STEP_SUMMARY) {
         "\n",
     );
   }
-  if (selectedTestTargets) {
+  const reportedTargets = lifeAffected ? lifeTargets : selectedTestTargets;
+  if (reportedTargets) {
     const adaptiveOmissions = [
       ...new Set(
         nodeSelectionReasons
@@ -2591,13 +2642,13 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
       `### PR Node test selection (${nodeSelectionMode})\n\n` +
-        `Selected ${selectedTestTargets.length} files; ${changedNodeTestShards?.filter((shard) => !shard.requiresDist).length ?? 0} Node rows. ` +
+        `Selected ${reportedTargets.length} files; ${changedNodeTestShards?.filter((shard) => !shard.requiresDist).length ?? 0} Node rows. ` +
         "Set repository variable `OPENCLAW_CI_NODE_SELECTION=full` to restore the previous selection.\n\n" +
         (adaptiveOmissions.length
           ? `Adaptive Markdown pilot omitted ${adaptiveOmissions.length} unchanged qualified tests. Scheduled and release runs retain the full suite.\n\n<details><summary>Omitted Markdown tests</summary>\n<pre>${adaptiveOmissions.map(escapeSummaryHtml).join("\n")}</pre>\n</details>\n\n`
           : "") +
         "<details><summary>Selected files and selection rules</summary>\n<pre>" +
-        selectedTestTargets
+        reportedTargets
           .map((file) =>
             escapeSummaryHtml(
               `${file}\t${[...(reasons.get(file) ?? [])].toSorted((left, right) => left.localeCompare(right)).join(", ")}`,
@@ -2609,12 +2660,14 @@ if (process.env.GITHUB_STEP_SUMMARY) {
   }
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
-    `### CI release qualification\n\n- Scope: \`${releaseScope}\`\n- Target: \`${checkoutRevision}\`\n` +
-      (deferMacosSwift
-        ? "- Native app qualification: deferred; Linux, macOS, and Windows Node coverage retained.\n"
-        : npmQualification
-          ? "- Native app qualification: deferred except macOS Swift; Linux, macOS, and Windows Node coverage retained.\n"
-          : ""),
+    manifest.validation_tier === "affected"
+      ? `### Affected PR checks only\n\n- Target: \`${checkoutRevision}\`\n`
+      : `### CI release qualification\n\n- Scope: \`${releaseScope}\`\n- Target: \`${checkoutRevision}\`\n` +
+          (deferMacosSwift
+            ? "- Native app qualification: deferred; Linux, macOS, and Windows Node coverage retained.\n"
+            : npmQualification
+              ? "- Native app qualification: deferred except macOS Swift; Linux, macOS, and Windows Node coverage retained.\n"
+              : ""),
   );
 }
 
