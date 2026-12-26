@@ -1541,7 +1541,11 @@ describe("test-projects build admission", () => {
         args[0] === infraConfig
           ? include
           : args[0] === toolingConfig
-            ? (include ?? ["test/**/*.test.ts", "src/scripts/**/*.test.ts"])
+            ? (include ?? [
+                "test/**/*.test.ts",
+                "src/scripts/**/*.test.ts",
+                "downstream/scripts/*.test.mjs",
+              ])
             : args,
       ]);
       if (borrowed && original) {

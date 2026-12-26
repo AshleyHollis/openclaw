@@ -7,6 +7,7 @@ import {
   createWorkboardSqliteStores,
   workboardTestDatabaseInput,
 } from "./database-config.js";
+import type { WorkboardSqliteTestStores } from "./sqlite-store.js";
 
 function asyncKeyedStore<T>(store: {
   register(key: string, value: T): void;
@@ -22,9 +23,7 @@ function asyncKeyedStore<T>(store: {
   };
 }
 
-export function createKernelStores(
-  dbPath: string,
-): Omit<ReturnType<typeof createWorkboardSqliteStores>, "runWithWriteAuthority"> {
+export function createKernelStores(dbPath: string): WorkboardSqliteTestStores {
   if (workboardTestDatabaseInput()) {
     return createWorkboardSqliteStores({
       dbPath,

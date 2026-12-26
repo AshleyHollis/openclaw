@@ -240,7 +240,9 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   try {
     if (reading && originalRun) {
       continuation = await captureGatewayOperatorContinuation(admission);
-      if (!continuation) denied();
+      if (!continuation) {
+        denied();
+      }
     }
     assertIngress();
     const profile = profileId ? await prepareUserProfileRoleAuthority(profileId) : undefined;
@@ -375,16 +377,18 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           captured?.authority.signal?.throwIfAborted();
           continuation?.authority.signal?.throwIfAborted();
           const scope = "operator.sessions.read";
-          if (!operatorScopeSatisfied(scope, captured?.authority.scopes ?? originalScopes))
+          if (!operatorScopeSatisfied(scope, captured?.authority.scopes ?? originalScopes)) {
             denied();
+          }
           if (readClient) {
             const narrowed = currentRole(readClient);
             if (
               !operatorScopeSatisfied(scope, readClient.connect.scopes ?? []) ||
               (narrowed && narrowed.agents !== "*" && !narrowed.agents.includes(target.agentId)) ||
               !sharingFor(readClient, narrowed).canReadTarget(current)
-            )
+            ) {
               denied();
+            }
           }
           if (
             readRevision !== readGatewayAccessRevision() ||
@@ -436,7 +440,9 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       if (!sessionOnly) {
         try {
           const releaseContinuation = continuation?.authority.retain?.();
-          if (releaseContinuation) releases.push(releaseContinuation);
+          if (releaseContinuation) {
+            releases.push(releaseContinuation);
+          }
         } catch (error) {
           releaseSource?.();
           throw error;
@@ -507,7 +513,9 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           originalRun?.signal,
           continuation?.authority.signal,
         ])) {
-          if (!sourceSignal) continue;
+          if (!sourceSignal) {
+            continue;
+          }
           sourceSignal.addEventListener("abort", check, { once: true });
           releases.push(() => sourceSignal.removeEventListener("abort", check));
         }

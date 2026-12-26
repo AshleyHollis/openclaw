@@ -286,7 +286,9 @@ for (const path of ["cached", "worker"] as const) {
           active = false,
           fetched = false;
         vi.spyOn(lifecycle, "runSessionMutation").mockImplementation(async (params) => {
-          if (params.diagnosticLabel === "sharing") phase++;
+          if (params.diagnosticLabel === "sharing") {
+            phase++;
+          }
           return mutation(params);
         });
         let hits = 0,
@@ -295,8 +297,9 @@ for (const path of ["cached", "worker"] as const) {
         const respond = vi.fn<RespondFn>();
         vi.spyOn(authoritative, "readSessionEntryReadOnlyInWorker").mockImplementation(
           async (...args) => {
-            if (phase !== 2 || args[0].sessionKey !== f.scope.sessionKey || !args[1])
+            if (phase !== 2 || args[0].sessionKey !== f.scope.sessionKey || !args[1]) {
               return real(...args);
+            }
             active = true;
             try {
               return await real(...args);
@@ -307,8 +310,9 @@ for (const path of ["cached", "worker"] as const) {
         );
         vi.spyOn(facts, "readSessionEntryWithRetainedFacts").mockImplementation(
           async (db, scope, read) => {
-            if (!active || scope.sessionKey !== f.scope.sessionKey)
+            if (!active || scope.sessionKey !== f.scope.sessionKey) {
               return retained(db, scope, read);
+            }
             let called = false;
             const fetchEntry = () => {
               called = true;
@@ -318,32 +322,41 @@ for (const path of ["cached", "worker"] as const) {
               path === "worker" ? await fetchEntry() : await retained(db, scope, fetchEntry);
             const snapshot = result.ok ? result.value : undefined;
             const grant = validGrant(snapshot);
-            if (!snapshot || !grant) return result;
+            if (!snapshot || !grant) {
+              return result;
+            }
             fetched = called;
             hits++;
             pending =
               respond.mock.calls.length === 0 &&
               snapshot.sessionId === f.sessionId &&
               !f.client.invalidated;
-            if (mode === "caller") f.client.invalidated = true;
-            if (mode === "delete")
+            if (mode === "caller") {
+              f.client.invalidated = true;
+            }
+            if (mode === "delete") {
               runOpenClawAgentWriteTransaction(
-                (db) => deleteSessionEntryRows(db, f.scope.sessionKey),
+                (writer) => deleteSessionEntryRows(writer, f.scope.sessionKey),
                 f.scope,
               );
-            if (mode === "replace")
+            }
+            if (mode === "replace") {
               await upsertSessionEntryCore(f.scope, { sessionId: "synthetic-replacement" });
-            if (mode === "invalidate")
+            }
+            if (mode === "invalidate") {
               await upsertSessionEntryCore(f.scope, { publicShare: { ...grant, createdAt: -1 } });
-            if (mode === "revoke")
+            }
+            if (mode === "revoke") {
               await upsertSessionEntryCore(f.scope, { publicShare: undefined });
-            if (mode === "rotate")
+            }
+            if (mode === "rotate") {
               await upsertSessionEntryCore(f.scope, {
                 publicShare: publication.prepareSessionPublicShareGrant(
                   Object.assign({}, snapshot, { publicShare: undefined }),
                   f.scope.sessionKey,
                 ),
               });
+            }
             const live = loadSessionEntry(f.scope),
               current = validGrant(live);
             verified =
@@ -353,7 +366,7 @@ for (const path of ["cached", "worker"] as const) {
                   ? live?.sessionId === "synthetic-replacement" && !current
                   : live?.sessionId === f.sessionId &&
                     (mode === "rotate"
-                      ? !!current && current.id !== grant.id
+                      ? current !== undefined && current.id !== grant.id
                       : mode === "revoke" || mode === "invalidate"
                         ? !current
                         : current?.id === grant.id &&
@@ -372,7 +385,7 @@ for (const path of ["cached", "worker"] as const) {
         expect(fetched).toBe(path === "worker");
         expect(notify).toHaveBeenCalledTimes(mode === "control" ? 1 : 0);
         expect([hits, pending, verified]).toEqual([1, true, true]);
-        expect([rejected, respond.mock.calls.length, !!response?.[0], issued]).toEqual(
+        expect([rejected, respond.mock.calls.length, Boolean(response?.[0]), issued]).toEqual(
           mode === "control" ? [false, 1, true, true] : [true, 0, false, false],
         );
       }),
