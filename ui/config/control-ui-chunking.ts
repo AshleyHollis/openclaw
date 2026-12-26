@@ -136,6 +136,14 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/session-pr-automation.ts":
     case "ui/src/lib/session-pr-automation-spec.ts":
       return "chat-ci-automation-control";
+    case "ui/src/lib/board/widgets/browser.css":
+    case "ui/src/lib/board/widgets/report.css":
+    case "ui/src/lib/board/widgets/website.css":
+    case "ui/src/styles/board-document.css":
+      return "board-widget-styles";
+    case "ui/src/styles/mcp-app-confirm.css":
+    case "ui/src/styles/mcp-app-view.css":
+      return "mcp-app-styles";
     case "ui/src/styles/agents.css":
     case "ui/src/styles/agent-emoji-picker.css":
     case "ui/src/styles/multi-select.css":
