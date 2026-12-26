@@ -6,7 +6,7 @@ import { observeSqliteWorkerAdmissionForTest } from "openclaw/plugin-sdk/sqlite-
 import { describe, expect, it } from "vitest";
 import type { OpenClawPluginApi } from "../api.js";
 import { registerWorkboardResultReviewMethods } from "./gateway-result-review.js";
-import { WorkboardStore } from "./store.js";
+import type { WorkboardStore } from "./store.js";
 import { workboardTestDatabaseInput } from "./test/database-config.js";
 import { createKernelStores } from "./test/sqlite-kernel.js";
 import { createWorkboardSqliteTestHarness } from "./test/sqlite-store.js";
@@ -43,13 +43,15 @@ const input = {
 const scope = { tenant: "", boardId: "default", cardId: "card" };
 
 async function fixture(run: (first: WorkboardStore, second: WorkboardStore) => Promise<void>) {
+  // Load persistence only after the conformance engine mock is installed.
+  const { WorkboardStore: Store } = await import("./store.js");
   // openclaw-temp-dir: allow closes both SQLite owners before removing test data.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-result-review-"));
   const dbPath = path.join(dir, "workboard.sqlite");
   const firstStores = createKernelStores(dbPath),
     secondStores = createKernelStores(dbPath);
   const create = (stores: typeof firstStores) =>
-    new WorkboardStore(stores.cards, {
+    new Store(stores.cards, {
       ...stores,
       runWithWriteAuthority:
         stores.runWithWriteAuthority ??
