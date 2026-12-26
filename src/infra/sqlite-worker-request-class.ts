@@ -225,6 +225,7 @@ const coreCommands = new Set([
   "prune",
   "publishClosedTurn",
   "put",
+  "read",
   "readNextPending",
   "record",
   "recordFailure",
@@ -322,6 +323,7 @@ const coreCommands = new Set([
   "usageCache.prune",
   "usageCache.writeQuarters",
   "usageCache.writeRollup",
+  "validate",
 ]);
 
 const projectionCommands = new Map([

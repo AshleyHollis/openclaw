@@ -340,7 +340,7 @@ for (const path of ["cached", "worker"] as const) {
             if (mode === "rotate")
               await upsertSessionEntryCore(f.scope, {
                 publicShare: publication.prepareSessionPublicShareGrant(
-                  { ...snapshot, publicShare: undefined },
+                  Object.assign({}, snapshot, { publicShare: undefined }),
                   f.scope.sessionKey,
                 ),
               });

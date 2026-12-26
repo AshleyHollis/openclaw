@@ -90,6 +90,9 @@ vi.mock("../../config/sessions/session-transcript-delta-read.js", async () => {
             : {
                 kind: "page",
                 cursor: "visible-messages-final",
+                activeLeafEntryId: null,
+                generation: "fixture",
+                totalMessages: mocks.visibleMessages.length,
                 events: mocks.visibleMessages.map(visibleMessageEvent),
                 hasMore: false,
                 serializedBytes: 100,

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import test from "node:test";
 import { validateRetainedPackageProvenance } from "./validate-packaged-candidate.mjs";
+
+const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
 
 test("retained package binds successful trusted workflow and exact artifact", async () => {
   const candidate = JSON.parse(

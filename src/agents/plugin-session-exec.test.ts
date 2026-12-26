@@ -12,6 +12,7 @@ function setup(scopes: string[]) {
     grant: {
       owner: false,
       automations: "none",
+      currentConversationRead: false,
       skillAuthoring: false,
       questionReplace: false,
       commands: "none",

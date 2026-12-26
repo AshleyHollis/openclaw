@@ -115,6 +115,7 @@ const rawSqliteAllowPathGroups = {
     "src/state/sqlite-schema-shape.test-support.ts",
   ],
   "schema-less ownership token: lock only, no data queries; Kysely has no lock primitive": [
+    "src/infra/sqlite-coordinator.ts",
     "src/infra/sqlite-snapshot-staging.ts",
   ],
   "backup snapshot maintenance": [

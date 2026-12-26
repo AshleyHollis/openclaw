@@ -43,6 +43,7 @@ export { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-
 export { readOpenClawDatabaseQuarantineFailure } from "../state/openclaw-quarantine-store.js";
 
 export { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+export { observeSqliteWorkerAdmissionForTest } from "../../test/helpers/sqlite-worker-admission-observer.js";
 export { useSqliteWorkerFault } from "../../test/helpers/sqlite-worker-fault.js";
 
 export { withNativeSessionMutationForTest } from "./test-helpers/native-session-mutation.js";

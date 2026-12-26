@@ -440,9 +440,25 @@ it.each([
         removed: true,
         activeRunCancellationRequested: true,
       });
-      await addOneShot(cron, "independent replacement one-shot", atMs, {
-        id: original.id,
-        deleteAfterRun,
+      const name = "independent replacement one-shot";
+      await expect(
+        addOneShot(cron, name, atMs, {
+          id: original.id,
+          deleteAfterRun,
+        }),
+      ).rejects.toThrow(`cron job already exists: ${original.id}`);
+      // A restored snapshot can contain a same-ID job even though normal admission rejects it.
+      await saveCronStore(storePath, {
+        version: 1,
+        jobs: [
+          {
+            ...original,
+            name,
+            enabled: true,
+            deleteAfterRun,
+            state: { nextRunAtMs: atMs },
+          },
+        ],
       });
 
       payload.release.resolve();

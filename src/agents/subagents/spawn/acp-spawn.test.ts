@@ -428,6 +428,7 @@ describe("spawnAcpDirect", () => {
         grant: {
           owner: true,
           automations: "manage",
+          currentConversationRead: true,
           skillAuthoring: true,
           questionReplace: true,
           commands: "all",

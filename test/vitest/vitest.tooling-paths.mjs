@@ -6,7 +6,11 @@ import {
 import { toolingIsolatedTestFiles } from "./vitest.tooling-isolated-paths.mjs";
 import { boundaryTestFiles } from "./vitest.unit-paths.mjs";
 
-export const toolingTestInclude = ["test/**/*.test.ts", "src/scripts/**/*.test.ts"];
+export const toolingTestInclude = [
+  "test/**/*.test.ts",
+  "src/scripts/**/*.test.ts",
+  "downstream/scripts/*.test.mjs",
+];
 
 export const toolingDockerTestFiles = [
   "test/scripts/docker-build-helper.test.ts",
