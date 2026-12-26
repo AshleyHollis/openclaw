@@ -11,6 +11,7 @@ on:
       - "scripts/pr-lib/**"
       - "scripts/pnpm-runner.mts"
       - "scripts/lib/**"
+      - "!scripts/lib/database-worker-compat.mts"
       # CI planners are Linux-owned; retain inputs used by native worker preparation.
       - "!scripts/lib/ci-*.mts"
       - "!scripts/lib/ci-*.mjs"
@@ -49,6 +50,7 @@ on:
       - "test/helpers/**"
       - "!test/helpers/**/*.test.ts"
       - "test/vitest/**"
+      - "!test/vitest/**/*.test.ts"
       - "config/ci-adaptive-markdown.json"
       - "test/setup*.ts"
       - "test/test-home-policy.mts"
@@ -87,7 +89,7 @@ jobs:
       EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
       EXPECTED_WORKFLOW_SHA: ${{ github.workflow_sha }}
       OPENCLAW_VITEST_RUNTIME: node
-      OPENCLAW_VITEST_MAX_WORKERS: "1"
+      OPENCLAW_VITEST_MAX_WORKERS: "2"
     steps:
       - name: Checkout PR source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -151,4 +153,4 @@ jobs:
           test/scripts/pr-operation-lock.test.ts
           test/scripts/pr-git-invocation.test.ts
           test/scripts/package-mac-dist.test.ts
-          --maxWorkers=1
+          --maxWorkers=2
