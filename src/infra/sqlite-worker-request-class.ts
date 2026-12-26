@@ -225,7 +225,6 @@ const coreCommands = new Set([
   "prune",
   "publishClosedTurn",
   "put",
-  "read",
   "readNextPending",
   "record",
   "recordFailure",
@@ -323,8 +322,10 @@ const coreCommands = new Set([
   "usageCache.prune",
   "usageCache.writeQuarters",
   "usageCache.writeRollup",
-  "validate",
 ]);
+
+// Domain verbs also occur as standalone worker operations. Do not relabel those.
+const domainOnlyCommands = new Set(["read", "validate"]);
 
 const projectionCommands = new Map([
   ["preflight", "transcript-projection.preflight"],
@@ -363,19 +364,23 @@ export function classifyWorkerRequest(commandType: unknown, commandInput?: unkno
   if (commandType === "database.domain.execute" || commandType === "database.domain.publish") {
     const publication = isRecord(commandInput) ? commandInput : undefined;
     const inner = publication && isRecord(publication.command) ? publication.command : undefined;
+    const innerType = inner?.type;
     const moduleUrl = publication?.moduleUrl;
     if (
       commandType === "database.domain.publish" &&
       typeof moduleUrl === "string" &&
-      typeof inner?.type === "string" &&
+      typeof innerType === "string" &&
       projectionModuleSuffixes.some((suffix) => moduleUrl.endsWith(suffix))
     ) {
-      const projection = projectionCommands.get(inner.type);
+      const projection = projectionCommands.get(innerType);
       if (projection) {
         return projection;
       }
     }
-    const label = inner ? classifyWorkerRequest(inner.type) : "execute";
+    if (typeof innerType === "string" && domainOnlyCommands.has(innerType)) {
+      return innerType;
+    }
+    const label = classifyWorkerRequest(innerType);
     return label === "execute" ? "domain_execute" : label;
   }
   for (const [prefix, requestClass] of requestPrefixes) {
@@ -489,6 +494,7 @@ export function classifyWorkerTask(operation: string): string {
 const requestClasses = new Set([
   ...workerTaskKinds,
   ...coreCommands,
+  ...domainOnlyCommands,
   ...projectionCommands.values(),
   ...sqliteWorkerRequestClasses,
   ...requestPrefixes.map(([, requestClass]) => requestClass),
