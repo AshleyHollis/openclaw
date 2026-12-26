@@ -34,6 +34,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import * as recovery from "./operator-run-recovery.js";
 import { runWithPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { createRequestGate } from "./server-methods.request-gate.test-support.js";
@@ -773,4 +774,43 @@ describe("session resource admission", () => {
     mocks.ambient = { sessionKey: "agent:main:other", agentId: "main", assertToolAllowed: vi.fn() };
     await expect(test.prepare()).rejects.toThrow("Session access changed");
   });
+});
+
+it("keeps the original Session read ceiling when a continuation gains admin", async () => {
+  const test = fixture(["operator.admin"]);
+  const source = new AbortController();
+  const inherited = createTestOperatorAuthority({
+    profileId: "alice",
+    scopes: ["operator.sessions.read"],
+    signal: source.signal,
+  });
+  test.client.internal = { ...test.client.internal, operatorRunAuthority: inherited };
+  const continuation = createTestOperatorAuthority({
+    profileId: "alice",
+    scopes: ["operator.admin"],
+  });
+  vi.spyOn(recovery, "captureGatewayOperatorContinuation").mockResolvedValue({
+    authority: continuation,
+    release: vi.fn(),
+  });
+  const read = async () => {
+    const { authority } = await prepareGatewaySessionAccessAuthority({
+      client: test.client,
+      context: test.context,
+      ownSessionOnly: false,
+      requestParams: { sessionKey: key },
+      policy: { mode: "read" },
+    });
+    return hold(authority);
+  };
+  test.setVisibility("draft");
+  await expect(read()).rejects.toThrow();
+  test.setVisibility("shared");
+  const authority = await read();
+  const viewer = hold(authority.retain());
+  await setImmediate();
+  viewer.assertCurrent();
+  source.abort(new Error("original read revoked"));
+  expect(viewer.signal.aborted).toBe(true);
+  expect(() => viewer.assertCurrent()).toThrow();
 });

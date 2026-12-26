@@ -8,9 +8,7 @@ import {
   GATEWAY_STARTUP_RETRY_AFTER_MS,
   gatewayStartupUnavailableDetails,
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
-import type {
-  SessionCatalogProvider,
-} from "../../plugins/session-catalog.js";
+import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
 import { respondError } from "./response.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
 

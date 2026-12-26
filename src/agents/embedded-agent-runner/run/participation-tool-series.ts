@@ -110,7 +110,14 @@ export function selectSessionToolPolicyDigest(
           : {}),
       }
     : budget && { codeModeExecBudget: budget };
-  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, limits, currentConversationRead);
+  const shared = resolveSessionToolPolicyDigest(
+    config,
+    agentId,
+    toolBindings,
+    undefined,
+    limits,
+    currentConversationRead,
+  );
   if (!participationCeiling) {
     return shared;
   }

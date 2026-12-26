@@ -234,7 +234,9 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
 
   protected get workContextAttachmentFailed(): boolean {
     const failure = this.chatState.attachmentReads.failedWorkContext;
-    return !!failure && (!this.workContextAttachment || failure === this.workContextAttachment);
+    return (
+      Boolean(failure) && (!this.workContextAttachment || failure === this.workContextAttachment)
+    );
   }
 
   protected adoptWorkContextAttachment(): void {

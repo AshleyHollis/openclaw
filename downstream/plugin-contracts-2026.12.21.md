@@ -1,6 +1,7 @@
 # Downstream plugin contracts for OpenClaw 2026.12.21
 
 These extensions are specific to the downstream host. Check availability before use.
+
 ## Source-bound Workboard creation
 
 Authenticated plugin requests that declare Gateway method dispatch may use

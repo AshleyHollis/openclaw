@@ -469,7 +469,9 @@ export async function adoptComposerWorkContext(
       return false;
     }
     const owner = custody ? custody.resolveOwner() : state;
-    return !!owner && (owner !== state || (state.sessionKey === sessionKey && stillPresented()));
+    return (
+      Boolean(owner) && (owner !== state || (state.sessionKey === sessionKey && stillPresented()))
+    );
   };
   adoptedWorkContexts.set(context, signal);
   reads.failedWorkContext = undefined;

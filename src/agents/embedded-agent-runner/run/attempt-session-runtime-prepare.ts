@@ -14,8 +14,8 @@ import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { getOpenClawSystemUpdateKind } from "../../internal-runtime-context.js";
 import { MODEL_WITHOUT_TOOLS_SURFACE } from "../../model-tool-support.js";
-import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { resolveCurrentConversationReader } from "../../plugin-tool-execution.js";
+import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
   sessionManagerReadPromptHistory,

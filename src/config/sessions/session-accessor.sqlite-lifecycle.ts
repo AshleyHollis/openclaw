@@ -117,7 +117,7 @@ export function inspectSessionEntryEmptyHistory(params: {
     { agentId: source.agentId, path: source.path },
     { snapshot: true },
   );
-  return inspected.found && inspected.value === true;
+  return inspected.found && inspected.value;
 }
 
 function collectControllerIdentities(storePath: string): string[] {
