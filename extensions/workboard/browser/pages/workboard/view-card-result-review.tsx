@@ -64,7 +64,7 @@ export function CardResultReview(props: {
     const target = scope();
     const { client, cardId, boardId, tenant, sessionKey, runId, status } = target;
     if (!client || (status !== "review" && status !== "done")) {
-      return;
+      return undefined;
     }
     const response = await client
       .request<{ requests: WorkboardResultReviewRequest[] }>("workboard.resultReviews.list", {
