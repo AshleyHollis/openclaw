@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
@@ -218,6 +219,8 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     (params.context.getCommittedRuntimeConfig?.() ?? params.context.getRuntimeConfig()).gateway
       ?.roles;
   const admittedRoles = reading ? readRoles() : undefined;
+  // A nested permission can change in place without replacing the roles object.
+  const admittedPolicy = structuredClone(admittedRoles);
   const admission = {
     agentId: parsed.agentId,
     client,
@@ -386,6 +389,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           if (
             readRevision !== readGatewayAccessRevision() ||
             admittedRoles !== readRoles() ||
+            !isDeepStrictEqual(admittedRoles, admittedPolicy) ||
             !sharing.canReadTarget(current)
           ) {
             denied();
