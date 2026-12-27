@@ -33,6 +33,14 @@ For a headless or remote checkout, authenticate the CLI once with `codex login -
 
 ## Local validation
 
+For early feedback on a prepared candidate with dependencies installed, run
+`bash downstream/scripts/check-early.sh origin/main` from the repository root.
+Use the exact local PR base SHA instead of `origin/main` to reproduce a specific
+comparison. Run on the proposed merge tree for CI parity; the script neither
+fetches the base nor constructs the merge. It collects provider branching,
+session identity, schema reader floor and assertion safety failures. A pass
+does not cover the remaining baseline checks, build or release validation.
+
 ```bash
 node --test downstream/scripts/downstream-tools.node-test.mjs
 node downstream/scripts/validate-release.mjs downstream/releases/2026.7.1-2.json
