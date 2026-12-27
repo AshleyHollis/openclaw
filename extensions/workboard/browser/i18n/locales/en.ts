@@ -1,3 +1,13 @@
+// English-only labels for the downstream result review panel.
+export const resultReviewEnglish = {
+  title: "Completed result review",
+  mark: "Mark result reviewed",
+  withdraw: "Withdraw review request",
+  reviewed: "Result reviewed",
+  withdrawn: "Review withdrawn",
+  unavailable: "Could not load the completed result review.",
+} as const;
+
 export default {
   common: {
     refreshing: "Refreshing…",
@@ -449,12 +459,6 @@ export default {
     lifecycleDone: "Completed",
     lifecycleDoneDetail: "Run completed",
     lifecycleFailed: "Failed",
-    resultReviewTitle: "Completed result review",
-    resultReviewMark: "Mark result reviewed",
-    resultReviewWithdraw: "Withdraw review request",
-    resultReviewReviewed: "Result reviewed",
-    resultReviewWithdrawn: "Review withdrawn",
-    resultReviewUnavailable: "Could not load the completed result review.",
     lifecycleFailedDetail: "Open the session to review the failure",
     lifecycleStopped: "Stopped",
     lifecycleTimedOut: "Timed out",

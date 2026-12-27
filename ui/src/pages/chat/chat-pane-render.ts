@@ -12,6 +12,7 @@ import { navigateMarkdownSession } from "../../components/markdown-session-links
 import { personActivityRouting } from "../../components/person-activity-link.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { registerMcpAppEnglish } from "../../i18n/locales/en-mcp-app.ts";
 import { formatChatSelectionQuote } from "../../lib/chat/chat-selection-quote.ts";
 import {
   canCallGatewayMethod,
@@ -81,6 +82,7 @@ import { resolveChatProjectionRunId } from "./tool-stream-snapshot.ts";
 import { workspaceResultConflictFromPlacement } from "./workspace-conflict.ts";
 
 registerChatSessionEnglish();
+registerMcpAppEnglish();
 
 const emptyTranscriptItems: [] = [];
 
@@ -353,7 +355,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const blockingComposerReason =
       catalogReason?.text ??
       (!composerAccess ? t("chat.sessionSharing.scopeReadOnlyNotice") : null) ??
-      (this.workContextAttachmentFailed ? t("chat.composer.referenceFailed") : null) ??
+      (this.workContextAttachmentFailed
+        ? `${t("connection.reload-required")}: ${t("mcpApp.attachmentFailed")}`
+        : null) ??
       disabledReason ??
       placementComposer.busyMessage ??
       (placementComposer.state.kind === "failed" && !placementComposer.state.recoveryAction

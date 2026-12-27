@@ -88,7 +88,7 @@ suite.define(() => {
       await page.getByRole("button", { name: "Open card", exact: true }).click();
       const dock = page.locator("openclaw-assistant-panel");
       await dock
-        .getByText("Reference failed. Reload and reopen chat.", { exact: true })
+        .getByText("Refresh required: Couldn’t add this resource to your draft.", { exact: true })
         .first()
         .waitFor();
       const input = dock.locator(".agent-chat__input textarea").first();

@@ -1,7 +1,7 @@
 /** @jsxImportSource @solidjs/web */
 import type { WorkboardResultReviewRequest } from "@openclaw/workboard-contract";
-import { For, Loading, Show, createMemo } from "solid-js";
-import { t } from "../../i18n/index.ts";
+import { For, Loading, Show, createMemo, createUniqueId } from "solid-js";
+import { resultReviewEnglish as copy } from "../../i18n/locales/en.ts";
 import { workboardCardBoardId } from "../../lib/workboard/board-filter.ts";
 import { replaceCard } from "../../lib/workboard/card-state.ts";
 import { runWorkboardCardMutation } from "../../lib/workboard/mutations.ts";
@@ -59,6 +59,7 @@ export function CardResultReview(props: {
   writable: boolean;
   busy: boolean;
 }) {
+  const headingId = `workboard-result-review-${createUniqueId()}`;
   const scope = createMemo(() => reviewScope(props.owner, props.card), { equals: sameRevision });
   const listing = createMemo(async () => {
     const target = scope();
@@ -128,15 +129,16 @@ export function CardResultReview(props: {
   return (
     <Loading on={scope()}>
       <Show when={request() === null}>
-        <p role="status">{t("workboard.resultReviewUnavailable")}</p>
+        <p role="status" lang="en">
+          {copy.unavailable}
+        </p>
       </Show>
       <Show when={request()}>
         {(review) => (
-          <section
-            class="workboard-detail__execution"
-            aria-label={t("workboard.resultReviewTitle")}
-          >
-            <h3>{t("workboard.resultReviewTitle")}</h3>
+          <section class="workboard-detail__execution" aria-labelledby={headingId}>
+            <h3 lang="en" id={headingId}>
+              {copy.title}
+            </h3>
             <p>{review().result.summary}</p>
             <For each={review().result.proof} keyed={(proof) => proof.id}>
               {(proof) => (
@@ -151,14 +153,14 @@ export function CardResultReview(props: {
                 review().status === "pending" && props.writable && props.card.status === "review"
               }
             >
-              <div class="workboard-detail__actions">
+              <div class="workboard-detail__actions" lang="en">
                 <button
                   type="button"
                   class="btn primary"
                   disabled={props.busy}
                   onClick={() => void resolve("reviewed")}
                 >
-                  {t("workboard.resultReviewMark")}
+                  {copy.mark}
                 </button>
                 <button
                   type="button"
@@ -166,17 +168,13 @@ export function CardResultReview(props: {
                   disabled={props.busy}
                   onClick={() => void resolve("withdrawn")}
                 >
-                  {t("workboard.resultReviewWithdraw")}
+                  {copy.withdraw}
                 </button>
               </div>
             </Show>
             <Show when={review().status !== "pending"}>
-              <p role="status">
-                {t(
-                  review().status === "reviewed"
-                    ? "workboard.resultReviewReviewed"
-                    : "workboard.resultReviewWithdrawn",
-                )}
+              <p role="status" lang="en">
+                {review().status === "reviewed" ? copy.reviewed : copy.withdrawn}
               </p>
             </Show>
           </section>
