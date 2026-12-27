@@ -264,7 +264,11 @@ export const toolsGitHubHandlers: GatewayRequestHandlers = {
         }
         respond(
           true,
-          await service.startAuthorization({ scope: params.scope, agentId: resolved.agentId }),
+          await service.startAuthorization({
+            scope: params.scope,
+            agentId: resolved.agentId,
+            includeProjects: params.includeProjects,
+          }),
         );
       } catch (error) {
         respondError(

@@ -266,6 +266,26 @@ describe("GitHub OAuth client", () => {
     await expect(poll()).rejects.toThrow("GitHub OAuth device token response was invalid");
   });
 
+  it.each([undefined, false, true])(
+    "requests Projects only on opt-in (%s)",
+    async (includeProjects) => {
+      const fetch = respond({
+        device_code: DEVICE_CODE,
+        user_code: "ABCD-EFGH",
+        verification_uri: "https://github.com/login/device",
+        expires_in: 900,
+        interval: 5,
+      });
+      await requestGitHubOAuthDeviceCode(includeProjects === undefined ? {} : { includeProjects });
+      const body = fetch.mock.calls[0]?.[1]?.body as URLSearchParams;
+      expect(body.get("scope")).toBe(
+        includeProjects
+          ? "repo workflow read:org gist offline_access project"
+          : "repo workflow read:org gist offline_access",
+      );
+    },
+  );
+
   it("combines caller cancellation with a bounded request timeout", async () => {
     const caller = new AbortController();
     const timeout = new AbortController();

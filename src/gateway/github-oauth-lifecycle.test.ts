@@ -370,6 +370,18 @@ describe("GitHub OAuth authorization lifecycle", () => {
     mocks,
   });
 
+  it("forwards Projects consent only for the selected authorization", async () => {
+    const lifecycle = createLifecycle();
+    await lifecycle.startAuthorization({ scope: "system", agentId: "main", includeProjects: true });
+    expect(mocks.requestDeviceCode).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeProjects: true }),
+    );
+    await startAuthorization(lifecycle, "system");
+    expect(mocks.requestDeviceCode).toHaveBeenLastCalledWith(
+      expect.objectContaining({ includeProjects: false }),
+    );
+  });
+
   it("records an exact agent-scope CAS snapshot and delays the initial poll", async () => {
     const scope = "agent";
     const expected = identity(OLD_PROFILE, { author: true });

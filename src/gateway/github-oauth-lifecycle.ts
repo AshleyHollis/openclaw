@@ -565,6 +565,7 @@ export function createGitHubOAuthLifecycle(params: {
   return {
     personal,
     startAuthorization: async (input: {
+      includeProjects?: boolean;
       scope: GitHubIdentityScope;
       agentId: string;
     }): Promise<ToolsGitHubAuthorizeStartResult> => {
@@ -584,7 +585,10 @@ export function createGitHubOAuthLifecycle(params: {
         throw new Error("GitHub identity changed while authorization was starting.");
       }
       deviceController.signal.throwIfAborted();
-      const authorization = await startGitHubDeviceFlow(deviceController.signal);
+      const authorization = await startGitHubDeviceFlow(
+        deviceController.signal,
+        input.includeProjects,
+      );
       if (
         !identityStillSelected(params.getConfig(), input, expectedIdentity) ||
         (agentLifecycleBinding !== undefined &&

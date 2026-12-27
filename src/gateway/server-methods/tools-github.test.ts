@@ -314,13 +314,18 @@ describe("tools.github handlers", () => {
     oauth.cancelAuthorizationAsync.mockReturnValue(true);
 
     const start = await invoke("tools.github.authorize.start", {
+      includeProjects: true,
       scope: "agent",
       agentId: "main",
     });
     const poll = await invoke("tools.github.authorize.poll", { requestId });
     const cancel = await invoke("tools.github.authorize.cancel", { requestId });
 
-    expect(oauth.startAuthorization).toHaveBeenCalledWith({ scope: "agent", agentId: "main" });
+    expect(oauth.startAuthorization).toHaveBeenCalledWith({
+      scope: "agent",
+      agentId: "main",
+      includeProjects: true,
+    });
     expect(oauth.pollAuthorization).toHaveBeenCalledWith(requestId);
     expect(oauth.cancelAuthorizationAsync).toHaveBeenCalledWith(requestId);
     expect(start.mock.calls[0]?.[1]).toEqual({

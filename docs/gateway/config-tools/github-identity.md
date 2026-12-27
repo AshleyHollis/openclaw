@@ -98,6 +98,29 @@ Use **Settings → Profile → GitHub accounts** to see **My GitHub**, the **Sha
 
 OpenClaw displays a one-time user code with a **Copy code** button beside it; clicking the code selects it in full for manual copying. Open the fixed `https://github.com/login/device` link, paste the code, and approve `repo`, `workflow`, `read:org`, and `gist`. The latter two are part of GitHub CLI's minimum classic-token contract. The Gateway owns the device code, token exchange, account verification, private managed `gh` profile, and rotating refresh token. Setup and refresh do not return credentials in browser responses or place them in config, logs, command arguments, transcripts, or the model runtime environment. OpenClaw-owned local exec receives an access token only through its private process-launch environment, as described below.
 
+To manage GitHub Projects with a managed account, start a new device authorization
+with `includeProjects: true`. This requests the **read/write** `project` scope for
+that sign-in only. It can cover projects beyond a single repository. Existing
+credentials, default sign-ins and personal GitHub connections are unchanged.
+For example, to grant access to the `main` agent rather than the shared account:
+
+```sh
+openclaw gateway call tools.github.authorize.start --params '{"scope":"agent","agentId":"main","includeProjects":true}'
+```
+
+Keep the returned code private. Enter it at <https://github.com/login/device>,
+check the account and permissions, and approve. After the returned `pollAfterMs`,
+call the following with the returned request ID. If pending, wait for
+`retryAfterMs` before polling again.
+
+```sh
+openclaw gateway call tools.github.authorize.poll --params '{"requestId":"<requestId>"}'
+```
+
+Check that the effective account lists `project` in `oauthScopes` before using
+Projects. Refresh does not add permissions. To request Projects again on a
+new connection, repeat the opt-in.
+
 OAuth access tokens expire after about eight hours. The Gateway refreshes them before expiry, verifies the durable GitHub account ID, and atomically replaces the credential inside the same private profile. Settings shows **Reconnect required** when the refresh token expires or GitHub rejects it. Refresh never blocks Gateway startup.
 
 Managed profiles and personal publication use `github.com` and its public account-verification endpoint. Enterprise repository settings preserve that issuer binding. Enterprise repository reads and shared publication require a native credential bound to the selected Enterprise host; the separate discovery service credential also retains its declared host binding.
