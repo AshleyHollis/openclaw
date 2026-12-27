@@ -161,6 +161,8 @@ case "$TASK" in
     fi
     if [ "$FORMAT_CHECK" = "true" ]; then
       run_check formatting pnpm format:check
+    elif [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+      echo "lint_complete=true" >> "$GITHUB_OUTPUT"
     fi
     ;;
   dependencies)

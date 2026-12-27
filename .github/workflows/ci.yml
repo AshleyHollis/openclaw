@@ -3278,7 +3278,7 @@ jobs:
               if [[ "$TASK" == "contracts-plugins-ci-routing" ]]; then
                 run_check plugin-contracts pnpm test:contracts:plugins
               fi
-              pnpm test src/scripts/ci-changed-scope*.test.ts test/scripts/changed-lanes.test.ts test/scripts/changed-path-facts.test.ts test/scripts/ci-changed-node-test-plan.test.ts test/scripts/ci-changed-node-test-plan.config-fallback.test.ts test/scripts/ci-changed-node-test-plan.dependency-inputs.test.ts test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts test/scripts/ci-changed-node-test-plan.policy.test.ts test/scripts/ci-changed-node-test-plan.process-owners.test.ts test/scripts/ci-changed-node-test-plan.source-owners.test.ts test/scripts/ci-docker-seed-plan.test.ts test/scripts/ci-run-node-test-shard.test.ts test/scripts/ci-hourly.test.ts test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.test.ts test/scripts/ci-workflow-evidence.test.ts test/scripts/run-vitest.test.ts test/scripts/test-projects.test.ts
+              pnpm test src/scripts/ci-changed-scope*.test.ts test/scripts/changed-lanes.test.ts test/scripts/changed-path-facts.test.ts test/scripts/ci-changed-node-test-plan.test.ts test/scripts/ci-changed-node-test-plan.config-fallback.test.ts test/scripts/ci-changed-node-test-plan.dependency-inputs.test.ts test/scripts/ci-changed-node-test-plan.dependency-hubs.test.ts test/scripts/ci-changed-node-test-plan.policy.test.ts test/scripts/ci-changed-node-test-plan.process-owners.test.ts test/scripts/ci-changed-node-test-plan.source-owners.test.ts test/scripts/ci-docker-seed-plan.test.ts test/scripts/ci-run-node-test-shard.test.ts test/scripts/ci-hourly.test.ts test/scripts/ci-workflow-guards.test.ts test/scripts/ci-workflow-planning.capacity.test.ts test/scripts/ci-workflow-planning.checks.test.ts test/scripts/ci-workflow-planning.platforms.test.ts test/scripts/ci-workflow-planning.selection.test.ts test/scripts/ci-workflow-evidence.test.ts test/scripts/run-vitest.test.ts test/scripts/test-projects.test.ts
               ;;
             coercion-helpers)
               pnpm check:coercion-helpers
@@ -4177,13 +4177,14 @@ jobs:
           ROOT_TEST_LINT
 
       - name: Run check shard
+        id: run_check_shard
         if: ${{ !cancelled() && (steps.check_setup.outcome == 'success' || steps.npm-lock-scope.outputs.skip == 'true') && (matrix.task != 'lint' || steps.bun_setup.outcome == 'success') && (matrix.task != 'lint' || !(needs.preflight.outputs.run_check_plan == 'true' && needs.check-plan.outputs.central_lint_selection_json || needs.preflight.outputs.central_lint_selection_json)) }}
         env:
           SKIP_NPM_LOCK: ${{ steps.npm-lock-scope.outputs.skip }}
           FROZEN_TARGET: *frozen_target
           HISTORICAL_TARGET: *historical_target
-          # The required docs job owns formatting when selected for current targets.
-          FORMAT_CHECK: ${{ needs.preflight.outputs.run_format_check == 'true' && (needs.preflight.outputs.frozen_target == 'true' || needs.preflight.outputs.run_check_docs != 'true') }}
+          # Formatting has its own step so frozen targets expose both workflow entry points.
+          FORMAT_CHECK: "false"
           RUN_PR_MADGE_IMPORT_CYCLES: ${{ needs.preflight.outputs.run_pr_madge_import_cycles }}
           RUN_PR_KYSELY_GUARDRAILS: ${{ needs.preflight.outputs.run_pr_kysely_guardrails }}
           SPLIT_PR_GUARDS: ${{ needs.preflight.outputs.split_pr_guards }}
@@ -4202,6 +4203,9 @@ jobs:
           TASK: ${{ matrix.task }}
         shell: bash
         run: &run_check_shard bash .ci-harness/scripts/ci-check-shard.sh
+      - name: Check formatting without a docs job
+        if: ${{ !cancelled() && matrix.task == 'lint' && steps.run_check_shard.outputs.lint_complete == 'true' && needs.preflight.outputs.run_format_check == 'true' && needs.preflight.outputs.run_check_docs != 'true' }}
+        run: pnpm format:check
 
   check-lint-hosted-core-shard:
     permissions:
