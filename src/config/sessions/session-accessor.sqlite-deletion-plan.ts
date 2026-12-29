@@ -390,6 +390,7 @@ export function hasOnlyEmptyCurrentGeneration(
     snapshot.lastSeq === null &&
     snapshot.transcriptUpdatedAt === null &&
     snapshot.trajectoryLastSeq === null &&
+    snapshot.trajectoryLogRevision === undefined &&
     snapshot.acpParentStreamEventCount === 0
   );
 }

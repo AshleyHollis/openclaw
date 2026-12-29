@@ -35,9 +35,13 @@ import { writeTranscriptArchive } from "./session-accessor.sqlite-archive-artifa
 import { materializeSessionStateDeletePlans } from "./session-accessor.sqlite-archive.js";
 import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
 import { deleteMaterializedSessionStatePlans } from "./session-accessor.sqlite-lifecycle-state.js";
-import { recoverSessionDeletionArchives } from "./session-accessor.sqlite-lifecycle.js";
+import {
+  inspectSessionEntryEmptyHistory,
+  recoverSessionDeletionArchives,
+} from "./session-accessor.sqlite-lifecycle.js";
 import { touchTranscriptMutationInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { captureSessionEntryReadSource } from "./session-entry-read-source.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import {
   waitForSessionTranscriptIndexReconcilesInStateDir,
@@ -249,6 +253,49 @@ describe("SQLite transcript archive worker", () => {
         }).toString("utf8"),
       ).toBe(content);
     }
+  });
+
+  it("refuses provisioning rollback when the only history is a file-backed trajectory", async () => {
+    const session = scope("topic-trajectory");
+    const { sessionKey, sessionId } = session;
+    const expected = {
+      expectedSessionId: sessionId,
+      expectedLifecycleRevision: "creation-revision",
+      expectedUpdatedAt: 17,
+      target: { canonicalKey: sessionKey, storeKeys: [sessionKey] },
+    };
+    await replaceSessionEntry(session, {
+      sessionId,
+      lifecycleRevision: expected.expectedLifecycleRevision,
+      updatedAt: expected.expectedUpdatedAt,
+    });
+    const original = loadSessionEntry(session);
+    const source = captureSessionEntryReadSource(database(), undefined);
+    const isEmpty = () => inspectSessionEntryEmptyHistory({ source, ...expected });
+    expect(isEmpty()).toBe(true);
+
+    const recorder = await createTrajectoryRuntimeRecorder({
+      sessionId,
+      sessionKey,
+      sessionTarget: { ...session, agentId: "main" },
+    });
+    assert.ok(recorder);
+    recorder.recordEvent("session.started");
+    await recorder.flush();
+    const log = trajectoryLogPath(source.path, sessionId);
+    const before = fs.readFileSync(log);
+    expect(before.length).toBeGreaterThan(0);
+
+    expect(isEmpty()).toBe(false);
+    const result = await deleteSessionEntryLifecycle({
+      ...expected,
+      archiveTranscript: true,
+      requireEmptyHistory: true,
+      storePath,
+    });
+    expect(result.deleted).toBe(false);
+    expect(loadSessionEntry(session)).toEqual(original);
+    expect(fs.readFileSync(log)).toEqual(before);
   });
 
   it("counts lifecycle archives for a custom store whose parent directory is named agent", async () => {

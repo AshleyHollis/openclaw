@@ -13,6 +13,7 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { getGatewayRequestAuthorityV1 } from "../plugin-sdk/gateway-request-authority.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
@@ -34,10 +35,15 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import {
+  invalidateOperatorRolePolicy,
+  publishOperatorRoleConfigChange,
+} from "./operator-role-policy.js";
 import * as recovery from "./operator-run-recovery.js";
 import { runWithPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { createRequestGate } from "./server-methods.request-gate.test-support.js";
+import { emitSessionsChanged } from "./server-methods/session-change-event.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -776,6 +782,113 @@ describe("session resource admission", () => {
   });
 });
 
+async function prepareRead(test: Fixture) {
+  const { authority } = await prepareGatewaySessionAccessAuthority({
+    client: test.client,
+    context: test.context,
+    ownSessionOnly: false,
+    requestParams: { sessionKey: key },
+    policy: { mode: "read" },
+  });
+  return hold(authority);
+}
+
+function readerFixture() {
+  const test = fixture(["operator.sessions.read"]);
+  const viewerRole: GatewayOperatorRoleDefinition = {
+    agents: "*",
+    scopes: ["operator.sessions.read"],
+    sessions: { others: "view" },
+  };
+  const other: GatewayOperatorRoleDefinition = {
+    agents: "*",
+    scopes: ["operator.write"],
+    sessions: { others: "write" },
+  };
+  const roles = { default: "viewer", definitions: { viewer: viewerRole, other } };
+  test.context.getCommittedRuntimeConfig = () => ({ gateway: { roles } });
+  return { test, roles };
+}
+
+it.each(["create", "sharing", "other profile", "other role", "equivalent config"])(
+  "keeps a Session read grant through an unrelated %s change",
+  async (change) => {
+    const { test, roles } = readerFixture();
+    const authority = await prepareRead(test);
+    const viewer = hold(authority.retain());
+    if (change === "other profile") {
+      invalidateOperatorRolePolicy("bob");
+    } else if (change === "other role") {
+      roles.definitions.other.sessions.others = "none";
+      publishOperatorRoleConfigChange(test.context);
+    } else if (change === "equivalent config") {
+      const reloaded = structuredClone(roles);
+      test.context.getCommittedRuntimeConfig = () => ({ gateway: { roles: reloaded } });
+      publishOperatorRoleConfigChange(test.context);
+    } else {
+      emitSessionsChanged(
+        {
+          getRuntimeConfig: test.context.getRuntimeConfig,
+          getSessionEventSubscriberConnIds: () => new Set<string>(),
+          broadcastToConnIds: vi.fn(),
+        },
+        { agentId: "main", sessionKey: "agent:main:dashboard:other", reason: change },
+      );
+    }
+    authority.assertCurrent();
+    viewer.assertCurrent();
+    expect(viewer.signal.aborted).toBe(false);
+    test.setVisibility("draft");
+    sessionChanges.emit({ agentId: "main", sessionKey: key });
+    expect(viewer.signal.aborted).toBe(true);
+    test.setVisibility("shared");
+    expect(() => authority.assertCurrent()).toThrow();
+    expect(() => viewer.assertCurrent()).toThrow();
+  },
+);
+
+it.each(["sessions", "scopes", "agents"])(
+  "retires a Session reader after an in-place reduction of their committed role: %s",
+  async (change) => {
+    const { test, roles } = readerFixture();
+    const authority = await prepareRead(test);
+    const viewer = hold(authority.retain());
+    const role = roles.definitions.viewer;
+    const previous = structuredClone(role);
+    if (change === "sessions") {
+      role.sessions.others = "none";
+    } else if (change === "scopes") {
+      role.scopes.length = 0;
+    } else {
+      role.agents = ["other"];
+    }
+    publishOperatorRoleConfigChange(test.context);
+    expect(viewer.signal.aborted).toBe(true);
+    roles.definitions.viewer = previous;
+    expect(() => authority.assertCurrent()).toThrow();
+    expect(() => viewer.assertCurrent()).toThrow();
+  },
+);
+
+it("does not preserve admin visibility when the committed role loses admin", async () => {
+  const test = fixture(["operator.admin"]);
+  const role: GatewayOperatorRoleDefinition = {
+    agents: "*",
+    scopes: ["operator.admin"],
+    sessions: { others: "view" },
+  };
+  test.context.getCommittedRuntimeConfig = () => ({
+    gateway: { roles: { default: "reader", definitions: { reader: role } } },
+  });
+  test.setVisibility("draft");
+  const authority = await prepareRead(test);
+  const viewer = hold(authority.retain());
+  role.scopes = ["operator.sessions.read"];
+  publishOperatorRoleConfigChange(test.context);
+  expect(viewer.signal.aborted).toBe(true);
+  expect(() => authority.assertCurrent()).toThrow();
+});
+
 it("keeps the original Session read ceiling when a continuation gains admin", async () => {
   const test = fixture(["operator.admin"]);
   const source = new AbortController();
@@ -793,16 +906,7 @@ it("keeps the original Session read ceiling when a continuation gains admin", as
     authority: continuation,
     release: vi.fn(),
   });
-  const read = async () => {
-    const { authority } = await prepareGatewaySessionAccessAuthority({
-      client: test.client,
-      context: test.context,
-      ownSessionOnly: false,
-      requestParams: { sessionKey: key },
-      policy: { mode: "read" },
-    });
-    return hold(authority);
-  };
+  const read = () => prepareRead(test);
   test.setVisibility("draft");
   await expect(read()).rejects.toThrow();
   test.setVisibility("shared");

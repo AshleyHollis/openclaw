@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
@@ -8,10 +7,12 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { parseAgentSessionKey, isIncognitoSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-import { operatorScopeSatisfied } from "../shared/operator-scope-compat.js";
+import {
+  intersectOperatorScopes,
+  operatorScopeSatisfied,
+} from "../shared/operator-scope-compat.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
-import { readGatewayAccessRevision } from "./gateway-access-revision.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import {
@@ -214,13 +215,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     }
   };
   const reading = params.policy.mode === "read";
-  const readRevision = reading ? readGatewayAccessRevision() : undefined;
-  const readRoles = () =>
-    (params.context.getCommittedRuntimeConfig?.() ?? params.context.getRuntimeConfig()).gateway
-      ?.roles;
-  const admittedRoles = reading ? readRoles() : undefined;
-  // A nested permission can change in place without replacing the roles object.
-  const admittedPolicy = structuredClone(admittedRoles);
   const admission = {
     agentId: parsed.agentId,
     client,
@@ -296,15 +290,28 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           })
         : undefined;
     const toolPolicy = resolveToolPolicy(original);
-    const currentRole = (subject = policyClient) =>
+    const currentRole = (subject = policyClient, cfg = params.context.getRuntimeConfig()) =>
       actor?.kind === "system" || profileId === GATEWAY_OWNER_PROFILE_ID
         ? undefined
-        : resolveOperatorRolePolicy(subject, params.context.getRuntimeConfig());
+        : resolveOperatorRolePolicy(subject, cfg);
     const readClient: GatewayClient | undefined = continuation && {
       ...policyClient,
       connect: { ...policyClient.connect, scopes: [...continuation.authority.scopes] },
       internal: { ...policyClient.internal, operatorRunAuthority: continuation.authority },
     };
+    // The admitted run keeps its original role. Recheck the prepared reader against
+    // committed policy as an additional ceiling, never as a replacement grant.
+    const committedReader: GatewayClient | undefined =
+      reading && profile && actor?.kind === "operator"
+        ? {
+            ...policyClient,
+            preparedSessionProfile: {
+              ...profile,
+              aliases: new Set([profile.profileId, ...profile.aliases]),
+            },
+            internal: { ...policyClient.internal, operatorRunAuthority: undefined },
+          }
+        : undefined;
     const sandboxRequired =
       currentRole()?.sandbox === "required" ||
       (readClient !== undefined && currentRole(readClient)?.sandbox === "required") ||
@@ -358,9 +365,13 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ) {
           denied(operatorRefusalText("tool-policy-denies", "run this operation"));
         }
-        const sharingFor = (subject: GatewayClient, policy: typeof role) =>
+        const sharingFor = (
+          subject: GatewayClient,
+          policy: typeof role,
+          cfg = params.context.getRuntimeConfig(),
+        ) =>
           prepareSessionSharing(
-            { cfg: params.context.getRuntimeConfig(), client: subject },
+            { cfg, client: subject },
             {
               aliases: new Set(profile?.aliases ?? []),
               sessionCap: policy?.sessions.others,
@@ -377,26 +388,34 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           captured?.authority.signal?.throwIfAborted();
           continuation?.authority.signal?.throwIfAborted();
           const scope = "operator.sessions.read";
-          if (!operatorScopeSatisfied(scope, captured?.authority.scopes ?? originalScopes)) {
-            denied();
-          }
-          if (readClient) {
-            const narrowed = currentRole(readClient);
+          const checkReader = (subject: GatewayClient, cfg = params.context.getRuntimeConfig()) => {
+            const policy = currentRole(subject, cfg);
+            const granted = subject.connect.scopes ?? [];
+            const scopes = policy ? intersectOperatorScopes(granted, policy.scopes) : granted;
+            const narrowed = { ...subject, connect: { ...subject.connect, scopes } };
             if (
-              !operatorScopeSatisfied(scope, readClient.connect.scopes ?? []) ||
-              (narrowed && narrowed.agents !== "*" && !narrowed.agents.includes(target.agentId)) ||
-              !sharingFor(readClient, narrowed).canReadTarget(current)
+              !operatorScopeSatisfied(scope, scopes) ||
+              (policy && policy.agents !== "*" && !policy.agents.includes(target.agentId)) ||
+              (policy?.sandbox === "required" && !sandboxRequired) ||
+              !sharingFor(narrowed, policy, cfg).canReadTarget(current)
             ) {
               denied();
             }
-          }
+          };
           if (
-            readRevision !== readGatewayAccessRevision() ||
-            admittedRoles !== readRoles() ||
-            !isDeepStrictEqual(admittedRoles, admittedPolicy) ||
+            !operatorScopeSatisfied(scope, captured?.authority.scopes ?? originalScopes) ||
             !sharing.canReadTarget(current)
           ) {
             denied();
+          }
+          if (readClient) {
+            checkReader(readClient);
+          }
+          if (committedReader) {
+            checkReader(
+              committedReader,
+              params.context.getCommittedRuntimeConfig?.() ?? params.context.getRuntimeConfig(),
+            );
           }
           return;
         }
