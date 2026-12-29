@@ -5,7 +5,7 @@ import { Stream } from "openai/core/streaming";
 import type { ResponseInput } from "openai/resources/responses/responses.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
 import type { createOpenAIResponsesClient } from "../providers/openai-provider-client.js";
-import { isResponsesTextDeltaEventType } from "../providers/openai-responses-stream-compat.js";
+import { isStreamTextDelta } from "../providers/openai-responses-stream-compat.js";
 import { registerSessionResourceCleanup } from "../session-resources.js";
 import { prepareModelRequestBody } from "./model-request-body.js";
 import {
@@ -195,8 +195,7 @@ type ResponsesSseTextDelta = Record<string, unknown> & { delta: string };
 function isResponsesSseTextDelta(event: unknown): event is ResponsesSseTextDelta {
   return (
     isRecord(event) &&
-    isResponsesTextDeltaEventType(event.type) &&
-    typeof event.delta === "string" &&
+    isStreamTextDelta(event) &&
     typeof event.item_id === "string" &&
     event.item_id.length > 0 &&
     typeof event.output_index === "number" &&

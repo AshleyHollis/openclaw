@@ -23,7 +23,19 @@ export * from "./transports/model-max-tokens-params.js";
 export * from "./transports/model-transport-debug.js";
 export * from "./transports/model-transport-url.js";
 export * from "./transports/openai-compatible-conversation-turn.js";
-export * from "./transports/openai-completions-compat.js";
+export {
+  clearOpenAICompletionsToolFields,
+  detectOpenAICompletionsCompat,
+  isKnownOpenAIEndpoint,
+  isNativeOpenAIEndpoint,
+  isOpenAICodexResponsesModel,
+  resolveCodexEndpointPolicy,
+  resolveOpenAICompletionsCompat,
+  resolveOpenAIPromptCacheKeySupport,
+  resolveOpenAIRequestReasoningEfforts,
+  usesNativeOpenAICodexResponsesBackend,
+  type ResolvedOpenAICompletionsCompat,
+} from "./transports/openai-completions-compat.js";
 export { applyCompletionsAnthropicCacheControl } from "./transports/openai-completions-cache-control.js";
 export * from "./transports/openai-completions-string-content.js";
 export {

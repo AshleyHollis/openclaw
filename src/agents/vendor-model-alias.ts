@@ -1,21 +1,19 @@
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 
+const vendorAliases = new Map([
+  ["nemochonk-nano-95b-a7b-preview", "mistral-5-nano"],
+  ["mistral-5-nano", "mistral-5-nano"],
+  ["nemochonk-flash-422b-a24b-preview", "mistral-5-flash"],
+  ["mistral-5-flash", "mistral-5-flash"],
+]);
+
 export function resolveVendorAlias(modelId: string) {
-  switch (
-    modelId
-      .trim()
-      .toLowerCase()
-      .replace(/^mistral(?:ai)?\//, "")
-  ) {
-    case "nemochonk-nano-95b-a7b-preview":
-    case "mistral-5-nano":
-      return { provider: "mistral", id: "mistral-5-nano" };
-    case "nemochonk-flash-422b-a24b-preview":
-    case "mistral-5-flash":
-      return { provider: "mistral", id: "mistral-5-flash" };
-    default:
-      return undefined;
-  }
+  const key = modelId
+    .trim()
+    .toLowerCase()
+    .replace(/^mistral(?:ai)?\//, "");
+  const id = vendorAliases.get(key);
+  return id ? { provider: "mistral", id } : undefined;
 }
 
 type ModelCapabilities = Pick<

@@ -4,16 +4,11 @@ import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
+import { projectProviderMessages } from "../provider-transcript-transform.js";
 import {
-  projectProviderMessages,
-  supportsResponsesAudioInput,
-} from "../provider-transcript-transform.js";
-import {
-  PROVIDER_CONTEXT_HANDOFF,
   PROVIDER_MODEL_INPUT,
   PROVIDER_STATE_SCOPE,
   PROVIDER_STATE_SOURCE,
-  resolveProviderContext,
 } from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
@@ -75,6 +70,7 @@ import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
 } from "./openai-responses-replay-internal.js";
+import { resolveResponsesAudioHandoff } from "./openai-responses-replay-messages-internal.js";
 import { createResponsesRequestFetch } from "./openai-responses-request-fetch.js";
 import {
   responsesRequestLifecycle,
@@ -305,17 +301,15 @@ function createResponsesTransportExecutor(config: {
           return params;
         };
         let requestContext = context;
-        if (
-          responsesOptions?.[PROVIDER_CONTEXT_HANDOFF] &&
-          supportsResponsesAudioInput(model.api, responsesOptions[PROVIDER_MODEL_INPUT])
-        ) {
-          const providerContext = await resolveProviderContext(context, responsesOptions);
+        const handoff = resolveResponsesAudioHandoff(model.api, context, responsesOptions);
+        if (handoff) {
+          const providerContext = await handoff;
           if (providerContext !== context) {
             requestContext = {
               ...providerContext,
               messages: projectProviderMessages(providerContext.messages, {
                 ...model,
-                input: responsesOptions[PROVIDER_MODEL_INPUT] ?? model.input,
+                input: responsesOptions?.[PROVIDER_MODEL_INPUT] ?? model.input,
               }),
             };
           }

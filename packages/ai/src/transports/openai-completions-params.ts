@@ -54,6 +54,7 @@ import {
   detectOpenAICompletionsCompat,
   isKnownOpenAIEndpoint,
   isNativeOpenAIEndpoint,
+  resolveCompletionsRoute,
   type ResolvedOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
 import {
@@ -443,7 +444,10 @@ export function buildOpenAICompletionsRequest(
   const managedCompat = resolvedPolicy.mode === "managed" ? resolvedPolicy.compat : undefined;
   const endpointDetection = detectOpenAICompletionsCompat(model);
   const compatDetection = policy.mode === "managed" ? endpointDetection : undefined;
-  const { endpointClass } = endpointDetection.capabilities;
+  const route = resolveCompletionsRoute(
+    endpointDetection.capabilities.endpointClass,
+    model.provider,
+  );
   const cacheRetention =
     policy.mode === "direct"
       ? policy.cacheRetention
@@ -451,12 +455,9 @@ export function buildOpenAICompletionsRequest(
   const cacheControl = resolveCompletionsCacheControl(
     compat,
     cacheRetention,
-    endpointClass === "openrouter" ||
-      (endpointClass === "default" && model.provider === "openrouter"),
+    route.isVerifiedOpenRouterRoute,
   );
-  const markTools =
-    endpointClass !== "modelstudio-native" &&
-    !(endpointClass === "default" && ["modelstudio", "dashscope", "qwen"].includes(model.provider));
+  const markTools = !route.isModelStudioRoute;
   const cacheOptOutIndexes = new Set<number>();
   const supportsTools = policy.mode === "direct" ? !policy.noTools : supportsModelTools(model);
   const converted =
@@ -470,8 +471,8 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
-    replayMistralThinking: endpointClass === "mistral-public",
-    googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
+    replayMistralThinking: route.replayMistralThinking,
+    googleEndpoint: route.googleEndpoint,
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,
     declaredToolNames: converted?.projection.inputToolCount

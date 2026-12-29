@@ -1,4 +1,3 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
@@ -10,7 +9,10 @@ import {
   isBillingErrorMessage,
   isRateLimitErrorMessage,
 } from "../failover/classify.js";
-import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
+import {
+  matchesUnavailableFunctionError,
+  type PreparedProviderFailoverOwner,
+} from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
 import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
@@ -42,31 +44,6 @@ export function classifyAssistantFailoverReason(
   return resolveAssistantFailoverFacts(msg, opts)?.reason ?? null;
 }
 
-function isNvidiaDegradedFunctionError(
-  signal: FailoverSignal,
-  errorBody: string | undefined,
-): boolean {
-  if (
-    signal.provider !== "nvidia" ||
-    signal.status !== 400 ||
-    (signal.code !== undefined && signal.code !== "400") ||
-    signal.errorType?.trim().toLowerCase() === "invalid_request_error"
-  ) {
-    return false;
-  }
-  const body = signal.message?.match(
-    /^400(?::\s*|\s+)(\{[\s\S]*\})(?:; Retry-After: \S+ seconds)?$/,
-  )?.[1];
-  const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
-  const response = safeParseJsonRecord(errorBody ?? "");
-  return (
-    typeof detail === "string" &&
-    response?.detail === detail &&
-    (response?.param === undefined || response.param === null) &&
-    /^Function id '[^']+': DEGRADED function cannot be invoked$/i.test(detail)
-  );
-}
-
 export function resolveAssistantFailoverFacts(
   msg: AssistantHistoryMessage | undefined,
   opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
@@ -84,7 +61,7 @@ export function resolveAssistantFailoverFacts(
     classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
   );
   const reason =
-    classifiedReason === "format" && isNvidiaDegradedFunctionError(signal, msg.errorBody)
+    classifiedReason === "format" && matchesUnavailableFunctionError(signal, msg.errorBody)
       ? "server_error"
       : classifiedReason;
   const retryAfterMs = signal.retryAfterMs;

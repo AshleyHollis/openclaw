@@ -44,11 +44,24 @@ export function transformProviderMessages<TApi extends Api>(
   );
 }
 
+// An audio declaration alone cannot choose a wire encoding. Use the same
+// transport capability for live handoff, replay and native inline parts.
+export function resolveAudioInputEncoding(
+  api: Api,
+  input: ProviderModel["input"] | undefined,
+): "responses" | "blocks" | "inlineData" | undefined {
+  const media = transportMedia(api);
+  if (!media || !input?.includes("audio")) {
+    return undefined;
+  }
+  return media.inlineAudio ? "inlineData" : media.audio;
+}
+
 export function supportsResponsesAudioInput(
   api: Api,
   input: ProviderModel["input"] | undefined,
 ): boolean {
-  return transportMedia(api)?.audio === "responses" && input?.includes("audio") === true;
+  return resolveAudioInputEncoding(api, input) === "responses";
 }
 
 export function invalidAudioReason(block: AudioContent): string | undefined {

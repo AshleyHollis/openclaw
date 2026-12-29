@@ -13,6 +13,7 @@ import type {
   ModelProviderConfig as ProviderConfig,
 } from "../config/types.models.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../plugins/plugin-metadata-snapshot.types.js";
+import { isNativeChatCompletionRoute } from "../shared/model-runtime-route.js";
 import { isNonSecretApiKeyMarker } from "./model-auth-markers.js";
 import { mergeConfiguredRequestThinking } from "./model-catalog-metadata.js";
 import {
@@ -208,7 +209,7 @@ export function mergeProviderModels(
       configuredRoute,
       options?.owners,
     );
-    const alias = catalogRoute.api === "openai-completions" && resolveVendorAlias(id);
+    const alias = isNativeChatCompletionRoute(catalogRoute) && resolveVendorAlias(id);
     const samePhysicalRoute = modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
     const useListing = alias && samePhysicalRoute;
     const inherited = samePhysicalRoute ? implicitModel : withoutRouteAudio(implicitModel);

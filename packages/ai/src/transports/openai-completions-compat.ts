@@ -173,6 +173,49 @@ export function resolveOpenAIPromptCacheKeySupport(model: {
   );
 }
 
+const nonStandardNativeEndpoints = new Set([
+  "cerebras-native",
+  "chutes-native",
+  "deepseek-native",
+  "mistral-public",
+  "opencode-native",
+  "opencode-go-native",
+  "xai-native",
+]);
+
+// Provider aliases verify a route only when no explicit endpoint overrides them.
+export function resolveCompletionsRoute(endpointClass: string, provider: string | undefined) {
+  const isDefaultRoute = endpointClass === "default";
+  const isOpenRouterEndpoint = endpointClass === "openrouter";
+  const isModelStudioEndpoint = endpointClass === "modelstudio-native";
+  return {
+    isDefaultRoute,
+    isOpenRouterEndpoint,
+    isModelStudioEndpoint,
+    isVerifiedOpenRouterRoute:
+      isOpenRouterEndpoint || (isDefaultRoute && provider === "openrouter"),
+    isModelStudioRoute:
+      isModelStudioEndpoint ||
+      (isDefaultRoute && isDefaultRouteProvider(provider, "dashscope", "modelstudio", "qwen")),
+    replayMistralThinking: endpointClass === "mistral-public",
+    googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
+  };
+}
+
+// A direct stream and its later replay must agree on the reasoning wire field.
+export function resolveCompletionsReasoningField(provider: string, field: string | undefined) {
+  return provider === "opencode-go" && field === "reasoning" ? "reasoning_content" : field;
+}
+
+export function resolveResponsesStrictDefault(model: Model): false | undefined {
+  const { defaults, capabilities } = detectOpenAICompletionsCompat(model);
+  return defaults.supportsStrictMode ||
+    (resolveOpenAIThinkingApi(model.api) === "openai-responses" &&
+      (capabilities.endpointClass === "custom" || capabilities.endpointClass === "local"))
+    ? false
+    : undefined;
+}
+
 export function detectOpenAICompletionsCompat(
   model: Pick<Model<"openai-completions">, "provider" | "baseUrl" | "id" | "reasoning"> & {
     compat?: Model["compat"] | null;
@@ -207,19 +250,22 @@ export function detectOpenAICompletionsCompat(
     baseUrl: model.baseUrl,
     ...capabilities,
   };
-  const isDefaultRoute = endpointClass === "default";
+  const {
+    isDefaultRoute,
+    isOpenRouterEndpoint,
+    isModelStudioEndpoint,
+    isVerifiedOpenRouterRoute,
+    isModelStudioRoute,
+    replayMistralThinking,
+  } = resolveCompletionsRoute(endpointClass, provider);
   const publicOpenAIRoute =
     endpointClass === "openai-public" ||
     (isDefaultRoute && isDefaultRouteProvider(provider, "openai"));
-  const usesConfiguredNonOpenAIEndpoint =
-    endpointClass !== "default" && endpointClass !== "openai-public";
+  const usesConfiguredNonOpenAIEndpoint = !isDefaultRoute && endpointClass !== "openai-public";
   const isMoonshot = knownProviderFamily === "moonshot" || endpointClass === "moonshot-native";
   const isMoonshotLike =
-    isMoonshot || knownProviderFamily === "modelstudio" || endpointClass === "modelstudio-native";
-  const isModelStudioLike =
-    knownProviderFamily === "modelstudio" ||
-    endpointClass === "modelstudio-native" ||
-    (isDefaultRoute && isDefaultRouteProvider(provider, "dashscope", "modelstudio", "qwen"));
+    isMoonshot || knownProviderFamily === "modelstudio" || isModelStudioEndpoint;
+  const isModelStudioLike = knownProviderFamily === "modelstudio" || isModelStudioRoute;
   const isZai =
     endpointClass === "zai-native" || (isDefaultRoute && isDefaultRouteProvider(provider, "zai"));
   const isDeepSeek =
@@ -236,27 +282,19 @@ export function detectOpenAICompletionsCompat(
     endpointClass === "xiaomi-native" ||
     (isDefaultRoute && isDefaultRouteProvider(provider, "xiaomi"));
   const isNonStandard =
-    endpointClass === "cerebras-native" ||
-    endpointClass === "chutes-native" ||
-    endpointClass === "deepseek-native" ||
-    endpointClass === "mistral-public" ||
-    endpointClass === "opencode-native" ||
-    endpointClass === "opencode-go-native" ||
-    endpointClass === "xai-native" ||
+    nonStandardNativeEndpoints.has(endpointClass) ||
     isXiaomi ||
     isZai ||
     (isDefaultRoute &&
       isDefaultRouteProvider(provider, "cerebras", "chutes", "deepseek", "opencode", "xai"));
-  const isOpenRouterLike = provider === "openrouter" || endpointClass === "openrouter";
+  const isOpenRouterLike = provider === "openrouter" || isOpenRouterEndpoint;
   const openRouterModelId = normalizeOpenRouterModelFamilyId(modelId);
-  const isVerifiedOpenRouterRoute =
-    endpointClass === "openrouter" || (isDefaultRoute && provider === "openrouter");
   const isOpenRouterGemini =
     isVerifiedOpenRouterRoute && openRouterModelId?.startsWith("google/gemini") === true;
   const isOpenRouterAnthropic =
     isVerifiedOpenRouterRoute && openRouterModelId?.startsWith("anthropic/") === true;
   const isLocalEndpoint = endpointClass === "local";
-  const isMistral = knownProviderFamily === "mistral" || endpointClass === "mistral-public";
+  const isMistral = knownProviderFamily === "mistral" || replayMistralThinking;
   const modelStudioEndpoint = isModelStudioLike ? URL.parse(baseUrl ?? "") : null;
   const usesMaxTokens =
     endpointClass === "chutes-native" ||
@@ -300,7 +338,7 @@ export function detectOpenAICompletionsCompat(
               : "openai",
     visibleReasoningDetailTypes: isOpenRouterLike ? ["response.output_text", "response.text"] : [],
     supportsStrictMode:
-      publicOpenAIRoute || endpointClass === "azure-openai" || endpointClass === "openrouter",
+      publicOpenAIRoute || endpointClass === "azure-openai" || isOpenRouterEndpoint,
     requiresTypedUnionBranches: isMoonshot,
     supportsJsonSchemaResponseFormat: publicOpenAIRoute && !lacksOpenAIJsonSchemaSupport(modelId),
     requiresReasoningContentOnAssistantMessages: isDeepSeek || isXiaomi,

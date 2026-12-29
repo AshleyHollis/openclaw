@@ -2,7 +2,11 @@ import { isDeepStrictEqual } from "node:util";
 import type { Part } from "@google/genai";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isImageWithMediaPayload } from "../media-payload.js";
-import { AUDIO_OMISSION, invalidAudioReason } from "../provider-transcript-transform.js";
+import {
+  AUDIO_OMISSION,
+  invalidAudioReason,
+  resolveAudioInputEncoding,
+} from "../provider-transcript-transform.js";
 import {
   isMediaUserMessage,
   type ProviderContext,
@@ -22,10 +26,6 @@ import { describeToolResultMediaPlaceholder, extractToolResultText } from "./too
 type GoogleContentPart = Part & Record<string, unknown>;
 type GoogleContent = { role: string; parts: GoogleContentPart[] };
 const GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP = "skip_thought_signature_validator";
-const GOOGLE_GENERATE_CONTENT_AUDIO_APIS: ReadonlySet<string> = new Set([
-  "google-generative-ai",
-  "google-vertex",
-]);
 
 function resolveThoughtSignature(value: string | undefined): string | undefined {
   return value && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
@@ -83,6 +83,7 @@ export function projectGoogleMessages(params: {
     ? transformedMessages.findLast(isMediaUserMessage)
     : undefined;
   const managed = params.replay === "managed";
+  const inlineAudio = resolveAudioInputEncoding(model.api, model.input) === "inlineData";
   const sanitizeText = managed ? sanitizeTransportPayloadText : sanitizeSurrogates;
   const signature = managed ? sanitizeGeminiThoughtSignature : resolveThoughtSignature;
   const replaySignatures = new Map<string, string>();
@@ -110,10 +111,7 @@ export function projectGoogleMessages(params: {
           return { text: sanitizeText(item.text) || " " };
         }
         if (item.type === "audio") {
-          const reason =
-            GOOGLE_GENERATE_CONTENT_AUDIO_APIS.has(model.api) && model.input.includes("audio")
-              ? invalidAudioReason(item)
-              : AUDIO_OMISSION;
+          const reason = inlineAudio ? invalidAudioReason(item) : AUDIO_OMISSION;
           if (reason) {
             return { text: reason };
           }

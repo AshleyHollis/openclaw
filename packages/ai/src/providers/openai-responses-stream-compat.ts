@@ -37,17 +37,31 @@ export function isResponsesTextDeltaEventType(type: unknown): type is ResponsesT
   );
 }
 
+type DeltaFrame = { type?: unknown; delta?: unknown };
+
+function hasTextDelta<T extends ResponsesTextDeltaEventType>(
+  event: DeltaFrame,
+  matchesType: (type: unknown) => type is T,
+): event is { type: T; delta: string } {
+  return matchesType(event.type) && typeof event.delta === "string";
+}
+
+export function isStreamTextDelta(
+  event: Record<string, unknown>,
+): event is Record<string, unknown> & { type: ResponsesTextDeltaEventType; delta: string } {
+  return hasTextDelta(event, isResponsesTextDeltaEventType);
+}
+
 export function isAzureResponsesTextDeltaEventType(
   type: unknown,
 ): type is typeof AZURE_RESPONSES_TEXT_DELTA_EVENT_TYPE {
   return type === AZURE_RESPONSES_TEXT_DELTA_EVENT_TYPE;
 }
 
-export function isAzureResponsesTextDeltaEvent(event: {
-  type?: unknown;
-  delta?: unknown;
-}): event is AzureResponsesTextDeltaEvent {
-  return isAzureResponsesTextDeltaEventType(event.type) && typeof event.delta === "string";
+export function isAzureResponsesTextDeltaEvent(
+  event: DeltaFrame,
+): event is AzureResponsesTextDeltaEvent {
+  return hasTextDelta(event, isAzureResponsesTextDeltaEventType);
 }
 
 export type ResponsesMessageSnapshotCollapse = { kind: "extend"; text: string } | { kind: "keep" };

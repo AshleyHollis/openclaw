@@ -47,6 +47,7 @@ import {
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { isNativeChatCompletionRoute } from "../../../shared/model-runtime-route.js";
 import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
 import { isRateLimitErrorMessage } from "../../failover/message-patterns.js";
@@ -678,7 +679,7 @@ function nativeToolNames(
   tools: readonly Tool[] | undefined,
   deferred: ReadonlySet<string> | undefined,
 ): NativeToolReplay | undefined {
-  if (model.api !== "openai-completions") {
+  if (!isNativeChatCompletionRoute(model)) {
     return undefined;
   }
   const compat = isRecord(model.compat) ? model.compat : undefined;

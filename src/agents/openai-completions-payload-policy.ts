@@ -1,6 +1,7 @@
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { streamWithPayloadPatch } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
+import { isNativeChatCompletionRoute } from "../shared/model-runtime-route.js";
 import { log } from "./embedded-agent-runner/logger.js";
 import { resolveAliasedParamValue, sanitizeExtraParamsRecord } from "./model-extra-params.js";
 import {
@@ -8,10 +9,6 @@ import {
   resolveProviderRequestPolicyConfig,
 } from "./provider-request-config.js";
 import type { StreamFn } from "./runtime/index.js";
-
-function appliesToModel(model: Parameters<StreamFn>[0]): boolean {
-  return model.api === "openai-completions";
-}
 
 function shouldStripOpenAICompletionsStore(model: Parameters<StreamFn>[0]): boolean {
   const capabilities =
@@ -67,7 +64,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     "extra_body",
   );
   const wrapped: TransportStream = (model, context, options) => {
-    if (!appliesToModel(model)) {
+    if (!isNativeChatCompletionRoute(model)) {
       return streamFn(model, context, options);
     }
     const stripStore = shouldStripOpenAICompletionsStore(model);
@@ -124,7 +121,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       Number.isFinite(override) &&
       override > 0;
     wrapped.resolveOutputTokens = async (model, options) => {
-      const applies = appliesToModel(model);
+      const applies = isNativeChatCompletionRoute(model);
       const base = await resolveOutputTokens?.(
         model,
         applies

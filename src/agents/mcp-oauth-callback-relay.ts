@@ -1,18 +1,15 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { readResponseWithLimit } from "../infra/http-response-body.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
+import { isGatewayHttpLoopback } from "../shared/gateway-bind-url.js";
 import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
-
-function isHttpLoopback(url: URL): boolean {
-  return url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
-}
 
 export function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
   if (redirectUris.includes(redirectUrl)) {
     return true;
   }
   const loopback = URL.parse(redirectUrl);
-  if (!loopback || !isHttpLoopback(loopback)) {
+  if (!loopback || !isGatewayHttpLoopback(loopback)) {
     return false;
   }
   return redirectUris.includes(redirectUrl.replace(/^(http:\/\/[^/?#]+):\d+(?=[/?#]|$)/iu, "$1"));
@@ -45,7 +42,7 @@ export async function resolveMcpOAuthCallbackRelay(
 ): Promise<string | undefined> {
   const relay = mcpOAuthCallbackRelayUrl(clientMetadataUrl);
   const gateway = URL.parse(gatewayCallback);
-  if (!relay || !gateway || (gateway.protocol !== "https:" && !isHttpLoopback(gateway))) {
+  if (!relay || !gateway || (gateway.protocol !== "https:" && !isGatewayHttpLoopback(gateway))) {
     return undefined;
   }
   const documentRequest = {

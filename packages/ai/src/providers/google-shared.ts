@@ -275,6 +275,8 @@ export function buildGoogleGenerationConfig(
   thinking: GoogleThinkingOptions | undefined,
   maxTokens: number | undefined,
 ): Pick<GenerateContentConfig, "maxOutputTokens" | "thinkingConfig"> {
+  const requiresMinimumBudget =
+    model.reasoning && model.id.toLowerCase().includes("gemini-2.5-pro");
   let thinkingConfig: ThinkingConfig | undefined;
   if (model.reasoning && thinking) {
     if (thinking.enabled) {
@@ -306,20 +308,16 @@ export function buildGoogleGenerationConfig(
     } else {
       thinkingConfig = getDisabledGoogleThinkingConfig(model);
     }
-    if (model.id.toLowerCase().includes("gemini-2.5-pro") && thinkingConfig.thinkingBudget === 0) {
+    if (requiresMinimumBudget && thinkingConfig.thinkingBudget === 0) {
       delete thinkingConfig.thinkingBudget;
     }
   }
 
   let maxOutputTokens = maxTokens;
   if (maxTokens !== undefined && model.reasoning) {
-    if (model.id.toLowerCase().includes("gemini-2.5-pro") && thinking?.enabled === false) {
+    if (requiresMinimumBudget && thinking?.enabled === false) {
       thinkingConfig = { thinkingBudget: 128 };
-    } else if (
-      model.id.toLowerCase().includes("gemini-2.5-pro") &&
-      thinking?.budgetTokens === 0 &&
-      thinkingConfig
-    ) {
+    } else if (requiresMinimumBudget && thinking?.budgetTokens === 0 && thinkingConfig) {
       thinkingConfig.thinkingBudget = 128;
     }
     const budget = thinkingConfig?.thinkingBudget;

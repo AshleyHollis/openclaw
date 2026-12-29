@@ -28,6 +28,7 @@ export function isMediaUserMessage(message: {
 
 type TransportMedia = {
   readonly audio: "responses" | "blocks";
+  readonly inlineAudio?: true;
   readonly video?: "configured" | "declared";
 };
 
@@ -39,9 +40,9 @@ const mediaByApi = new Map<string, TransportMedia>([
   ["azure-openai-responses", { audio: "responses" }],
   ["openclaw-azure-openai-responses-transport", { audio: "responses" }],
   ["openai-completions", { audio: "blocks", video: "configured" }],
-  ["google-generative-ai", { audio: "blocks" }],
+  ["google-generative-ai", { audio: "blocks", inlineAudio: true }],
   ["openclaw-google-generative-ai-transport", { audio: "blocks" }],
-  ["google-vertex", { audio: "blocks" }],
+  ["google-vertex", { audio: "blocks", inlineAudio: true }],
   ["google-interactions", { audio: "blocks", video: "declared" }],
   ["mistral-conversations", { audio: "blocks" }],
 ]);
