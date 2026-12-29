@@ -6,6 +6,7 @@ import {
   evaluateWorkflow,
   readCiWorkflow,
   readWorkflow,
+  type WorkflowStep,
 } from "./ci-workflow.test-support.js";
 
 const before = "a".repeat(40);
@@ -848,6 +849,18 @@ describe("workflow cost admission", () => {
       ".github/workflows/ci-build-artifacts-testbox.yml",
     ]) {
       expect(acceptsWorkflowPaths(paths, [...files, input]), input).toBe(true);
+    }
+  });
+
+  it("keeps Testbox provider credentials off pull request builds", () => {
+    const workflow = readWorkflow(".github/workflows/ci-build-artifacts-testbox.yml");
+    const steps: WorkflowStep[] = workflow.jobs["build-artifacts"].steps;
+    const providers = steps.filter((step) => JSON.stringify(step.env ?? {}).includes("secrets."));
+    expect(providers.length).toBeGreaterThan(0);
+    for (const step of providers) {
+      const condition = `\${{ ${step.if ?? "true"} }}`;
+      expect(evaluateWorkflow(condition, { eventName: "pull_request" }), step.name).toBe(false);
+      expect(evaluateWorkflow(condition, { eventName: "workflow_dispatch" }), step.name).toBe(true);
     }
   });
 
