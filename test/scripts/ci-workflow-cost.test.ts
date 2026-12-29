@@ -852,17 +852,22 @@ describe("workflow cost admission", () => {
     }
   });
 
-  it("keeps Testbox provider credentials off pull request builds", () => {
-    const workflow = readWorkflow(".github/workflows/ci-build-artifacts-testbox.yml");
-    const steps: WorkflowStep[] = workflow.jobs["build-artifacts"].steps;
-    const providers = steps.filter((step) => JSON.stringify(step.env ?? {}).includes("secrets."));
-    expect(providers.length).toBeGreaterThan(0);
-    for (const step of providers) {
-      const condition = `\${{ ${step.if ?? "true"} }}`;
-      expect(evaluateWorkflow(condition, { eventName: "pull_request" }), step.name).toBe(false);
-      expect(evaluateWorkflow(condition, { eventName: "workflow_dispatch" }), step.name).toBe(true);
-    }
-  });
+  it.each(["build-artifacts", "check", "check-arm"])(
+    "keeps %s Testbox provider credentials off pull request builds",
+    (job) => {
+      const workflow = readWorkflow(`.github/workflows/ci-${job}-testbox.yml`);
+      const steps: WorkflowStep[] = workflow.jobs[job].steps;
+      const providers = steps.filter((step) => JSON.stringify(step.env ?? {}).includes("secrets."));
+      expect(providers.length).toBeGreaterThan(0);
+      for (const step of providers) {
+        const condition = `\${{ ${step.if ?? "true"} }}`;
+        expect(evaluateWorkflow(condition, { eventName: "pull_request" }), step.name).toBe(false);
+        expect(evaluateWorkflow(condition, { eventName: "workflow_dispatch" }), step.name).toBe(
+          true,
+        );
+      }
+    },
+  );
 
   it.each(["ci-check-testbox", "ci-check-arm-testbox", "ci-build-artifacts-testbox"])(
     "keeps %s scoped to its hydration inputs",
