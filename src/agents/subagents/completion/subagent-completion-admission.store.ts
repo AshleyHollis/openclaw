@@ -184,12 +184,16 @@ async function prepareChildStatus(shown: readonly SubagentRunRecord[]) {
   };
 }
 
+function matchesChildRun(details: unknown, runId: string): details is Record<string, unknown> {
+  return isRecord(details) && details.runId === runId;
+}
+
 function matchesChildStatus(
   latest: { details?: unknown; content: unknown } | undefined,
   runId: string,
   content: string,
 ) {
-  return isRecord(latest?.details) && latest.details.runId === runId && latest.content === content;
+  return matchesChildRun(latest?.details, runId) && latest?.content === content;
 }
 
 function hasUnreportedChildStatus(child: SubagentRunRecord): boolean {
@@ -300,7 +304,7 @@ async function appendChildStatusNotice(
             const current = subagentRuns.get(expected.runId);
             return current &&
               isSameSubagentRunOwner(current, expected) &&
-              (current.delivery?.generation ?? 1) === (expected.delivery?.generation ?? 1) &&
+              matchesHistoryDeliveryGeneration(current, expected) &&
               hasUnreportedChildStatus(current) &&
               current.delivery?.disposition !== "delivered"
               ? [current]
@@ -311,7 +315,7 @@ async function appendChildStatusNotice(
             return undefined;
           }
           const waiting = unresolved.some(isSubagentPausedByYield);
-          if (isRecord(latest?.details) && latest.details.runId === runId) {
+          if (latest && matchesChildRun(latest.details, runId)) {
             const legacyPause =
               typeof latest.details.waiting !== "boolean" &&
               typeof latest.content === "string" &&
@@ -688,11 +692,18 @@ export async function settleSubagentCompletionDelivery(
   );
 }
 
+function matchesHistoryDeliveryGeneration(
+  current: SubagentRunRecord,
+  expected: SubagentRunRecord,
+): boolean {
+  return (current.delivery?.generation ?? 1) === (expected.delivery?.generation ?? 1);
+}
+
 function assertHistoryDeliveryGeneration(
   current: SubagentRunRecord,
   expected: SubagentRunRecord,
 ): void {
-  if ((current.delivery?.generation ?? 1) !== (expected.delivery?.generation ?? 1)) {
+  if (!matchesHistoryDeliveryGeneration(current, expected)) {
     throw new SubagentCompletionSourceChangedError(
       "Subagent completion delivery generation changed",
     );

@@ -105,6 +105,42 @@ it("discards a background operation admitted for a replacement session", async (
     operations: [],
   });
 });
+it.each(["agentId", "sessionKey"] as const)(
+  "does not schedule work admitted for a different %s with the same session ID",
+  async (field) => {
+    const { work, start, service, pending, run } = harness();
+    const admit = work.admit;
+    work.admit = async (input) => {
+      const { target } = await admit(input);
+      return { recoverable: true, target: { ...target, [field]: "other" } };
+    };
+    await expect(start()).rejects.toThrow(/No recoverable session authority/);
+    expect(pending.size).toBe(0);
+    expect(run).not.toHaveBeenCalled();
+    await expect(service.execute(activity, { action: "recent" })).resolves.toEqual({
+      operations: [],
+    });
+  },
+);
+
+it.each(["agentId", "sessionKey", "sessionId"] as const)(
+  "rejects a different %s when queued work resumes",
+  async (field) => {
+    const { work, start, run, service } = harness();
+    const { id, resume } = await start();
+    const dispatch = work.run;
+    work.run = (operationId, callback) =>
+      dispatch(operationId, (current) =>
+        callback({ ...current, target: { ...current.target, [field]: "other" } }),
+      );
+    await resume();
+    expect(run).not.toHaveBeenCalled();
+    await expect(
+      service.execute(activity, { action: "get", operationId: id }),
+    ).resolves.toMatchObject({ ok: false, state: "failed" });
+  },
+);
+
 it("does not run a queued operation if session authority has been revoked", async () => {
   const { work, start, run, service } = harness();
   const { id, resume } = await start();

@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type {
   OpenClawPluginToolContext,
   PluginServiceSchedulerV1,
@@ -43,13 +44,13 @@ type Dependencies = {
   scheduler?: PluginServiceSchedulerV1;
   work?: PluginServiceSessionWorkV1;
 };
+type SessionBinding = Pick<Caller, "sessionKey" | "sessionId">;
 type Ticket = {
   deadline: number;
   evidence: string;
-  sessionId?: string;
+  binding: SessionBinding;
   pinned?: PinnedTransport;
 };
-type SessionBinding = Pick<Caller, "sessionId">;
 type OperationOwner = Pick<Execution, "agentId" | "sessionKey" | "sessionId">;
 type OperationResult = CallResult | { state: "handed_off"; sessionId: string };
 type Operation = {
@@ -73,15 +74,14 @@ const keyFor = (actor: Caller, plan: Plan) =>
   createHash("sha256")
     .update(JSON.stringify([actor.sessionKey, actor.toolName, actor.toolCallId, plan]))
     .digest("hex");
-function sameSessionId(a: SessionBinding, b: SessionBinding): boolean {
-  return a.sessionId === b.sessionId;
+function sessionBinding({ sessionKey, sessionId }: SessionBinding): SessionBinding {
+  return { sessionKey, sessionId };
+}
+function operationOwner(who: OperationOwner): OperationOwner {
+  return { agentId: who.agentId, ...sessionBinding(who) };
 }
 function ownsOperation(who: OperationOwner, { owner }: Operation): boolean {
-  return (
-    owner.agentId === who.agentId &&
-    owner.sessionKey === who.sessionKey &&
-    sameSessionId(owner, who)
-  );
+  return isDeepStrictEqual(owner, operationOwner(who));
 }
 function operationSummary(op: Operation) {
   return {
@@ -327,6 +327,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     abort.throwIfAborted();
     prune();
     const key = keyFor(who, spec);
+    const requested = sessionBinding(who);
     tickets.delete(key);
     const evidence = spec.cleanup ? await bounded(() => dryRun(spec, abort)) : "";
     const { pinned, view: detailPreview } = resolvePreview(spec);
@@ -383,7 +384,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
           Date.now() < deadline &&
           tickets.size < 64
         ) {
-          tickets.set(key, { deadline, evidence, sessionId: who.sessionId, pinned });
+          // The hook may learn the ID while waiting. Never replace an already bound caller.
+          const binding = { ...requested, sessionId: requested.sessionId || who.sessionId };
+          tickets.set(key, { deadline, evidence, binding, pinned });
         }
       },
     };
@@ -497,7 +500,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     };
   }
   function add(who: Execution, spec: Plan) {
-    const owner = { agentId: who.agentId, sessionKey: who.sessionKey, sessionId: who.sessionId };
+    const owner = operationOwner(who);
     const all = [...operations.values()];
     const owned = all.filter((op) => ownsOperation(owner, op));
     if (owned.length >= perSession || all.length >= historyLimit) {
@@ -715,20 +718,24 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         sessionKey: who.sessionKey,
         toolName: who.toolName,
       });
-      if (!registration.recoverable || !sameSessionId(registration.target, who)) {
-        throw new Error("No recoverable session authority. Run in the foreground instead.");
-      }
+      const requireAuthority = (...callers: OperationOwner[]) => {
+        if (!registration.recoverable || !callers.every((caller) => ownsOperation(caller, op))) {
+          throw new Error("No recoverable session authority. Run in the foreground instead.");
+        }
+      };
+      requireAuthority(who, registration.target);
       who.assertCurrent();
       scheduler.schedule({
         id: op.operationId,
         delayMs: 0,
         run: async () => {
           try {
-            const result = await work.run(op.operationId, (current) =>
-              bounded(() =>
+            const result = await work.run(op.operationId, async (current) => {
+              requireAuthority(current.target);
+              return bounded(() =>
                 perform(op, spec, approved, current.signal, current.assertCurrent, pinned),
-              ),
-            );
+              );
+            });
             if (result.status !== "completed") {
               throw new Error(result.reason);
             }
@@ -880,7 +887,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       if (
         !ticket ||
         ticket.deadline <= Date.now() ||
-        (ticket.sessionId && !sameSessionId(ticket, who))
+        (ticket.binding.sessionId && !isDeepStrictEqual(ticket.binding, sessionBinding(who)))
       ) {
         throw new Error("Missing or expired one-time approval. Review this exact command again.");
       }

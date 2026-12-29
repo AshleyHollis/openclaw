@@ -188,6 +188,41 @@ describe("Crabbox CLI operations", () => {
     await expect(service.execute(caller, command)).rejects.toThrow(/approval/);
     expect(run).not.toHaveBeenCalled();
   });
+  it("keeps an outstanding approval bound to the session that requested it", async () => {
+    const run = vi.fn(async () => result("released"));
+    const service = makeConsole(config, { run });
+    const command = { action: "stop", id: "blue" };
+    const actor = { ...caller };
+    const grant = await service.approval(actor, command);
+    expect(grant).toBeDefined();
+    actor.sessionId = "replacement";
+    grant?.onResolution("allow-once");
+    await expect(service.execute(actor, command)).rejects.toThrow(/approval/);
+    await expect(service.execute(caller, command)).rejects.toThrow(/approval/);
+    expect(run).not.toHaveBeenCalled();
+  });
+  it.each([
+    { granted: "resolved", executing: "other", allowed: false },
+    { granted: "resolved", executing: "resolved", allowed: true },
+    { granted: undefined, executing: "later", allowed: true },
+  ])("binds a late session ID at approval: %o", async ({ granted, executing, allowed }) => {
+    const run = vi.fn(async () => result("released"));
+    const service = makeConsole(config, { run });
+    const command = { action: "stop", id: "blue" };
+    const actor: Execution = { ...caller, sessionId: undefined };
+    const grant = await service.approval(actor, command);
+    expect(grant).toBeDefined();
+    actor.sessionId = granted;
+    grant?.onResolution("allow-once");
+    const execute = () => service.execute({ ...actor, sessionId: executing }, command);
+    if (allowed) {
+      await execute();
+    } else {
+      await expect(execute()).rejects.toThrow(/approval/);
+    }
+    expect(run).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    await expect(service.execute(actor, command)).rejects.toThrow(/approval/);
+  });
   it("does not sweep a changed inventory", async () => {
     const run = vi.fn().mockResolvedValueOnce(result("one")).mockResolvedValueOnce(result("two"));
     const service = makeConsole(config, { run });
