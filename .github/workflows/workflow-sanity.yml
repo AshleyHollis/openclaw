@@ -55,11 +55,13 @@ jobs:
             const paths = ['.github/workflows/**', '.github/actions/**',
               '.github/actionlint*', '.github/zizmor.yml', '.pre-commit-config.yaml',
               'scripts/check-composite-action-input-interpolation.py'];
+            const isPr = context.eventName === 'pull_request';
+            const perPage = 100;
             let files;
             try {
-              if (context.eventName === 'pull_request') {
+              if (isPr) {
                 files = await github.paginate(github.rest.pulls.listFiles, {
-                  ...context.repo, pull_number: context.issue.number, per_page: 100,
+                  ...context.repo, pull_number: context.issue.number, per_page: perPage,
                 });
               } else {
                 const { data } = await github.rest.repos.compareCommitsWithBasehead({
@@ -70,9 +72,11 @@ jobs:
             } catch {
               core.warning('Workflow scope lookup failed; running full workflow audits.');
             }
-            // The compare API caps files at 300; never infer no changes from a partial diff.
-            const limit = context.eventName === 'pull_request' ? 3000 : 300;
-            const changed = !files || files.length >= limit || files.some(file =>
+            // Pagination can stop after a full page even when more files changed.
+            const expected = context.payload?.pull_request?.changed_files;
+            const incomplete = isPr && (expected == null ? files?.length >= perPage : files?.length !== expected);
+            const limit = isPr ? 3000 : 300;
+            const changed = !files || incomplete || files.length >= limit || files.some(file =>
               [file.filename, file.previous_filename].filter(Boolean).some(name =>
                 paths.some(pattern => matchesGlob(name, pattern))));
             core.setOutput('changed', changed);
