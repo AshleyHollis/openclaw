@@ -111,6 +111,7 @@ function estimateValueBytes(
   if (value instanceof Date) {
     return 48;
   }
+  // SAFETY: value is a non-null object; only its own enumerable keys are read as unknown.
   const record = value as Record<string, unknown>;
   let total = 64;
   for (const key in record) {

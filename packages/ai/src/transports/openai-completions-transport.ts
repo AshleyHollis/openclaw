@@ -250,6 +250,7 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   const streamResponses = createOpenAIResponsesTransportStreamFn();
   return (model, context, options) => {
     const completionsOptions = options as OpenAICompletionsOptions | undefined;
+    const completionsModel = model as Model<"openai-completions">;
     if (
       model.reasoning &&
       context.tools?.length &&
@@ -285,19 +286,14 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
         return redirect();
       }
       return streamOpenAICompletionsRequest(
-        model as Model<"openai-completions">,
+        completionsModel,
         context,
         completionsOptions,
         "managed",
         redirect,
       );
     }
-    return streamOpenAICompletionsRequest(
-      model as Model<"openai-completions">,
-      context,
-      completionsOptions,
-      "managed",
-    );
+    return streamOpenAICompletionsRequest(completionsModel, context, completionsOptions, "managed");
   };
 }
 

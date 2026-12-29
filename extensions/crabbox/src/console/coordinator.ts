@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { parse as parseYaml } from "yaml";
 import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator-auth.js";
+import { record } from "./lease.js";
 import type { Plan } from "./plan.js";
 import { parseData, redact, runCli, type CallResult } from "./process.js";
 import type { ConsoleSettings } from "./settings.js";
@@ -82,19 +83,18 @@ function parseCrabboxYamlBroker(content: string): {
   unreadable?: boolean;
 } {
   const normalized = content.startsWith("\uFEFF") ? content.slice(1) : content;
-  let doc: unknown;
+  let root: unknown;
   try {
-    doc = parseYaml(normalized, { maxAliasCount: 0, strict: true });
+    root = parseYaml(normalized, { maxAliasCount: 0, strict: true });
   } catch {
     return { unreadable: true };
   }
-  if (doc === null || doc === undefined) {
+  if (root === null || root === undefined) {
     return {};
   }
-  if (typeof doc !== "object" || Array.isArray(doc)) {
+  if (!record(root)) {
     return { unreadable: true };
   }
-  const root = doc as Record<string, unknown>;
   const out: {
     url?: string;
     token?: string;
@@ -112,11 +112,11 @@ function parseCrabboxYamlBroker(content: string): {
   const flatToken = nonEmptyYamlString(root.coordinatorToken);
   let brokerUrl: string | undefined;
   let brokerToken: string | undefined;
-  if (root.broker !== undefined && root.broker !== null) {
-    if (typeof root.broker !== "object" || Array.isArray(root.broker)) {
+  const broker = root.broker;
+  if (broker !== undefined && broker !== null) {
+    if (!record(broker)) {
       return { unreadable: true };
     }
-    const broker = root.broker as Record<string, unknown>;
     brokerUrl = nonEmptyYamlString(broker.url);
     brokerToken = nonEmptyYamlString(broker.token);
     const mode = nonEmptyYamlString(broker.mode);
@@ -599,19 +599,18 @@ function redactLeaseCredentials(
   if (Array.isArray(value)) {
     return value.map((item) => redactLeaseCredentials(item, token, inheritedProvider));
   }
-  if (!value || typeof value !== "object") {
+  if (!record(value)) {
     return value;
   }
-  const source = value as Record<string, unknown>;
   const provider =
-    typeof source.provider === "string" ? source.provider.trim().toLowerCase() : inheritedProvider;
+    typeof value.provider === "string" ? value.provider.trim().toLowerCase() : inheritedProvider;
   const secretBacked =
     provider === "daytona" ||
-    source.authSecret === true ||
-    source.sshAuthSecret === true ||
-    source.ssh_auth_secret === true;
+    value.authSecret === true ||
+    value.sshAuthSecret === true ||
+    value.ssh_auth_secret === true;
   const out: Record<string, unknown> = {};
-  for (const [key, entry] of Object.entries(source)) {
+  for (const [key, entry] of Object.entries(value)) {
     if (
       (key === "sshUser" || key === "ssh_user") &&
       typeof entry === "string" &&

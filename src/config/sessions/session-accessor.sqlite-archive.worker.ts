@@ -592,6 +592,7 @@ if (process.argv[2] === SQLITE_COLD_PREPARATION_CHILD && process.send) {
         await import("./legacy-worker-prompt.js");
       const { appendSqliteTranscriptSnapshotDigestRow, createEmptySqliteTranscriptSnapshotDigest } =
         await import("./session-accessor.sqlite-read.js");
+      // SAFETY: Doctor sends this private one-shot request with the checked operation tag.
       const data = workerData as Extract<
         SqliteArchiveOneShotWorkerData,
         { operation: "legacy-worker-prompts" }

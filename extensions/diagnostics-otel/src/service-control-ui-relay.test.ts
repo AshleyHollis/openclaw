@@ -73,6 +73,12 @@ function faroBody(spans: unknown[], extra: Record<string, unknown> = {}) {
 }
 
 describe("Control UI telemetry relay", () => {
+  it("falls back to the internal kind for a fractional wire span kind", () => {
+    const { relay, spans } = boundRelay();
+    relay.relay(faroBody([otlpSpan({ kind: 2.5 })]));
+    expect(spans[0]?.kind).toBe(SpanKind.INTERNAL);
+  });
+
   it("exports sanitized browser spans with their parent through the bound processor", () => {
     const { relay, spans } = boundRelay();
     const result = relay.relay(

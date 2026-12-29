@@ -349,10 +349,12 @@ export function mergeAgentTextPayload(previous: unknown, next: unknown): AgentEv
 
 export function mergeChatTextPayload(previous: unknown, next: unknown): ChatEvent {
   type Delta = Extract<ChatEvent, { state: "delta" }>;
+  // SAFETY: only the typed chat delta producer registers this merge callback.
   const payload = next as Delta;
   if (payload.replace) {
     return payload;
   }
+  // SAFETY: the delivery key coalesces only deltas from the same chat stream.
   const prior = previous as Delta;
   return {
     ...payload,

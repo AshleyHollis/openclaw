@@ -23,7 +23,7 @@ const ATTRIBUTE_KEY_RE = /^[A-Za-z0-9_.:-]{1,96}$/u;
 const NANOS_RE = /^\d{1,20}$/u;
 // A path segment that reads like a route word; anything else (ids, session keys) becomes ":id".
 const ROUTE_WORD_RE = /^[A-Za-z_.-]{1,48}$/u;
-const SEVERITY = { INFO: 9 as SeverityNumber, ERROR: 17 as SeverityNumber };
+const SEVERITY: Record<"INFO" | "ERROR", SeverityNumber> = { INFO: 9, ERROR: 17 };
 // Attributes that can quote user text (OTel recordException copies Error.message here).
 const CONTENT_KEYS = new Set(["exception.message"]);
 
@@ -142,9 +142,10 @@ function readSpan(
   if (!startTime || !endTime) {
     return undefined;
   }
-  const kind =
-    typeof raw.kind === "number" && raw.kind >= 1 && raw.kind <= 5
-      ? ((raw.kind - 1) as SpanKind)
+  const wireKind = raw.kind;
+  const kind: SpanKind =
+    typeof wireKind === "number" && Number.isInteger(wireKind) && wireKind >= 1 && wireKind <= 5
+      ? wireKind - 1
       : SpanKind.INTERNAL;
   const statusCode = isRecord(raw.status) ? raw.status.code : undefined;
   const events = (Array.isArray(raw.events) ? raw.events : [])
