@@ -17,7 +17,7 @@ After adoption, use only the policy and checker from the current protected
 base, never from the proposed head. Verify both against Git before running
 the checker.
 
-The checker verifies the target repository, branch and personal owner
+The checker verifies the target repository, fork status, branch and personal owner
 (`AshleyHollis`, GitHub user ID `6480970`) on both PR reads. The owner ID
 identifies the fork, not who issued a decision. Stop if the repository
 moves, the owner changes or the protected policy cannot be verified.

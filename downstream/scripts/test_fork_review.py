@@ -72,7 +72,7 @@ class ForkReviewTests(unittest.TestCase):
     def setUp(self):
         fork, up = review.FORK, review.UPSTREAM
         self.pr = dict(number=7, state="open", changed_files=3004, user=dict(id=101),
-                       base=dict(repo=dict(id=1304656643, full_name=fork,
+                       base=dict(repo=dict(id=1304656643, full_name=fork, fork=True,
                                            owner=dict(type="User", login="AshleyHollis", id=6480970)),
                                  ref="main", sha=self.base),
                        head=dict(sha=self.head, repo=dict(id=1304656643)))
@@ -120,6 +120,17 @@ class ForkReviewTests(unittest.TestCase):
         self.assertEqual(ordinary["comparison"]["identity"]["owner"], 6480970)
         self.assertNotIn("signedRegularMatches", ordinary["comparison"])
         self.assertIs(ordinary["approval"], False)
+
+    def test_rejects_detached_or_missing_fork_status(self):
+        repo = self.pr["base"]["repo"]
+        for status in (False, None):
+            with self.subTest(fork=status), patch.dict(repo):
+                if status is None:
+                    del repo["fork"]
+                else:
+                    repo["fork"] = status
+                with self.assertRaisesRegex(ValueError, "fork status"):
+                    review.prepare(7, self.head)
 
     def test_refuses_wrong_signer_evidence_or_repository(self):
         for obj, key, bad, expected in [

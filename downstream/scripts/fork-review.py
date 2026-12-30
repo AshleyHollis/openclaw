@@ -47,6 +47,7 @@ def pull(number, head):
     require(pr["number"] == number and pr["state"] == "open", "not the requested open PR")
     require(base["repo"]["id"] == FORK_ID and base["repo"]["full_name"] == FORK
             and base["ref"] == "main", "unexpected target")
+    require(base["repo"].get("fork") is True, "unexpected or missing fork status")
     owner = base["repo"].get("owner")
     require(isinstance(owner, dict) and owner.get("type") == "User"
             and owner.get("login") == FORK_OWNER and owner.get("id") == FORK_OWNER_ID,
