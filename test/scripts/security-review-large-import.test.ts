@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
+import { reviewDependencyChanges } from "../../scripts/github/dependency-guard.mjs";
 import { openGuard, securityReviewContracts } from "../../scripts/github/guard-review.mjs";
+import { loadSecurityReviewPolicy } from "../../scripts/github/security-review-policy.mjs";
 
 const base = "a".repeat(40);
 const head = "b".repeat(40);
@@ -10,7 +12,7 @@ const repo = {
   private: false,
   owner: { id: 6480970, type: "User", login: "AshleyHollis" },
 };
-const previous = "src/gateway/server.ts";
+const previous = "src/gateway/origin-check.ts";
 const moved = "archive/file\twith\nspace";
 const additions = Array.from({ length: 3000 }, (_, i) => "docs/" + i);
 
@@ -21,12 +23,12 @@ vi.mock("node:child_process", async (importOriginal) => ({
   execFileSync: transport.git,
 }));
 
-function fixture() {
+function fixture(lockfileMove = false, removalOnly = false) {
   const pullRequest = {
     number: 13,
     state: "open",
     draft: false,
-    changed_files: 3001,
+    changed_files: lockfileMove ? 3003 : 3001,
     base: { repo: structuredClone(repo), sha: base, ref: "main" },
     head: { repo: structuredClone(repo), sha: head, ref: "release" },
   };
@@ -37,10 +39,18 @@ function fixture() {
     owner: "AshleyHollis",
     repo: "openclaw",
     pullPath,
+    issuePath: "/repos/AshleyHollis/openclaw/issues/13",
     pullRequest,
+    async readIssueNotices() {
+      return { comments: [], labelNames: new Set(["dependencies-changed"]) };
+    },
     api: {
       async request(path: string, options?: { method?: string }) {
-        if (options?.method === "POST" && path.endsWith("/statuses/" + head)) return {};
+        if (
+          options?.method === "POST" &&
+          (path.endsWith("/statuses/" + head) || path.endsWith("/comments"))
+        )
+          return {};
         if (path === pullPath) return current;
         if (path.endsWith("/git/ref/heads/main"))
           return { object: { type: "commit", sha: state.tip } };
@@ -48,7 +58,20 @@ function fixture() {
           return { base_commit: { sha: base }, merge_base_commit: { sha: state.mergeBase } };
         throw new Error("unexpected request: " + path);
       },
-      async paginate() {
+      async paginate(path: string) {
+        if (path.endsWith("/comments")) return [];
+        if (path.endsWith("/statuses"))
+          return [
+            {
+              context: securityReviewContracts.dependency.context,
+              creator: { login: "github-actions[bot]", type: "Bot" },
+              description: "PR #13: pending",
+            },
+          ];
+        if (path.includes("/dependency-graph/compare/")) {
+          return removalOnly ? [{ change_type: "removed" }] : [];
+        }
+        if (!path.endsWith("/files")) throw new Error("unexpected page: " + path);
         return additions.map((filename) => ({ filename, status: "added" }));
       },
     },
@@ -62,6 +85,11 @@ function fixture() {
       const rename = args.includes("--no-renames")
         ? ["D", state.inventory, "A", moved]
         : ["R100", previous, state.moved];
+      if (lockfileMove) {
+        // The capped view sees two changes, but exhaustive detection pairs them.
+        if (args.includes("-l0")) rename.push("R079", "pnpm-lock.yaml", "archive/old.txt");
+        else rename.push("D", "pnpm-lock.yaml", "A", "archive/old.txt");
+      }
       return Buffer.from([...additions.flatMap((name) => ["A", name]), ...rename, ""].join("\0"));
     },
   );
@@ -77,6 +105,10 @@ it("keeps both names of a protected move beyond GitHub's file cap for both guard
   const { review, read } = fixture();
   const sensitive = await read();
   const dependency = await openGuard(securityReviewContracts.dependency, review);
+  const policy = loadSecurityReviewPolicy();
+  expect(policy.collectSecuritySensitiveChanges(sensitive?.files ?? [])).toContainEqual(
+    expect.objectContaining({ path: previous }),
+  );
   for (const guard of [sensitive, dependency]) {
     expect(guard?.files).toHaveLength(3001);
     expect(guard?.files).toContainEqual({
@@ -85,6 +117,20 @@ it("keeps both names of a protected move beyond GitHub's file cap for both guard
       status: "renamed",
     });
   }
+});
+
+it.each([true, false])(
+  "blocks removal clearance or automatic cleanup of a moved lockfile (removals: %s)",
+  async (removals) => {
+    const { review } = fixture(true, removals);
+    expect(await reviewDependencyChanges(review, "prepare")).toBe(false);
+  },
+);
+
+it("rejects a reported count inconsistent with both complete inventories", async () => {
+  const { review, current, read } = fixture(true);
+  review.pullRequest.changed_files = current.changed_files = 3004;
+  await expect(read()).rejects.toThrow(/complete changed-file list/);
 });
 
 it("keeps ordinary PRs on the API and rejects incomplete lists on other repositories", async () => {

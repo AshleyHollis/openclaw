@@ -314,7 +314,7 @@ const fileStatuses = new Map([
   ["T", "changed"],
 ]);
 
-function completeImportFiles(paired, raw, expected) {
+function completeImportFiles(paired, raw) {
   // Pair moves for manifest comparisons, but first prove every path and
   // status independently of rename detection, including both ends of moves.
   const inventory = importRecords(raw);
@@ -349,7 +349,7 @@ function completeImportFiles(paired, raw, expected) {
       files.push({ filename: take(code), status: fileStatuses.get(code) });
     }
   }
-  requireImport(!remaining.size && files.length === expected);
+  requireImport(!remaining.size);
   return files;
 }
 
@@ -411,11 +411,24 @@ async function readImportFiles(review) {
       "--no-textconv",
       "--name-status",
     ];
-    return completeImportFiles(
-      git(...diff, "--find-renames=50%", "-l1000", base, head, "--"),
-      git(...diff, "--no-renames", base, head, "--"),
-      pr.changed_files,
+    const raw = git(...diff, "--no-renames", base, head, "--");
+    const classify = (limit) =>
+      completeImportFiles(git(...diff, "--find-renames=50%", limit, base, head, "--"), raw);
+    // GitHub's count may split inexact moves into a deletion and an addition.
+    // Never let that capped view authorize removal-only review or autoscrub.
+    const files = classify("-l0");
+    if (files.length === pr.changed_files) {
+      return { files, count: files.length };
+    }
+    const counted = classify("-l1000");
+    const moves = new Map(files.map((file) => [file.filename, file.previous_filename]));
+    requireImport(
+      files.length < counted.length &&
+        counted.every(
+          (file) => !file.previous_filename || moves.get(file.filename) === file.previous_filename,
+        ),
     );
+    return { files, count: counted.length };
   } catch {
     throw new GitHubDiffDataError(
       "Could not verify the complete pinned import in an isolated Git directory.",
@@ -428,18 +441,21 @@ async function readImportFiles(review) {
 async function readGuardFileSnapshot(review) {
   const pinned =
     `${review.owner}/${review.repo}` === forkName && largeForkImport(review.pullRequest);
-  const files = pinned
-    ? await readImportFiles(review)
-    : await review.api.paginate(`${review.pullPath}/files`);
+  let files;
+  let count;
   if (pinned) {
+    ({ files, count } = await readImportFiles(review));
     const tip = await review.api.request(`/repos/${forkName}/git/ref/heads/main`);
     requireImport(tip?.object?.type === "commit" && tip.object.sha === review.pullRequest.base.sha);
+  } else {
+    files = await review.api.paginate(`${review.pullPath}/files`);
+    count = files.length;
   }
   const current = await assertGuardUnchanged(review, { allowFileCountChange: true });
   const expected = review.pullRequest.changed_files;
-  if (files.length !== expected || current.changed_files !== expected) {
+  if (count !== expected || current.changed_files !== expected) {
     throw new GitHubDiffDataError(
-      `GitHub did not return a consistent, complete changed-file list (expected ${expected}, received ${files.length}, current count ${current.changed_files}).`,
+      `GitHub did not return a consistent, complete changed-file list (expected ${expected}, received ${count}, current count ${current.changed_files}).`,
     );
   }
   // Main can advance (including a merge) without changing this review's inputs.
