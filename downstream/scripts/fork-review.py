@@ -8,7 +8,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-FORK = "AshleyHollis/openclaw"
+FORK_OWNER = "AshleyHollis"
+FORK_OWNER_ID = 6480970
+FORK = f"{FORK_OWNER}/openclaw"
 UPSTREAM = "openclaw/openclaw"
 FORK_ID = 1304656643
 UPSTREAM_ID = 1103012935
@@ -45,8 +47,13 @@ def pull(number, head):
     require(pr["number"] == number and pr["state"] == "open", "not the requested open PR")
     require(base["repo"]["id"] == FORK_ID and base["repo"]["full_name"] == FORK
             and base["ref"] == "main", "unexpected target")
+    owner = base["repo"].get("owner")
+    require(isinstance(owner, dict) and owner.get("type") == "User"
+            and owner.get("login") == FORK_OWNER and owner.get("id") == FORK_OWNER_ID,
+            "unexpected or missing fork owner")
     require(oid(pr["head"]["sha"]) == head, "PR head changed")
-    return dict(repository=FORK, repositoryId=FORK_ID, pr=number, base=oid(base["sha"]), head=head,
+    return dict(repository=FORK, repositoryId=FORK_ID, owner=owner["id"],
+                pr=number, base=oid(base["sha"]), head=head,
                 source=pr["head"]["repo"]["id"], author=pr["user"]["id"],
                 githubFiles=pr["changed_files"])
 
@@ -66,7 +73,6 @@ def verified(obj, expected):
 
 
 def version_identity(name, versions):
-    # Use the repository's canonical, dependency-free release parser from the trusted base only.
     script = """
       import {parseReleaseVersion, resolveReleaseTagPackageIdentity, classifyReleaseTrain}
         from "./scripts/lib/release-version.mjs";
@@ -120,7 +126,6 @@ def tree_id(commit):
 
 
 def entries(tree):
-    # No GitHub files pagination, rename heuristics, checkout, text conversion or PR code.
     raw = git("ls-tree", "-r", "-z", "--full-tree", tree)
     require(raw.endswith(b"\0"), "empty or truncated tree listing")
     result = {}
@@ -136,7 +141,6 @@ def entries(tree):
 
 
 def owner_rules(files):
-    # Only the anchored subset used by this repository. Reject new syntax, never guess.
     mode, blob = files[OWNERS].split(":")
     require(mode == "100644", "invalid CODEOWNERS object")
     rules = []
@@ -170,12 +174,10 @@ def inventory(identity, signed):
     paths = sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
     added = sum(p not in before for p in paths)
     removed = sum(p not in after for p in paths)
-    # A rename can pair an addition and a deletion. Retain both names unconditionally.
     require(paths and len(paths) - min(added, removed) <= identity["githubFiles"] <= len(paths),
             "changed-file count inconsistent with complete trees")
     retained = sorted(p for p in before.keys() | upstream.keys()
                       if signed and before.get(p) == after.get(p) != upstream.get(p))
-    # A partial clone may contain a full tree listing without the content needed for review.
     objects = {entry.split(":")[1] for p in paths + retained
                for entry in (before.get(p), after.get(p), upstream.get(p))
                if entry and not entry.startswith("160000:")}
@@ -201,7 +203,6 @@ def inventory(identity, signed):
         if train["baseTag"]:
             train["baseObject"] = correction_base(train["baseTag"], signed["commit"])
         result["releaseIdentity"] = train
-        # Absence, symlinks and submodules never receive regular-file provenance credit.
         special = [p for p in paths if p not in after or after[p] != upstream.get(p)
                    or not after[p].startswith(("100644:", "100755:"))]
         result.update(

@@ -25,7 +25,6 @@ class ForkReviewTests(unittest.TestCase):
         cls.addClassCleanup(tmp.cleanup)
         cls.addClassCleanup(os.chdir, Path.cwd())
         os.chdir(tmp.name)
-        # No parent repository, credentials, user identity or hooks.
         env = patch.dict(os.environ, {
             "PATH": os.environ["PATH"], "HOME": tmp.name, "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "test@example.invalid",
@@ -67,14 +66,15 @@ class ForkReviewTests(unittest.TestCase):
             f"100644 {blob}\tbulk/{n}\n" for n in range(3001)).encode())
         git("commit", "-qm", "fork")
         cls.head = git("rev-parse", "HEAD")
-        # Materialize our index-only bulk paths and executable bit before switching this fixture.
         git("restore", "--source=HEAD", "--worktree", "--", "bulk", "script")
         git("switch", "-q", "--detach", cls.base)
 
     def setUp(self):
         fork, up = review.FORK, review.UPSTREAM
         self.pr = dict(number=7, state="open", changed_files=3004, user=dict(id=101),
-                       base=dict(repo=dict(id=1304656643, full_name=fork), ref="main", sha=self.base),
+                       base=dict(repo=dict(id=1304656643, full_name=fork,
+                                           owner=dict(type="User", login="AshleyHollis", id=6480970)),
+                                 ref="main", sha=self.base),
                        head=dict(sha=self.head, repo=dict(id=1304656643)))
         self.ref = dict(ref="refs/tags/" + self.name, object=dict(type="tag", sha=self.tag))
         self.signed = dict(sha=self.tag, tag=self.name, verification=dict(verified=True, reason="valid"),
@@ -103,7 +103,7 @@ class ForkReviewTests(unittest.TestCase):
         self.assertEqual(data["signedRegularMatches"], 1)
         self.assertIn("bulk/3000", data["inspectDirectly"])
         self.assertIn("policy/old", data["inspectDirectly"])
-        self.assertIn("script", data["inspectDirectly"])  # same blob, different mode
+        self.assertIn("script", data["inspectDirectly"])
         self.assertEqual([x[0] for x in data["retainedDelta"]], ["retained"])
         self.assertEqual(data["baseOwners"], {
             "policy/new\nname": "@openclaw/openclaw-secops",
@@ -117,6 +117,7 @@ class ForkReviewTests(unittest.TestCase):
     def test_ordinary_review_has_no_import_credit(self):
         ordinary = review.prepare(7, self.head)
         self.assertIsNone(ordinary["comparison"]["release"])
+        self.assertEqual(ordinary["comparison"]["identity"]["owner"], 6480970)
         self.assertNotIn("signedRegularMatches", ordinary["comparison"])
         self.assertIs(ordinary["approval"], False)
 
@@ -127,6 +128,10 @@ class ForkReviewTests(unittest.TestCase):
             (self.ref["object"], "sha", self.base, "upstream tag moved"),
             (self.target["tree"], "sha", self.base, "tree differs"),
             (self.pr["base"]["repo"], "id", 17, "unexpected target"),
+            (self.pr["base"]["repo"], "owner", None, "fork owner"),
+            (self.pr["base"]["repo"]["owner"], "id", 101, "fork owner"),
+            (self.pr["base"]["repo"]["owner"], "type", "Organization", "fork owner"),
+            (self.pr["base"]["repo"]["owner"], "login", "SomeoneElse", "fork owner"),
             (self.pr["head"], "sha", self.up, "PR head changed"),
             (self.pr, "changed_files", 3000, "changed-file count"),
             (self.current["object"], "sha", self.head, "main changed"),
@@ -147,7 +152,6 @@ class ForkReviewTests(unittest.TestCase):
                 review.prepare(7, self.head, reviewed_scope=preview["scope"], preview=True)
 
     def test_retained_file_is_protected_by_original_rule_even_if_upstream_drops_it(self):
-        # A signed import can change the owner table. The base classification cannot disappear.
         source = git("rev-parse", self.base + "^{tree}")
         initial = dict(baseTree=source, headTree=git("rev-parse", self.head + "^{tree}"),
                        githubFiles=3004)

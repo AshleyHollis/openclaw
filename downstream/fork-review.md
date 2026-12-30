@@ -7,18 +7,20 @@ vote, write token or production access.
 
 ## Scope and authority
 
-First adoption changes review governance. Use the authority rules on
-protected `main` **before** the change, and record the applicable decision
-and its scope. Neither this proposal nor its technical review can authorize
-adoption. If that authority is missing, the existing rules continue to apply.
+First adoption is a separate governance decision under the rules on
+protected `main` **before** the change. Record the issuing authority,
+decision, scope, base and proposed revision outside the proposed policy.
+Neither this proposal nor its technical review can authorize adoption.
+Without that decision, keep the existing rules.
 
 After adoption, use only the policy and checker from the current protected
 base, never from the proposed head. Verify both against Git before running
 the checker.
 
-Confirm the target repository name, ID, and branch above. Confirm that its
-owner is the personal GitHub account `AshleyHollis` (user ID `6480970`).
-Stop if the target, owner, or protected policy cannot be verified.
+The checker verifies the target repository, branch and personal owner
+(`AshleyHollis`, GitHub user ID `6480970`) on both PR reads. The owner ID
+identifies the fork, not who issued a decision. Stop if the repository
+moves, the owner changes or the protected policy cannot be verified.
 
 The fork owner sets review policy for this target. Changes to ownership,
 review authority, reviewer independence, enforcement, this policy, or the
@@ -43,6 +45,13 @@ mappings and all enforced controls remain unchanged.
 - Use the single independent review below instead of separate local and
   hosted reviewer passes. Run it on the open PR. Keep pre-publication
   simplification, testing, and all other applicable checks.
+- Use an open PR for restricted paths and for security or material
+  changes, including emergency fixes for a failing `main`. This takes
+  precedence over direct-push instructions. If a PR is unavailable, stop.
+- When importing an upstream release, retain the fork review route in
+  both the root guide and the maintainer skill. Check the combined result,
+  not just the upstream files. Treat a change in authority as a separate
+  governance decision.
 - A new base or head invalidates the review, even on a patch-identical
   rebase. Recheck the comparison and obtain a fresh verdict. Reject any
   merge route that could land a different revision, including an auto-merge
@@ -92,8 +101,8 @@ For every PR, including security, dependency, workflow and release changes:
 
 Run from the root of the trusted base checkout with Python 3, Git, Node
 and the existing GitHub CLI. Supply the PR number and full expected PR
-commit. Keep the JSON outside
-the checkout. For an ordinary PR, all changed paths need review:
+commit. Keep the JSON outside the checkout. For an ordinary PR, review
+all changed paths:
 
 ```bash
 python3 -I -B downstream/scripts/fork-review.py "$pr" "$head"
