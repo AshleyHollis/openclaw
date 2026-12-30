@@ -39,6 +39,9 @@ jobs:
           pnpm lint:extensions:no-src-outside-plugin-sdk
           pnpm lint:extensions:no-relative-outside-package
           pnpm lint:extensions:no-normalization-core-bypass
+      - name: Check PR wrapper import closure
+        if: matrix.check == 'contracts'
+        run: node scripts/run-vitest.mjs --maxWorkers=1 test/scripts/eager-import-closure.test.ts
       - name: Session visibility and publication
         if: matrix.check == 'authority'
         run: |
@@ -54,6 +57,7 @@ jobs:
         if: matrix.check == 'persistence'
         run: |
           node scripts/run-vitest.mjs --maxWorkers=2 \
+            src/config/sessions/session-accessor.sqlite-archive.worker.test.ts \
             src/infra/filesystem-identity.test.ts \
             src/infra/sqlite-coordinator.test.ts \
             src/media/store.read-scope.test.ts \

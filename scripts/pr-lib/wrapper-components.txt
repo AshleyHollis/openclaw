@@ -2212,6 +2212,7 @@ src/shared/env-var-candidates.ts
 src/shared/fast-mode.ts
 src/shared/freebsd-process-identity-native.ts
 src/shared/freebsd-process-identity.ts
+src/shared/gateway-bind-url.ts
 src/shared/gateway-edge-auth-headers.ts
 src/shared/gateway-tailscale-auth-policy.ts
 src/shared/environment-key.ts
