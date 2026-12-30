@@ -1,7 +1,6 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { CONTROL_UI_ENVIRONMENT_COLORS } from "../gateway/control-ui-bootstrap-contract.js";
-import { isGatewayHttpLoopback } from "../shared/gateway-bind-url.js";
 import { normalizeGitHubLogin } from "../utils/github-login.js";
 import {
   isValidPortalIngressDomain,
@@ -68,6 +67,7 @@ const CloudflareAccessIssuerSchema = z
     /^https:\/\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.cloudflareaccess\.com$/u,
     "Expected a Cloudflare Access HTTPS issuer origin without a trailing slash",
   );
+const GATEWAY_HTTP_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 const GatewayHttpImagesSchema = z.strictObject(ResponsesEndpointUrlFetchShape).optional();
 
 function validateGatewayPublicOrigin(value: string): boolean {
@@ -75,7 +75,7 @@ function validateGatewayPublicOrigin(value: string): boolean {
     return false;
   }
   const url = new URL(value);
-  return url.protocol === "https:" || isGatewayHttpLoopback(url);
+  return url.protocol === "https:" || GATEWAY_HTTP_LOOPBACK_HOSTS.has(url.hostname);
 }
 
 const GatewayConfigObjectSchema = z

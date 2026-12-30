@@ -1,27 +1,14 @@
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import { parseInboundMediaUri } from "../../media/inbound-media-uri.js";
 import { readPersistedMediaFacts } from "../../media/media-facts.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
-import {
-  parseActiveTranscriptMessageRow,
-  readCurrentProjectionSnapshot,
-  selectMessageMetadata,
-  selectMessagePayload,
-  selectMessageRows,
-} from "./session-accessor.sqlite-projection-read.js";
-import { resolveVisibleMessagePositions } from "./session-accessor.sqlite-reset-window.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import type { ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { readActiveTranscriptEntryIdentityInSnapshot } from "./session-accessor.sqlite-transcript-anchor.js";
-import { MAX_VISIBLE_MESSAGE_MAX_BYTES } from "./session-accessor.sqlite-visible-cursor.js";
+import { readVisibleSourceEntryInSnapshot } from "./session-accessor.sqlite-source-lock.js";
 import type { AcceptedSessionAttachmentSelection } from "./session-attachment-admission.types.js";
-import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
-import {
-  createSessionTranscriptVisibleMessageDigest,
-  projectVisibleMessageEntry,
-} from "./session-transcript-visible-message.js";
+import { createSessionTranscriptVisibleMessageDigest } from "./session-transcript-visible-message.js";
 
 export type AcceptedAttachmentSourceRead = { digest: string; mediaId: string };
 
@@ -73,38 +60,11 @@ export function bindSqliteWorkerBackend(
         ) {
           throw new Error("Accepted attachment source incarnation or projection changed");
         }
-        const identity = readActiveTranscriptEntryIdentityInSnapshot(
+        const entry = readVisibleSourceEntryInSnapshot(
           projection,
           input.selection.entryId,
+          "Accepted attachment",
         );
-        const fence = resolveSqliteSessionTranscriptReadFence({ database, ...input.scope });
-        if (!identity || (fence && identity.seq >= fence.beforeRawSeq)) {
-          throw new Error("Accepted attachment entry is no longer visible");
-        }
-        const query = selectMessageRows(database, input.scope.sessionId, {
-          start: 0,
-          endExclusive: Number.MAX_SAFE_INTEGER,
-        })
-          .where("active.event_seq", "=", identity.seq)
-          .limit(1);
-        const metadata = executeSqliteQueryTakeFirstSync(database.db, selectMessageMetadata(query));
-        if (!metadata || metadata.serialized_bytes > MAX_VISIBLE_MESSAGE_MAX_BYTES) {
-          throw new Error("Accepted attachment message exceeds admission bounds");
-        }
-        const visible = resolveVisibleMessagePositions(projection);
-        if (
-          metadata.message_position < visible.postStart &&
-          !visible.kept.includes(metadata.message_position)
-        ) {
-          throw new Error("Accepted attachment entry is outside its visible reset window");
-        }
-        const row = executeSqliteQueryTakeFirstSync(database.db, selectMessagePayload(query));
-        const entry = row
-          ? projectVisibleMessageEntry({
-              ...parseActiveTranscriptMessageRow(row, projection),
-              parentId: identity.parentId,
-            })[0]
-          : undefined;
         if (!entry || entry.entryId !== input.selection.entryId || entry.role !== "user") {
           throw new Error("Accepted attachment requires an exact accepted user message");
         }
