@@ -7,10 +7,14 @@ vote, write token or production access.
 
 ## Scope and authority
 
-For first adoption, follow the rules already on protected `main`. A proposal
-cannot authorize itself. After adoption, use only the policy and checker
-from the current protected base, never from the proposed head. Verify both
-against Git before running the checker.
+First adoption changes review governance. Use the authority rules on
+protected `main` **before** the change, and record the applicable decision
+and its scope. Neither this proposal nor its technical review can authorize
+adoption. If that authority is missing, the existing rules continue to apply.
+
+After adoption, use only the policy and checker from the current protected
+base, never from the proposed head. Verify both against Git before running
+the checker.
 
 Confirm the target repository name, ID, and branch above. Confirm that its
 owner is the personal GitHub account `AshleyHollis` (user ID `6480970`).
@@ -25,9 +29,11 @@ author, or a claim in PR text is not an owner decision.
 
 ## Which instructions apply
 
-After adoption, the following rules take precedence on this target over
-conflicting instructions in `CONTRIBUTING.md`, the CI pipeline and PR review
-guides, and the maintainer skill and its landing guide:
+Only after authorized adoption, these review instructions take precedence
+for this target over conflicting review guidance in `CONTRIBUTING.md`,
+the CI pipeline and PR review guides, the maintainer skill and its landing
+guide, and the comments in `.github/CODEOWNERS`. The file itself, its path
+mappings and all enforced controls remain unchanged.
 
 - Ordinary PRs need no owner action. The independent AI reviewer covers
   the protected paths, including the security policy and ownership table.
