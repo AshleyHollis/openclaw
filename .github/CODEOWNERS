@@ -1,4 +1,7 @@
-# Hard security tier: an independent SecOps review is required for every author.
+# For AshleyHollis/openclaw:main, see downstream/fork-review.md. The patterns
+# classify security and release work. The team assignments below describe upstream.
+#
+# Upstream hard security tier: an independent SecOps review is required for every author.
 # Enable required code-owner reviews and dismiss stale approvals in branch protection.
 # Last matching rule wins. Keep SecOps the sole owner of these paths: listing
 # another team on the same line would allow that team to satisfy the requirement.
