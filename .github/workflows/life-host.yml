@@ -26,6 +26,7 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.check == 'contracts' && github.event.pull_request.number == 113 && 2 || 1 }}
       - uses: ./.github/actions/setup-node-env
         id: setup
         with:
@@ -42,6 +43,29 @@ jobs:
       - name: Check PR wrapper import closure
         if: matrix.check == 'contracts'
         run: node scripts/run-vitest.mjs --maxWorkers=1 test/scripts/eager-import-closure.test.ts
+      # Keep the merge checks above; only #113 has approval for this public build.
+      - name: Build and verify the Life PR head
+        if: >-
+          matrix.check == 'contracts' && github.event_name == 'pull_request' &&
+          github.event.pull_request.number == 113 && github.run_attempt == '1' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.repository.visibility == 'public' && runner.environment == 'github-hosted'
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          NODE_OPTIONS: --max-old-space-size=8192
+          OPENCLAW_BUILD_CACHE: "0"
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          git diff --quiet HEAD "$PR_HEAD" --
+          git switch --detach "$PR_HEAD"
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          git diff --quiet HEAD --
+          pnpm build:ci-artifacts
+          test "$(node -p 'require("./dist/build-info.json").commit')" = "$PR_HEAD"
+          echo "Verified Life build: $PR_HEAD"
       - name: Session visibility and publication
         if: matrix.check == 'authority'
         run: |
