@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { types } from "node:util";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { settleWithCleanup } from "../../infra/error-graph-internal.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import type { SqliteWorkerOperations } from "../../infra/sqlite-worker-contract.js";
@@ -348,23 +349,16 @@ export async function publishSessionTranscriptSourceAdmissionEffect(
     });
   })();
   source.pending.add(operation);
-  let failed = false;
-  let failure: unknown;
   try {
-    await operation;
-  } catch (error) {
-    failed = true;
-    failure = error;
-  } finally {
-    source.pending.delete(operation);
-    try {
-      await source.close();
-    } catch (error) {
-      failure = failed ? new AggregateError([failure, error]) : error;
-      failed = true;
-    }
-  }
-  if (failed) {
+    await settleWithCleanup(
+      operation,
+      () => {
+        source.pending.delete(operation);
+        return source.close();
+      },
+      "Transcript publication and cleanup failed",
+    );
+  } catch (failure) {
     throw new AcceptedSessionAttachmentPublicationError(
       "Accepted attachment publication failed",
       effectState,
