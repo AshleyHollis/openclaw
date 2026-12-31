@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -27,6 +28,54 @@ const ALLOWED_PATCHED_DEPENDENCIES = new Map([
 
 const ALLOWED_PATCH_FILES = new Set(["patches/.gitkeep", ...ALLOWED_PATCHED_DEPENDENCIES.values()]);
 
+const DOWNSTREAM_REPLAY_PATCHES = new Map([
+  [
+    "downstream/patches/2026.7.1-2/0001-fix-memory-disable-QMD-GPU-acceleration-by-default.patch",
+    "22d17b6d1585d5241d38560e6b4f455468ae5b21fe20a007e05cd7b94c8029f9",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0002-fix-package-include-Discord-runtime-in-distribution.patch",
+    "202beb8cb9d71660d7f570d702bbede5a470953bdc0928d3114fe0387d1fd5d3",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0003-fix-discord-pin-required-voice-runtime-dependencies.patch",
+    "6115babd78206c44ecd30b3d42e1c1714e5643891913bf10d98dee60e1eeb364",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0004-fix-agents-suppress-raw-JSONL-fallback-output.patch",
+    "4ab935c69104a2362edabc2eff17f04613bfd4560c5081ea7af7dc68c9df587b",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0005-fix-agents-expire-invalid-thinking-signature-session.patch",
+    "47a9f96c84e5713df600ac39f23a1a169453278b0fd805bb8e2b7826e71bfe36",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0006-fix-channels-use-CLI-identity-for-status-RPC.patch",
+    "abe6078c4ab0825fa9f2b616954e6bf0ec3e4f5bea3ea980074b0aad93114ca2",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0007-fix-codex-defer-plugin-state-until-runtime-use.patch",
+    "11d5df26868aab81356919cff284cbd177d2d7508fea12711ec8706a1b3ca706",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0008-fix-deps-restore-shrinkwrap-dependency-forks.patch",
+    "edc91e3879f2c7f399b90a09432bba4614a482ae12137e558c9ccb5c1b0b6900",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0009-fix-codex-accept-stable-correction-cohort-runtime.patch",
+    "9ee3e87c681abdc070273beab7f51f9a57b174b9754912ee6bfd17c91ed35a7a",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0010-fix-deps-normalize-scoped-shrinkwrap-overrides.patch",
+    "87b4fba71d4367a085a7e00a983e61053bed41bc1bac767af22a6ad3eb23b2cb",
+  ],
+  [
+    "downstream/patches/2026.7.1-2/0011-fix-deps-prefer-authoritative-shrinkwrap-policy.patch",
+    "f1eb035f28319d3fbda96056ba144c8d11ed97a037a8c60af968a55949b8495a",
+  ],
+]);
+const REPLAY_HASHES = new Set(DOWNSTREAM_REPLAY_PATCHES.values());
+
 type PackagePatchViolation = { file: string; kind: string; detail: string };
 
 function listTrackedFiles(cwd: string, patterns: string[]) {
@@ -47,17 +96,29 @@ function readRecordFile(cwd: string, relativePath: string, parse: (source: strin
   return asRecord(parse(fs.readFileSync(filePath, "utf8")));
 }
 
+function matchesLockfilePatch(value: unknown, expected: string) {
+  const entry = asRecord(value);
+  const hash = typeof value === "string" ? value : entry.hash;
+  return (
+    (entry.path === undefined || entry.path === expected) &&
+    typeof hash === "string" &&
+    /^[a-f0-9]{64}$/u.test(hash) &&
+    !REPLAY_HASHES.has(hash)
+  );
+}
+
 function collectPatchedDependencyViolations(
   file: string,
   patchedDependencies: unknown,
   violations: PackagePatchViolation[],
-  options: { allowAnyValueForLegacy?: boolean } = {},
+  options: { allowLockfileHash?: boolean } = {},
 ) {
   for (const [specifier, patchPathOrHash] of Object.entries(asRecord(patchedDependencies))) {
+    const expected = ALLOWED_PATCHED_DEPENDENCIES.get(specifier);
     if (
-      options.allowAnyValueForLegacy === true
-        ? ALLOWED_PATCHED_DEPENDENCIES.has(specifier)
-        : ALLOWED_PATCHED_DEPENDENCIES.get(specifier) === patchPathOrHash
+      expected !== undefined &&
+      (patchPathOrHash === expected ||
+        (options.allowLockfileHash && matchesLockfilePatch(patchPathOrHash, expected)))
     ) {
       continue;
     }
@@ -89,7 +150,7 @@ function collectLockfilePatchViolations(cwd: string, violations: PackagePatchVio
     }
     const lockfile = asRecord(YAML.parse(document));
     collectPatchedDependencyViolations("pnpm-lock.yaml", lockfile.patchedDependencies, violations, {
-      allowAnyValueForLegacy: true,
+      allowLockfileHash: true,
     });
   }
 }
@@ -109,17 +170,28 @@ function collectPackageJsonPatchViolations(cwd: string, violations: PackagePatch
 }
 
 function collectPatchFileViolations(cwd: string, violations: PackagePatchViolation[]) {
-  for (const relativePath of listTrackedFiles(cwd, ["*.patch"])) {
-    if (!fs.existsSync(path.join(cwd, relativePath))) {
+  const root = fs.realpathSync(cwd);
+  for (const relativePath of listTrackedFiles(root, ["*.patch"])) {
+    const file = path.join(root, relativePath);
+    const pin = DOWNSTREAM_REPLAY_PATCHES.get(relativePath);
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat && !pin) {
       continue;
     }
-    if (ALLOWED_PATCH_FILES.has(relativePath)) {
-      continue;
+    if (
+      (pin || ALLOWED_PATCH_FILES.has(relativePath)) &&
+      stat?.isFile() &&
+      fs.realpathSync(file) === file
+    ) {
+      const digest = createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+      if (pin ? digest === pin && (stat.mode & 0o111) === 0 : !REPLAY_HASHES.has(digest)) {
+        continue;
+      }
     }
     violations.push({
       file: relativePath,
       kind: "patchFile",
-      detail: "new package patch file",
+      detail: pin ? "downstream replay patch changed" : "new package patch file",
     });
   }
 }
