@@ -52,11 +52,9 @@ In the [Control UI](/web/control-ui/settings#meetings-page), open the sidebar's 
 at `/meetings`. You can pin Meetings to the sidebar; it is not pinned by default.
 Meeting notes are separate from agent chat history in **Sessions**.
 
-Meetings appear in a newest-first timeline grouped by their start date, with a
-saved summary preview for each meeting. Opening the library shows the timeline
-at full width; selecting a meeting opens its reader. The library and reader
-show loading indicators while fetching data, and stored notes render as Markdown
-even when a long meeting exceeds chat-message rendering limits.
+The full-width timeline groups meetings by start date, newest first, with saved
+summary previews. Select a meeting to open its reader. Both views show loading
+indicators. Saved notes render as Markdown even beyond chat-message limits.
 
 Search titles, session/source IDs, saved summary notes, and transcript text;
 meeting URLs are not searched. Filter by

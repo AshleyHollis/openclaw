@@ -20,10 +20,10 @@ and stuck updates are covered in [Update recovery and rollback](/cli/update/repa
 
 ## Check local inference scripts
 
-When upgrading from 2026.11.7 or earlier, audit scripts and cron jobs that use
-`openclaw infer model run --local` or the `openclaw capability model run` alias.
-From 2026.11.8, an explicit `--local` run exits with an error while a Gateway
-owns the same state directory, before it calls a provider.
+Before upgrading from 2026.11.7 or earlier, audit scripts and cron jobs using
+`openclaw infer model run --local` or its `openclaw capability model run` alias.
+Since 2026.11.8, `--local` fails before provider access if a Gateway owns the
+same state directory.
 
 Remove `--local` and keep your other arguments, so the running Gateway handles
 the request:
@@ -524,9 +524,8 @@ More cases are in [Older installed updaters](/cli/update#older-installed-updater
 | 2026.9.4 (FreeBSD)                         | `managed handoff process start identity is unavailable`.                                                                            | Update pkg or Ports installs through pkg or Ports. For npm installs, use the manual procedure from a separate shell with a release whose notes include the FreeBSD fixes. Check the [FreeBSD model-runtime limitation](/install/installer#install-clish).                                                                      |
 | Older pnpm updaters                        | `IO error: not a terminal`.                                                                                                         | Use the manual procedure with `pnpm add -g --allow-build=openclaw openclaw@VERSION </dev/null`.                                                                                                                                                                                                                                |
 
-For every manual hop, back up first, keep the same account, prefix, and
-state/config paths, stop and start the Gateway through its actual owner, and run
-Doctor after replacing the package.
+Before each manual hop, back up. Keep the account, prefix, and state/config
+paths. Stop and start via the Gateway's owner. Run Doctor after replacement.
 
 ## Update from chat or the Control UI
 

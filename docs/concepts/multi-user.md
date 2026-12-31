@@ -22,10 +22,10 @@ A Control UI administrator with `operator.admin` can [manage any automation conv
 
 **Shared**, **Read-only**, **Suggest**, and **Draft** control access for signed-in people. None of them creates a public link.
 
-The session creator or a Gateway admin can enable **Public access**. Anyone with the
-normal thread URL can then read existing and future conversation text, shared images,
-saved inline widgets, and tool-step summaries without signing in. Tool-result text,
-reasoning, file downloads, hidden messages, and internal metadata stay excluded.
+Session creators and Gateway admins can enable **Public access**. The normal
+thread URL then shows past and future conversation text, shared images, saved
+inline widgets, and tool-step summaries without sign-in. It excludes tool-result
+text, reasoning, file downloads, hidden messages, and internal metadata.
 
 Disabling public access stops anonymous reads, but downloaded copies cannot be
 recalled. Enabling it again makes the same URL readable. Assigning a different owner
@@ -52,7 +52,7 @@ The session context menu (kebab or right-click on a sidebar row, or the chat hea
 
 Agents can use the [`sessions` tool](/concepts/session-tool#managing-session-settings-and-groups) when tool policy permits it, with `action: "assign_owner"`, `ownerType` (`"human"` or `"agent"`), and `ownerId`. It targets the current session, or another visible one via `sessionKey`.
 
-Both call the Gateway method `sessions.assignOwner` (`operator.write`). The caller must be an authenticated Gateway profile or a trusted agent identity that can see the session. Agent owner ids must name a configured agent.
+Both use `sessions.assignOwner` (`operator.write`). Callers need session visibility and an authenticated Gateway profile or trusted agent identity. Agent owners must be configured agents.
 
 Assignment does not grant or remove access or transfer sharing authority. An assigned human also selects the session's [personal instructions](/concepts/user-model#personal-user-files-on-a-shared-gateway) on later turns, including turns from other participants. Do not store secrets in them.
 
@@ -68,9 +68,9 @@ Historical automations that lost their creator keep their content, but no profil
 
 ## Per-person model accounts
 
-Each person can sign in to a model account for their Gateway profile. New sessions they start prefer that account instead of the Gateway default, but not every turn is guaranteed to bill it. System/agent credentials are separate and are managed with `models auth` on the Gateway machine.
+New sessions prefer the model account you connect to your Gateway profile over the Gateway default. Billing can vary by turn. Manage separate system and agent credentials with `models auth` on the Gateway machine.
 
-This is convenience inside one trust domain, not isolation from administrators or code running as the Gateway OS user.
+This convenience feature doesn't isolate you from admins or code running as the Gateway OS user.
 
 ### Account concepts
 
@@ -89,7 +89,7 @@ Open **Settings → Profile → Saved accounts** and select **Add account**. Che
 - **OpenAI** offers API key, Codex login (device code), and Sign in with ChatGPT.
 - **Grok (xAI)** offers API key and device sign-in.
 
-The chooser shows only methods enabled for personal accounts on that Gateway. Keep the page open until it reports the result. Disconnecting, losing permission, or a Gateway restart ends an unfinished sign-in; start a new one after reconnecting. A saved credential is not yet a verified model request.
+Choose an enabled personal sign-in method. Keep the page open until sign-in finishes. Disconnection, lost permission, or a Gateway restart ends an unfinished sign-in. Reconnect and start again. Saving credentials doesn't verify a model request.
 
 Every device that uses a profile shares its accounts, including the **Owner** profile on single-user connections. If no profile is assigned, the page links to **Connection settings**. On a shared server, use the Gateway's identity-bearing endpoint.
 
@@ -105,11 +105,11 @@ For someone else's personal account, the control and status show only a person-l
 
 [`openclaw models accounts`](/cli/models#personal-model-accounts) uses the same accounts. Run `openclaw models accounts login`, or `login <provider> --method <id>` directly, and `list` to inspect. Commands target the verified person, not `--agent` or the operating-system username. Browser identity does not transfer to the CLI.
 
-Custodian requires administrator access and a working inference route. Enter `model accounts` to get to **Settings → Profile → Connected accounts** or the CLI commands. Complete sign-in in the protected controls or hidden terminal prompt, never in the conversation. Delegated agent requests cannot complete the human sign-in.
+Custodian needs admin access and working inference. Enter `model accounts` for **Settings → Profile → Connected accounts** or CLI instructions. Sign in through protected controls or a hidden terminal prompt, never in chat or via a delegated agent.
 
 ### Where credentials are stored
 
-Personal credentials are stored in identity-scoped records in the shared state database (`state/openclaw.sqlite` under the Gateway state directory). They are not added to shared or agent-local auth stores, or to automatic account rotation. Reconnecting replaces only a credential owned by that person and never an administrator-linked shared account. After a downgrade, older builds cannot use personal accounts until a supporting version is restored.
+The Gateway stores personal credentials by identity in `state/openclaw.sqlite` under its state directory. It excludes them from shared and agent-local auth stores and automatic rotation. Reconnecting replaces only your credential, never an admin-linked shared account. After downgrading, restore a supporting version to use personal accounts.
 
 Administrators can create shared profiles (`openclaw models auth login --provider openai --profile-id openai:alice`, see [OAuth](/concepts/oauth)) and link them:
 
@@ -155,7 +155,7 @@ OpenClaw hides ownership controls when the loaded sessions have fewer than two o
 
 ## People cards
 
-Click a person in the sidebar's **Online** section to open their Activity page. Hover or focus the row for their card, with connection time, reported app/device and time zone, last observed activity, and visible sessions. Under **Group by Person**, the name in a section header opens the same card. Viewers without a profile have only a card.
+Under **Online**, click a name for Activity. Hover or focus for connection time, reported app/device and time zone, last observed activity, and visible sessions. Under **Group by Person**, click the header name for the same card. Viewers without profiles have only a card.
 
 - **Connection details** lists connections, not physical devices. Host, platform, and time zone are reported by the client, not verified.
 - Opening a session, typing, and sending count as activity. Heartbeats and agent responses do not. **Not observed yet** does not mean the person is inactive. These facts reset after the last connection closes or the Gateway restarts.
@@ -177,10 +177,10 @@ See [Chat reactions](/web/control-ui/chat#reactions) for the palette and toggle 
 
 ## Mentioning people
 
-In a normal Control UI chat, type `@`, search by display name or linked verified
-GitHub handle, and select the person. Use Up/Down, Home/End, Enter or Tab to choose,
-and Escape to close. You can select up to ten mentions per message. Typing or pasting
-`@name` without selecting a person notifies nobody.
+In Control UI chat, type `@` and search by display name or verified linked GitHub
+handle. Navigate with Up/Down or Home/End. Enter or Tab selects, Escape closes.
+Select up to ten people per message. Typing or pasting `@name` without selecting
+someone notifies nobody.
 
 The picker lists Gateway profiles that can read the session, including offline
 people. You need a durable Gateway profile to mention people. Access is checked again
@@ -202,14 +202,13 @@ do not. Draft and incognito restrictions stay in force. Membership does not gran
 broader operator scopes. See
 [Named operator roles](/gateway/operator-scopes#named-operator-roles).
 
-Removing a member, or lowering their access from send to read, stops their work in
-that session unless their device can still send. Child agents and commands end, and a
-stopped reply keeps its partial text. The session shows "Stopped 1 run started by
-Carol: their access to this session changed." Making a session a draft does not stop a
-running reply.
+Removing a member or changing send to read stops their session work unless their
+device retains send access. Child agents and commands stop. Partial replies
+remain: "Stopped 1 run started by Carol: their access to this session changed."
+Switching to draft doesn't stop a reply.
 
-If the mention notification fails, the sender is told that the message was posted
-but notifications failed; the membership remains.
+If notifications fail, the sender sees that posting succeeded but notification
+failed. Membership stays unchanged.
 
 When profiles merge, session memberships and mentions move to the surviving profile,
 and the highest access level applies.
@@ -223,10 +222,9 @@ When OpenClaw ID is on and you administer the claw, the `@` picker ends with
 2. Copy the link and send it privately.
 3. Choose **Mention them** to put `@<email>` in the composer with **Can send** access, or the most access the role allows.
 
-The picker shows the person as **Invited · pending**. Nobody can sign in as this
-placeholder. When you approve their request on the Access page, their account becomes
-that profile, or merges into the profile they already have, and they see the session
-and the mention.
+Nobody can sign in as an **Invited · pending** placeholder. Approval on the
+Access page assigns that profile or merges it into the person's existing profile,
+revealing the session and mention.
 
 When the last open invite is denied, revoked, or expires, the placeholder is deleted
 and its access is unusable. Gateway clients receive the pending label only if they
@@ -234,7 +232,7 @@ advertise the `invite-pending-profiles` capability.
 
 ## Lowering someone's role
 
-Lowering a person's role with `users.setRole` or in **Settings → Team → Roles** stops the work that is running with their access, once, at that moment:
+Lowering a role via `users.setRole` or **Settings → Team → Roles** stops work using that person's access once, immediately:
 
 - Replies to their messages, in every session.
 - Worker sessions and chats that run as them, including ones an agent messaged or an event woke.
@@ -281,7 +279,7 @@ The accepted spawn result includes the child session key, the run id, a Control 
 
 ## Identity-scoped convenience state
 
-With a durable Gateway profile, new-session preferences and picker recents follow the person across browsers. Otherwise they stay in the browser.
+A durable Gateway profile syncs new-session preferences and picker recents across browsers. Otherwise, they're browser-local.
 
 Single-user Gateways give unidentified operators one shared owner profile, including device-token reconnects. With `gateway.roles` configured, this applies only to token/password connections. Use per-person sign-in to distinguish people. See [Gateway profiles](/concepts/user-model#gateway-profile-and-github-credit).
 

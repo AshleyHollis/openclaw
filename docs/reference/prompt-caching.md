@@ -167,7 +167,7 @@ See [Session pruning](/concepts/session-pruning).
 
 ### Scheduled cache reuse
 
-An agent-turn automation on the same persistent session can keep its prefix warm between useful checks; isolated jobs start a new session each time. For one-hour retention, adjust the job's schedule:
+Agent-turn automations can keep a persistent session's prefix warm between useful checks. Isolated jobs always start fresh. For one-hour retention, adjust the schedule:
 
 ```bash
 openclaw automations edit <job-id> --every 55m

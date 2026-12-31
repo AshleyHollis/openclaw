@@ -6,16 +6,14 @@ read_when:
   - You are importing, validating, or recovering legacy session history
 ---
 
-SQLite repairs and compaction run offline, with the Gateway stopped. The session
-`inspect` and `validate` modes are read-only and can run while the Gateway is up,
-though validation adds load and can observe new commits. This page covers
-shared-state compaction and the targeted session SQLite modes.
+Stop the Gateway for offline SQLite repairs and compaction. Read-only session
+`inspect` and `validate` work online, but validation adds load and may see new
+commits.
 
-SQLite keeps pages freed by deletes inside the database file for reuse. Databases
-created with `auto_vacuum=NONE` cannot release them through routine incremental
-reclamation, and a plain `VACUUM` shrinks the file once without changing that
-mode. The Doctor `compact` commands below also enable `auto_vacuum=INCREMENTAL`.
-Compaction keeps retained data and does not change retention settings.
+SQLite reuses deleted pages. With `auto_vacuum=NONE`, incremental reclamation
+can't release them. Plain `VACUUM` shrinks the file once without changing modes.
+Doctor's `compact` commands also enable `auto_vacuum=INCREMENTAL` without
+changing retained data or retention settings.
 
 Normal updates convert existing shared-state and agent databases to
 `INCREMENTAL` once, after Doctor schema repairs. Databases already using `FULL` or

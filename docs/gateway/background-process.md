@@ -119,9 +119,9 @@ command, it still runs normally; only the restart notice is missing.
 
 ### Disable automatic completion turns
 
-Completion notifications are enabled by default. They can run a model turn marked
-`[OpenClaw exec completion]` even when recurring automation jobs are disabled. To
-keep background commands running without automatic completion turns:
+Completion notifications default on. They can trigger a
+`[OpenClaw exec completion]` model turn even with recurring automations off. To
+run background commands without automatic turns:
 
 ```bash
 openclaw config set tools.exec.notifyOnExit false
@@ -251,9 +251,8 @@ Process handles do not survive a worker or node restart. If the node's pairing i
 revoked or its provider no longer recognizes the lease, the session placement
 fails.
 
-Worker completion does not wake the Gateway session automatically; use
-`process poll` in a later turn. Closing a portal closes its proxy, not the
-development server: stop the server with `process kill`.
+Worker completion doesn't wake the Gateway session. Use `process poll` later.
+Closing a portal stops only its proxy. Stop the server with `process kill`.
 
 ## Control UI
 

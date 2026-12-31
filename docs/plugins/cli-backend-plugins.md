@@ -246,12 +246,12 @@ Context fields for `prepareExecution(ctx)` and `resolveExecutionArgs(ctx)`:
 
 ### Transports: `executeV2`
 
-`prepareExecution(ctx)` may return an `executeV2` transport when the backend owns
-the CLI's protocol or SDK integration. Implement `CliBackendExecuteV2` with
+For CLI protocols or SDK integrations, `prepareExecution(ctx)` can return an
+`executeV2` transport. Implement `CliBackendExecuteV2` with
 `CliBackendExecuteContextV2`. It receives the prepared command, arguments,
-optional `argv0`, environment, prompt, session, and tool availability, and yields
-the backend's structured stream records. Preserve the prepared command, `argv0`,
-and interpreter or script prefix in `args`.
+optional `argv0`, environment, prompt, session, and tool availability. Yield
+structured stream records. Preserve the command, `argv0`, and interpreter or
+script prefix in `args`.
 
 The older `execute` method, `CliBackendExecute`, and `CliBackendExecuteContext`
 are deprecated and still run; no removal release has been assigned. `executeV2`
@@ -325,14 +325,13 @@ prompt, restart the backend, or change hooks.
 
 ### Verified setup artifacts
 
-A backend without `runtimeArtifact` cannot mint verified CLI setup authority;
-normal runs do not need it. A `bundled-package-tree` declaration names the exact
-`package.json` owner and requires the package entrypoint to be the command.
-OpenClaw hashes the complete installed package tree and rejects redirecting
-symlinks, launchers outside the package, required external dependency
-declarations, oversized trees, and unknown scripts. Declare it only when that tree
-contains the complete inference implementation. If the backend also ships a
-self-contained native executable, list its basenames in `nativeExecutableNames`.
+Without `runtimeArtifact`, backends can't issue verified CLI setup authority.
+Normal runs don't need it. Declare `bundled-package-tree` only for a complete
+inference implementation. Name the exact `package.json` owner and use the package
+entrypoint as the command. OpenClaw hashes the entire installed tree. It rejects
+redirecting symlinks, external launchers, required external dependencies,
+oversized trees, and unknown scripts. List any self-contained native executable
+basenames in `nativeExecutableNames`.
 
 On Windows, supported JavaScript entrypoints run through the verified Node
 executable from `PATH`. Explicit script paths do not need their suffix in
@@ -361,39 +360,34 @@ OpenClaw tool names. Declare how the backend enforces it:
 Runtime caps such as cron `toolsAllow` disable native tools. A backend without a
 complete declared enforcement path fails before execution.
 
-`projectNativeToolAuthority(nativeTools)` lets automations created from the
-backend's sessions keep the creator's native capabilities. Return only standard
-names (`read`, `write`, `edit`, `apply_patch`, `exec`, `process`, `web_search`,
-`web_fetch`), each derived from an enforced native tool with equivalent
-capability; any other name fails the turn. For example, Claude's `Glob` does not
-grant `read`, and `NotebookEdit` does not grant `edit`. For Claude stream-JSON, the
-input is the turn's `system/init.tools` list, and tool calls reject until
-initialization supplies it. Codex native code mode projects only `read` and
-`exec`.
+`projectNativeToolAuthority(nativeTools)` preserves creators' native capabilities
+for automations from backend sessions. Map only equivalent, enforced tools to
+`read`, `write`, `edit`, `apply_patch`, `exec`, `process`, `web_search`, or
+`web_fetch`. Other names fail the turn. Claude's `Glob` doesn't grant `read`.
+`NotebookEdit` doesn't grant `edit`. Claude stream-JSON rejects calls until
+`system/init.tools` supplies the list. Codex native code mode projects only
+`read` and `exec`.
 
 Automations saved earlier with empty tool caps stay restricted. Recreate the job
 or edit its tools from an authorized creator turn.
 
 ### `parseJsonlEvent`: provider-specific JSONL streams
 
-Set `parseJsonlEvent` when a backend emits line-delimited JSON that does not
-match the built-in Claude, Codex, or Gemini dialects. The hook receives one raw
-line plus the resolved backend id and config, and returns one normalized event,
-multiple events, or `null` to let the built-in parser try the line.
+Use `parseJsonlEvent` for JSONL outside the built-in Claude, Codex, or Gemini
+dialects. It receives a raw line, resolved backend ID, and config. Return one or
+more normalized events, or `null` to try the built-in parser.
 
-Supported events are incremental assistant text, incremental thinking, native
-tool start/result display, session ids, and terminal results (final text, usage,
-an error, and a successor session id). Report a native tool's result with the same
-call ID as its start; a running tool gets bounded quiet time. These events are
-display only, not host tool execution or message-delivery evidence.
+Events show incremental assistant text and thinking, native tool starts and
+results, session IDs, and terminal text, usage, errors, or successor IDs. Match
+results to start call IDs. Running tools get bounded quiet time. Display events
+neither execute host tools nor prove delivery.
 
 ### `classifyErrorCode`: backend-native failure details
 
-Set `classifyErrorCode(message)` to attach a diagnostic code to a structured
-terminal error or failed process exit. Return `undefined` for unrecognized errors.
-It does not change failover or retry policy, and host-owned codes take precedence.
-For example, `refresh_contention` selects the sign-in-in-progress message instead
-of treating a refresh lock as an expired login.
+`classifyErrorCode(message)` returns a diagnostic code for structured terminal
+errors or failed exits, or `undefined` for unknown errors. Host codes win. Retry
+and failover policies don't change. `refresh_contention` reports sign-in in
+progress rather than expired login.
 
 ### `parseJsonlLifecycleEvent`: provider-native lifecycle records
 

@@ -16,9 +16,8 @@ the active execution's original requester, even after another person steers the
 turn. An explicit selection uses that participant's authority. Unknown or revoked
 participants are rejected. Children do not inherit the parent's participant roster.
 
-Selecting a user does not mean that person requested or approved the action.
-Scheduled jobs and SDK/plugin runs without turn participants keep their existing
-session access rules.
+Selecting a user doesn't establish their request or approval. Scheduled jobs and
+SDK/plugin runs without participants retain existing session access rules.
 
 System continuations (exec completion, subagent handoffs, Goal turns) keep the
 originating caller's current authority. A guest's continuation stays that guest;
@@ -191,7 +190,7 @@ Before cleanup, combine `hasBoard: false` with `updatedAt`, pin/archive state, p
 
 Reads without an anchor use the view since the last reset. A `messageId` anchor from before a reset opens that earlier interval. Missing anchors return empty history, not the tail. Raw pages are limited to 8 MiB; if an anchored page exceeds this, request a smaller `limit`.
 
-Inputs admitted by `sessions_send` or the Gateway `agent` method appear in `pendingInputs`, not in `messages`. Each row is `queued`, `cancelled`, or `interrupted`. Cancelled inputs never run; their `message` is `null`, with `id`, `state`, `acceptedAt`, and `endCause` when available. Interrupted inputs are kept for inspection and run again only if the user asks to continue them. Use `pendingBefore` with `nextBefore` to read older inputs. Pending previews share a 4 KB budget within the 80 KB response budget.
+`pendingInputs`, not `messages`, lists inputs from `sessions_send` or Gateway `agent` as `queued`, `cancelled`, or `interrupted`. Cancelled inputs never run. They retain `id`, `state`, `acceptedAt`, and any `endCause`, with `message: null`. Interrupted inputs remain inspectable and resume only on request. Pass `nextBefore` as `pendingBefore` for older inputs. Previews share 4 KB of the 80 KB response.
 
 `pendingInputs.total` counts retained, unconsumed inputs before filtering and paging; `items.length` is the visible count on this page. An empty `items` array can still have `nextBefore`. `pendingInputs.queuedCount`, when present, is how many chat inputs the Gateway saw waiting; missing means unknown.
 

@@ -101,7 +101,7 @@ An account-bound job created by a verified local administrator can read through 
 
 ### Inference account continuity
 
-Scheduled runs use the same account order, keys, and fallbacks as an interactive turn of that agent. Main-session system events use the main session's model. Tool and delivery accounts are separate.
+Scheduled runs use the agent's interactive account order, keys, and fallbacks. Main-session system events use the main session's model. Tool and delivery accounts are separate.
 
 To pin an account, use `model@profile`, for example `openclaw automations edit <jobId> --model "openai/gpt-4.1@work"`. List accounts with `openclaw gateway call models.authStatus`. For Claude CLI's native login, select `anthropic/<model>@anthropic:claude-cli`.
 

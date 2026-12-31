@@ -20,11 +20,10 @@ explicit intent, including `"off"`; validate it against the actual native model.
 A level marked as host-inferred is omitted before the public handoff. Existing
 callers that supply a level without an explicitness flag keep that supplied intent.
 
-The host keeps the captured native thinking decision across retries and transport
-refresh. Host error-message recovery cannot invent a different thinking level
-for that branch. Host-owned routes continue resolving and passing a concrete
-level, and the V1/V2 aliases remain required-level contracts. This version does
-not change admission, cancellation, tool authority, or session lifecycle.
+Retries, transport refreshes, and error recovery preserve the captured native
+thinking level. Host-owned routes resolve and pass a concrete level. V1/V2
+aliases still require one. Admission, cancellation, tool authority, and session
+lifecycle stay unchanged.
 
 ## Guarded active-run injection
 
@@ -168,13 +167,12 @@ then saves authorized attachment bytes for delivery.
 | `kind: "payload"`, `payload` | Prepared `payload` | Deliver this copy through `onBlockReply`; keep the persisted message unchanged.                           |
 
 Both requests supply `readWorkspaceFile(relativePath, { maxBytes, signal })`.
-The reader must enforce the byte limit and workspace boundary and honor
-cancellation. It receives only paths authorized under the host's captured
-policy. Supply `workspaceRoot` when the remote workspace has a different
-absolute path; the host maps that alias to the logical workspace before checking
-policy. Supply `assertCurrent` when native session or transport ownership can be
-revoked independently of the host attempt. The host retains this additional check
-through the final media write and publication. Keep the reader alive until preparation finishes.
+Keep the reader alive until preparation finishes. Enforce the byte limit,
+workspace boundary, and cancellation. The host passes only paths its captured
+policy allows. For a different remote absolute path, supply `workspaceRoot`. The
+host maps this alias before policy checks. If native session or transport
+ownership can lapse independently, supply `assertCurrent`. The host retains that
+check through final media write and publication.
 
 Raw file paths in these replies belong to the remote workspace. Paths outside
 that workspace fail with a labeled remote-file notice, even if a Gateway-local

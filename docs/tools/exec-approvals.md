@@ -50,9 +50,8 @@ agent approve its own action.
 
 ## Where it applies
 
-Exec approvals are enforced locally on the execution host: the `openclaw`
-process on the **Gateway host**, or the node runner (macOS companion app or
-headless node host) on a **Node host**.
+The execution host enforces approvals locally: `openclaw` on the **Gateway
+host**, or the macOS companion or headless runner on a **Node host**.
 
 ### Trust model
 
@@ -152,16 +151,15 @@ the SQLite row but not PostgreSQL policy. A new app with an older CLI or Gateway
 that lacks the policy operation denies execution. Restoring an older policy
 snapshot rewinds permissions and is not a rollback step.
 
-State directories are independent trust scopes: a custom `OPENCLAW_STATE_DIR`
-never imports approvals from the default one. If the active directory still has
-a legacy `exec-approvals.json` (or `plugin-binding-approvals.json`), stop the
-Gateway and run `openclaw doctor --fix` once to import it. Doctor treats `null`
-`lastUsedAt` / `lastUsedCommand` as absent. Other malformed or conflicting
-legacy policy is preserved: the Gateway and node host start degraded with
-SQLite authoritative, and Status and Doctor warn. Without canonical policy,
-approvals stay unavailable until migration succeeds; stop older writers,
-reconcile the legacy file, rerun `openclaw doctor --fix`, and verify with
-`openclaw approvals get` against the same state directory.
+Each state directory is a separate trust scope. Custom `OPENCLAW_STATE_DIR` never
+imports default approvals. To import legacy `exec-approvals.json` or
+`plugin-binding-approvals.json` from the active directory, stop the Gateway and
+run `openclaw doctor --fix` once. Doctor treats `null` `lastUsedAt` and
+`lastUsedCommand` as absent. Other malformed or conflicting policies remain. The
+Gateway and node host start degraded using authoritative SQLite. Status and
+Doctor warn. Without canonical policy, approvals remain unavailable. Stop older
+writers, reconcile the file, rerun `openclaw doctor --fix`, then verify with
+`openclaw approvals get` in that directory.
 
 Example policy:
 
@@ -764,21 +762,19 @@ returns output there. Closing the turn invalidates its authority; a late
 approval cannot restart it. `SYSTEM_RUN_DENIED` means the node refused, not that
 the command may have run.
 
-The macOS panel shows agent and host in a summary, the working directory under
-the full wrapping command, and the executable path under **Details**. **Copy**
-includes visible escapes for control and invisible characters. The host may be
-remote from the Mac. **Allow Once** or **Command-Return** approves; Return alone
-does not. **Escape** denies when **Don't Allow** is available, otherwise closes.
-**Always Allow Here** appears only when policy permits durable approval. Before
-execution, OpenClaw rechecks policy and records the decision; a revocation,
-agent deletion, or failed save denies. The app then confirms the request is
-live and rechecks executable and cwd. A cancelled or disconnected request cannot
-be revived.
+The macOS panel summarizes the agent and possibly remote host. It shows the
+working directory below the full wrapped command and executable path under
+**Details**. **Copy** escapes invisible and control characters. **Allow Once** or
+**Command-Return** approves. Return alone doesn't. **Escape** denies if **Don't
+Allow** appears, otherwise it closes. Policy controls whether **Always Allow
+Here** appears. OpenClaw rechecks policy and saves the decision before execution.
+Revocation, agent deletion, or save failure denies execution. The app rechecks
+request liveness, executable, and working directory. Cancelled or disconnected
+requests stay closed.
 
-For `host=node`, requests carry a prepared `systemRunPlan`. The approval record
-stores it, and the forwarded `system.run` reuses it: later edits to `command`,
-`rawCommand`, `cwd`, `agentId`, or `sessionKey` are discarded, and changed `env`
-is rejected as a mismatch.
+For `host=node`, approval stores a prepared `systemRunPlan` for `system.run`. It
+ignores later edits to `command`, `rawCommand`, `cwd`, `agentId`, or `sessionKey`
+and rejects changed `env`.
 
 ## Approval scope summaries
 
@@ -796,11 +792,10 @@ them. Without a scope, no summary is shown.
 
 ## System events and denials
 
-Deliverable approvals make ordinary runs wait and return the exec result in the
-same turn, replying on the original path (including inbound A2A tasks). A denial
-returns a denied tool result without running. Diagnostic and export commands
-that use async execution return an approval id immediately, reused in
-`Exec finished (gateway id=...)` / `Exec denied (gateway id=...)`.
+Ordinary runs wait for deliverable approvals and return results on the original
+path that turn, including inbound A2A tasks. Denials return without execution.
+Async diagnostic and export commands immediately return the approval ID shown in
+`Exec finished (gateway id=...)` or `Exec denied (gateway id=...)`.
 
 Completion posts `Exec finished` to the session. An `Exec running` notice
 follows approval after `tools.exec.approvalRunningNoticeMs` (default `10000`,
@@ -933,14 +928,12 @@ and [QQ bot](/channels/qqbot).
 
 ### Official mobile operator apps
 
-The iOS and Android apps can review Gateway-owned pending exec approvals over an
-`operator.admin` connection, or when their paired `operator.approvals` device
-was explicitly targeted. They read the same sanitized record as the Control UI,
-submit kind-aware decisions, and show the stored first-answer result. Apple
-Watch mirrors prompts through the paired iPhone with allow-once and deny;
-direct Watch Gateway mode cannot review. If a resolve acknowledgement is lost,
-the app disables controls and rereads; if another surface won, it shows that
-decision. Prompts stay bound to their issuing Gateway.
+iOS and Android review pending Gateway exec requests via `operator.admin` or an
+explicitly targeted paired `operator.approvals` device. They use the Control UI's
+sanitized record, send kind-specific decisions, and show the first stored answer.
+Apple Watch can allow once or deny via the paired iPhone, not directly. After
+lost acknowledgement, controls disable until reread, showing any earlier
+decision. Requests stay bound to their issuing Gateway.
 
 ## FAQ
 

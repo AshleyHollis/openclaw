@@ -80,15 +80,13 @@ outcome (`restart-sentinel`) remains visible with any actionable failure guidanc
 
 ### Crash recovery
 
-A crash or `SIGKILL` cannot write shutdown markers. Startup instead recovers runs
-that were accepted and unfinished when the previous Gateway process ended
-unexpectedly. Plain chat input becomes recoverable when it is accepted; commands
-such as `/goal` or skill rewrites become recoverable when their runs start. A plain
-message that a hook ends without starting a run can keep its marker and be retried
-after a crash. Older
-orphaned root runs, and roots with missing boot history, receive an interruption
-notice in their chat instead. Files, external actions, and tool effects may already
-have changed, so the agent checks them before repeating work.
+After a crash or `SIGKILL`, startup recovers unfinished work without shutdown
+markers. Plain messages qualify on acceptance. Commands such as `/goal` and skill
+rewrites qualify when their runs start. A hook can end a plain message without
+starting a run, leaving a marker for retry. Older orphaned roots and roots
+without boot history get a chat interruption notice instead. The agent checks
+files, external actions, and tool effects before retrying because changes may
+already have taken effect.
 
 When you start Import from Memory in the dashboard, the Gateway records your
 sign-in and selected Memory sources. After a crash, it checks your current access
@@ -114,20 +112,20 @@ their queues. Catalog and read-only methods such as `models.list`, `mentions.lis
 and `sessions.github.options` use their own data owners' readiness. Startup retries
 in the Control UI back off from 500 milliseconds to eight seconds.
 
-The Gateway logs an outcome for each recovery candidate under `restart-resume`.
-`waiting-for-access` means the person’s access cannot be checked yet.
-The summary counts resumed, skipped, and parked sessions, and includes `pendingShellCalls`
-when interrupted shell calls remain unresolved at startup. A resumed outcome means
-the continuation input was accepted. A parked outcome identifies a surviving yield
-wake. Skipped outcomes distinguish a completed run, a superseded marker, and an
-interrupted run outside the legacy recovery rules. Markers resolvable from saved
-session metadata are settled first in each session store. The Gateway checks up
-to four admissions at a time; conversations with a waiting requester, including
-one that gets a new message during recovery, go first. Each group follows arrival
-order, and every fourth admission takes the oldest ready candidate across both.
-Resumed turns then wait for normal execution capacity. If the session store cannot be
-read after a short retry, the Gateway logs the failure and keeps the markers for
-the next restart.
+The Gateway logs each outcome under `restart-resume`. `waiting-for-access` means
+it can't check access yet. The summary counts resumed, skipped, and parked
+sessions, with `pendingShellCalls` for unresolved shell calls at startup. Resumed
+means the Gateway accepted continuation input. Parked means a yield wake
+survived. Skipped distinguishes completed runs, superseded markers, and
+interruptions outside legacy recovery rules.
+
+Each store settles markers it can resolve from saved session metadata first. The
+Gateway checks up to four admissions concurrently. Waiting requesters take
+priority, including new arrivals during recovery. Each group follows arrival
+order. Every fourth admission takes the oldest ready candidate across both
+groups. Resumed turns wait for normal capacity. If a store remains unreadable
+after a short retry, the Gateway logs the failure and keeps its markers for the
+next restart.
 
 ### Resume scope
 

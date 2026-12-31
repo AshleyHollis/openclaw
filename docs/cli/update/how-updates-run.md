@@ -60,9 +60,9 @@ with channels and side services off, and rolls back if it does not become
 ready. It skips that boot for remote-only profiles, TLS Gateways, and when
 another Gateway owns the state.
 
-Before staging, `snapshot-space-preflight` refuses when the backup or rollback
-cannot fit. An interactive update can offer to remove old recovery copies
-(default no); `--yes`, `--json`, non-TTY, and Control UI updates never do.
+`snapshot-space-preflight` blocks staging without backup or rollback space. Only
+interactive updates may offer recovery-copy cleanup (default no), never `--yes`,
+`--json`, non-TTY, or Control UI updates.
 
 Updates do not need model credentials.
 

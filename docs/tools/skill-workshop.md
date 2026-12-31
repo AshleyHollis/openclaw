@@ -9,10 +9,10 @@ title: "Skill Workshop"
 sidebarTitle: "Skill Workshop"
 ---
 
-Skill Workshop holds the skills an agent writes for itself, called **learned
-skills**. The agent saves a lesson after hard multi-step work and fixes a
-learned skill that misled it; skills nobody uses for 30 days are archived. Every
-change applies immediately, saves the previous version first, and can be undone.
+Agents save lessons from hard multi-step work in **learned skills** and correct
+misleading ones. Skill Workshop versions changes before applying them
+immediately. You can undo changes. Inactive skills qualify for archival after 30
+days.
 
 Learned skills help the agent decide how to handle a recurring task. A decision
 rule can be enough, even without a sequence of steps. Facts about the
@@ -25,12 +25,11 @@ Learned skills belong to one agent and are always visible to it: they bypass
 `agents.defaults.skills` and `agents.entries.<id>.skills` allowlists. To hide
 one, archive it.
 
-Skill Workshop ships as the bundled `skill-workshop` plugin, enabled by default.
-Disabling it (`plugins.entries.skill-workshop.enabled: false`, `plugins.enabled: false`,
-or a `plugins.allow` list without `skill-workshop`) stops loading learned skills into the
-agent's prompt. While it is off, the Control UI's Skill workshop page offers
-admins **Turn on Skill Workshop**, which enables the plugin (adding it to
-`plugins.allow` when needed).
+The bundled `skill-workshop` plugin defaults on.
+`plugins.entries.skill-workshop.enabled: false`, `plugins.enabled: false`, or an
+explicit `plugins.allow` list without `skill-workshop` stops loading learned
+skills into prompts. Admins can select **Turn on Skill Workshop** on the Control
+UI's Skill workshop page. This adds the plugin to `plugins.allow` if needed.
 
 Skills you write yourself (workspace, project, managed, ClawHub, plugin, and
 bundled skills) are not Workshop skills. Edit them at their source; see
@@ -143,35 +142,30 @@ Unused-skill cleanup and the skill diet run only in `auto` mode.
 
 ## Unused-skill cleanup
 
-When learning is on, OpenClaw archives a learned skill with no activity for 30
-days, with the reason `unused for 30 days` and actor `curator` in the change
-feed. Activity is the latest of: a recorded read of its `SKILL.md`, a
-foreground `skill_workshop` `view`, and its last change (create, patch,
-restore). A skill younger than 30 days is never archived. The check runs at
-most once a day per agent, after a finished turn. Restore an archived skill any
-time.
+With learning on, OpenClaw checks each agent after a finished turn, at most
+daily. It archives skills after 30 inactive days, never sooner. Activity includes
+recorded `SKILL.md` reads, foreground `skill_workshop` `view`, creation, patches,
+and restores. The change feed shows `curator` and `unused for 30 days`. Restore
+anytime.
 
-A recorded read is a `read` or `skills_read` call, or a successful shell command
-that prints the file, such as `cat`, `head`, `tail` or `sed -n`, run through
-`exec` or the Codex app-server shell. A skill you select for a Codex turn also
-counts as a use; reading it later in the same turn does not count again.
+Recorded reads include `read`, `skills_read`, and successful `exec` or Codex
+app-server shell commands printing the file, such as `cat`, `head`, `tail`, or
+`sed -n`. Selecting a skill for a Codex turn counts once, including later reads
+that turn.
 
-On Windows, `exec` reads are recognized in the shell that runs them: PowerShell
-`Get-Content`, `gc`, `type` or `cat` with one plain path on the Gateway, and
-`type` on a Windows node, which runs commands through `cmd.exe`. Codex reports
-its own reads, including PowerShell `Get-Content`. Commands with variables,
-pipes, wildcards or several statements are not counted.
+Windows `exec` counts a single plain path with PowerShell `Get-Content`, `gc`,
+`type`, or `cat` on the Gateway, or `cmd.exe` `type` on nodes. Codex reports its
+own reads, including PowerShell `Get-Content`. Variables, pipes, wildcards, and
+multiple statements don't count.
 
 Cleanup runs for agents on the embedded OpenClaw harness and on Codex
 app-server. It is off for sandboxed agents and other harnesses, whose skill
 reads OpenClaw does not fully observe.
 
-Cleanup only trusts days it observed. Each agent has a start of continuous
-observation: the first turn run by the OpenClaw or Codex harness, unsandboxed,
-with usage tracking on. Any other turn, such as one on another harness or in a
-sandbox, restarts it. Nothing is archived until 30 days after that start, so
-after an upgrade or a switch back from another harness, skills get a full 30
-observed days before they can be archived.
+Each agent needs 30 continuously observed days before archival. Observation
+starts with the first unsandboxed OpenClaw or Codex harness turn with usage
+tracking enabled. Any other turn resets it. Upgrades and switches back from
+another harness therefore allow 30 full observed days.
 
 ## Skill diet
 
@@ -281,13 +275,12 @@ The background review must `view` an existing skill before it can `patch`,
 `absorbed_into` or `reason`. In `propose` mode it can only `list`, `view`, and
 `draft`. A foreground `view` counts as using the skill.
 
-A successful `create`, `patch`, or `write_file` of `SKILL.md` may end with up to
-three `Advisory (not blocking)` lines: authoring issues the write introduced (a
-description over 160 bytes or opening with "This skill", a body over 250 lines
-or 12 KB, emphasis words, three or more Never/Don't steps, update notes or
-dates). The write has already landed. A `create` also lists the agent's other
-learned skills, so the agent itself decides whether the new skill duplicates
-one and should be merged.
+Successful `SKILL.md` writes (`create`, `patch`, `write_file`) can show up to
+three `Advisory (not blocking)` lines after saving. New issues include
+descriptions over 160 bytes or starting with "This skill", bodies over 250 lines
+or 12 KB, emphasis words, three or more Never/Don't steps, update notes, or
+dates. `create` also lists existing learned skills so the agent can merge
+duplicates.
 
 ## Configuration
 
@@ -339,10 +332,10 @@ through `/learn`, or in a **Learn from past conversations** session. See
 `agents.entries.<id>.agentDir` when set. `<state-dir>` is `~/.openclaw` unless
 `OPENCLAW_STATE_DIR` overrides it.
 
-A version is saved before every change, including archive and restore. The
-newest 10 versions per skill are kept. An archived skill has no live directory;
-its newest version restores it. The change feed (who changed which skill, when,
-and why) lives in the state database and keeps the newest 500 entries per agent.
+Every change, including archival and restoration, saves the prior version.
+OpenClaw keeps 10 versions per skill. Archived skills have no live directory.
+Restore from the newest version. The state database keeps each agent's latest 500
+changes, including who, what, when, and why.
 
 ## Operator surfaces
 
