@@ -119,6 +119,11 @@ export function testOutcome(cwd, file, code, report, capture) {
   const red = rows.filter((row) => row.status === "failed");
   const passed = rows.filter((row) => row.status === "passed").length;
   const failed = red.length > 0;
+  const {
+    numTotalTestSuites: total,
+    numPassedTestSuites: green,
+    numFailedTestSuites: redSuites,
+  } = report;
   assert(
     rows.length > 0 &&
       rows.every(
@@ -135,7 +140,9 @@ export function testOutcome(cwd, file, code, report, capture) {
       report.numFailedTests === red.length &&
       report.numPendingTests === 0 &&
       report.numPendingTestSuites === 0 &&
-      (failed ? report.numFailedTestSuites > 0 : report.numFailedTestSuites === 0) &&
+      [total, green, redSuites].every((count) => Number.isSafeInteger(count) && count >= 0) &&
+      total === green + redSuites &&
+      (failed ? redSuites > 0 : redSuites === 0 && green > 0) &&
       report.numTodoTests === 0 &&
       report.success === !failed &&
       result.status === (failed ? "failed" : "passed") &&
@@ -154,6 +161,16 @@ export function testOutcome(cwd, file, code, report, capture) {
     : { passed };
 }
 
+export function hasHeadroom({ usageKnown, availableBytes, limitBytes }, minimum) {
+  return (
+    usageKnown === true &&
+    Number.isFinite(availableBytes) &&
+    availableBytes >= minimum &&
+    Number.isFinite(limitBytes) &&
+    limitBytes >= minimum
+  );
+}
+
 async function execute(check, cwd, output, limits) {
   const { file, args } = check;
   const command = file
@@ -170,7 +187,7 @@ async function execute(check, cwd, output, limits) {
         file,
       ]
     : ["pnpm", ...args];
-  const enough = () => (readProcessMemoryCapacity({}).limitBytes ?? 0) >= limits.minFree;
+  const enough = () => hasHeadroom(readProcessMemoryCapacity({}), limits.minFree);
   assert(enough(), "Insufficient or unknown memory headroom");
   const control = new AbortController();
   const watch = setInterval(() => {

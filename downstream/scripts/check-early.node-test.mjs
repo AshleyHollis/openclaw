@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { testOutcome } from "./check-early.mjs";
+import { hasHeadroom, testOutcome } from "./check-early.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "life-early-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -98,6 +98,8 @@ function fixture(file, n) {
     numPendingTests: 0,
     numTodoTests: 0,
     numPendingTestSuites: 0,
+    numTotalTestSuites: 1,
+    numPassedTestSuites: 1,
     numFailedTestSuites: 0,
     testResults: [{ name, status: "passed", assertionResults }],
   };
@@ -221,6 +223,20 @@ test("failure comparison is per check, distinguishes diagnostics, and never waiv
   }
 });
 
+test("a finite memory ceiling is not proof of available headroom", () => {
+  const sample = { usageKnown: true, availableBytes: 512, limitBytes: 512 };
+  assert.equal(hasHeadroom(sample, 512), true);
+  for (const change of [
+    { usageKnown: false },
+    { availableBytes: null },
+    { availableBytes: 511 },
+    { limitBytes: null },
+    { limitBytes: 511 },
+  ]) {
+    assert.equal(hasHeadroom({ ...sample, ...change }, 512), false);
+  }
+});
+
 test("deadlines, signals and insufficient memory stop admission, including baseline retries", () => {
   for (const code of [124, 137]) {
     const result = run([...pins, "--baseline", baseline], { FIRST: String(code) });
@@ -302,6 +318,11 @@ test("only complete and consistent results from exactly one requested test file 
     },
     ({ report }) => report.numPassedTests++,
     ({ report }) => report.numFailedTestSuites++,
+    ({ report }) => Reflect.deleteProperty(report, "numTotalTestSuites"),
+    ({ report }) => Reflect.deleteProperty(report, "numPassedTestSuites"),
+    ({ report }) => Object.assign(report, { numTotalTestSuites: 0 }),
+    ({ report }) => Object.assign(report, { numTotalTestSuites: 0, numPassedTestSuites: 0 }),
+    ({ report }) => Object.assign(report, { numTotalTestSuites: 0.5, numPassedTestSuites: 0.5 }),
   ]) {
     const data = fixture(file, 1);
     invalidate(data);
@@ -316,6 +337,7 @@ test("equal failure counts or labels are not equivalent diagnostics", () => {
     success: false,
     numFailedTests: 1,
     numPassedTests: 0,
+    numPassedTestSuites: 0,
     numFailedTestSuites: 1,
   });
   Object.assign(capture.ended, { reason: "failed", failedModules: 1 });
