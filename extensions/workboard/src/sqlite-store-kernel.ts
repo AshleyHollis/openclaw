@@ -65,9 +65,18 @@ import { readSessionLinkedCardIds } from "./sqlite-store-session-links.js";
 import { WorkboardSqliteSessionsBoardStore } from "./sqlite-store-sessions-board.js";
 import { bindNull, insertCard, prepareWorkboardUpsert } from "./sqlite-store-write.js";
 import { assertWorkboardStatusHolds } from "./status-holds.js";
-import { cardParentIds } from "./store-card-helpers.js";
+import {
+  appendEvent,
+  cardParentIds,
+  dependencyLinks,
+  dependencyTargetStatus,
+  dependsOnCard,
+  isActiveDependencyTarget,
+  updateEvent,
+} from "./store-card-helpers.js";
 import {
   MAX_CARD_EVENTS,
+  MAX_CARD_METADATA_BYTES,
   MAX_WORKER_CONTEXT_PARENTS,
   MAX_WORKER_CONTEXT_RECENT_CARDS,
   workboardCardConsumesOwnerSlot,
@@ -97,6 +106,21 @@ function keyedEntries<T>(rows: Iterable<Row>, read: (row: Row) => T) {
     key: requiredString(row, "id"),
     value: read(row),
   }));
+}
+
+function withSourceLinks(
+  card: WorkboardCard,
+  links: ReturnType<typeof dependencyLinks>,
+  now: number,
+) {
+  const metadata = { ...card.metadata, links };
+  // Never evict existing attachments or proof to make a linked create fit.
+  if (Buffer.byteLength(JSON.stringify(metadata), "utf8") > MAX_CARD_METADATA_BYTES) {
+    throw new Error("card metadata cannot retain dependency links.");
+  }
+  const next = { ...card, metadata, updatedAt: Math.max(now, card.updatedAt + 1) };
+  next.events = appendEvent(next, updateEvent(card, next), next.updatedAt);
+  return next;
 }
 
 class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "registerSource">> {
@@ -433,15 +457,63 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
     });
   }
 
+  // The source lock and the destination write transaction cover both sides
+  // of every link, the child, and its immutable replay receipt.
+  private linkSourceParents(initial: WorkboardCard, parents: WorkboardSourceCardInput["parents"]) {
+    let child = initial;
+    const current = new Map<string, WorkboardCard>();
+    for (const { id, updatedAt } of parents) {
+      const parent = this.lookup(id)?.card;
+      if (!parent) {
+        throw new Error(`card not found: ${id}`);
+      }
+      // The caller admitted the claim at this revision. Do not forward claim tokens.
+      if (parent.updatedAt !== updatedAt) {
+        throw new Error("Parent changed during source admission; retry creation.");
+      }
+      current.set(id, parent);
+    }
+    const done = [...current.values()].every((parent) => parent.status === "done");
+    if (!done && (child.status === "done" || child.status === "blocked")) {
+      throw new Error("terminal child cards cannot gain incomplete parent dependencies.");
+    }
+    if (isActiveDependencyTarget(child, { allowStatusOnly: true })) {
+      throw new Error("active child cards cannot gain parent dependencies.");
+    }
+    if (
+      dependsOnCard([...current.keys()], child.id, (id) => current.get(id) ?? this.lookup(id)?.card)
+    ) {
+      throw new Error("dependency link would create a cycle.");
+    }
+    const now = Date.now();
+    for (const parent of current.values()) {
+      const links = dependencyLinks(parent, child.id, "child", child.createdAt);
+      this.replaceCard(withSourceLinks(parent, links, now));
+      child = withSourceLinks(
+        child,
+        dependencyLinks(child, parent.id, "parent", child.createdAt),
+        now,
+      );
+    }
+    const status = dependencyTargetStatus(child, now, done);
+    if (status !== child.status) {
+      const next = { ...child, status, updatedAt: child.updatedAt + 1 };
+      next.events = appendEvent(next, updateEvent(child, next), next.updatedAt);
+      return next;
+    }
+    return child;
+  }
+
   publishSourceCard({
-    value: { card },
+    value: { card: candidate },
     intent,
-    parentIds,
+    parents,
   }: WorkboardSourceCardInput): WorkboardSourceCardResult {
     if (!("location" in this.db)) {
       throw new Error("Workboard source publication requires SQLite.");
     }
     const db = this.db;
+    let card = candidate;
     return runSqliteImmediateTransactionSync(db, () => {
       const automation = card.metadata?.automation;
       const idempotencyKey = automation?.idempotencyKey;
@@ -483,10 +555,8 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
       if (exists.get(card.id)) {
         throw new Error("idempotent create refused: card identity is already occupied.");
       }
-      for (const parentId of parentIds) {
-        if (!exists.get(parentId)) {
-          throw new Error(`card not found: ${parentId}`);
-        }
+      if (parents.length) {
+        card = this.linkSourceParents(card, parents);
       }
       insertCard(db, card);
       if (idempotencyKey) {

@@ -24,7 +24,12 @@ import {
   RUNNING_HEARTBEAT_STALE_MS,
 } from "./store-constants.js";
 import type { WorkboardMutationScope } from "./store-inputs.js";
-import { capText, normalizeTimestamp, removeUndefinedMetadataFields } from "./store-normalizers.js";
+import {
+  appendLinkPreservingDependencies,
+  capText,
+  normalizeTimestamp,
+  removeUndefinedMetadataFields,
+} from "./store-normalizers.js";
 
 export function compareCards(left: WorkboardCard, right: WorkboardCard): number {
   if (left.status !== right.status) {
@@ -632,6 +637,64 @@ export function isDependencyPromotableStatus(status: WorkboardStatus): boolean {
     status === "scheduled" ||
     status === "ready"
   );
+}
+
+export function dependencyLinks(
+  card: WorkboardCard,
+  targetCardId: string,
+  type: "parent" | "child",
+  now: number,
+) {
+  const links = card.metadata?.links ?? [];
+  return links.some((link) => link.type === type && link.targetCardId === targetCardId)
+    ? links
+    : appendLinkPreservingDependencies(links, {
+        id: randomUUID(),
+        type,
+        targetCardId,
+        createdAt: now,
+      });
+}
+
+export function dependsOnCard(
+  ids: readonly string[],
+  target: string,
+  lookup: (id: string) => WorkboardCard | undefined,
+): boolean {
+  const pending = [...ids];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const id = pending.pop()!;
+    if (id === target) {
+      return true;
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      const card = lookup(id);
+      if (card) {
+        pending.push(...cardParentIds(card));
+      }
+    }
+  }
+  return false;
+}
+
+export function dependencyTargetStatus(
+  card: WorkboardCard,
+  now: number,
+  parentsDone: boolean | undefined,
+): WorkboardStatus {
+  const scheduledAt = card.metadata?.automation?.scheduledAt;
+  if ((card.status === "scheduled" && !scheduledAt) || !isDependencyPromotableStatus(card.status)) {
+    return card.status;
+  }
+  if (scheduledAt && scheduledAt > now) {
+    return "scheduled";
+  }
+  if (parentsDone === undefined) {
+    return card.status === "scheduled" ? "ready" : card.status;
+  }
+  return parentsDone ? "ready" : "todo";
 }
 
 export function isActiveDependencyTarget(

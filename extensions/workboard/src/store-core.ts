@@ -21,7 +21,9 @@ import {
   cardParentIds,
   cardSessionKey,
   isActiveDependencyTarget,
-  isDependencyPromotableStatus,
+  dependencyLinks,
+  dependencyTargetStatus,
+  dependsOnCard,
   syncExecutionAttemptMetadata,
   updateEvent,
   appendEvent,
@@ -316,15 +318,16 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
         return existing;
       }
     }
-    const resolvedParentIds = new Set<string>();
+    const resolvedParents = new Map<string, number>();
     for (const parentId of parents) {
       const parent = await this.requireCardByIdOrPrefix(parentId);
       assertCanMutateClaimedCard(parent, scope);
-      resolvedParentIds.add(parent.id);
+      resolvedParents.set(parent.id, parent.updatedAt);
     }
-    const [onlyParentId] = resolvedParentIds;
+    const parentIds = [...resolvedParents.keys()];
+    const [onlyParentId] = parentIds;
     const childAutomation =
-      resolvedParentIds.size === 1
+      parentIds.length === 1
         ? { ...automation, createdByCardId: automation?.createdByCardId ?? onlyParentId }
         : automation;
     const normalizedPosition = resolveNonNegativeIntegerOption(input.position, Number.NaN);
@@ -405,7 +408,9 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       if (!this.store.registerSource) {
         throw new Error("Workboard source publication is unavailable.");
       }
-      const parentIds = [...resolvedParentIds];
+      if (parentIds.length > 0) {
+        assertCanMutateClaimedCard(card, scope);
+      }
       const intent = card.metadata?.automation?.idempotencyKey
         ? stableStringify({
             version: 1,
@@ -433,14 +438,19 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           })
         : undefined;
       const result = await this.store.registerSource(
-        { value: { version: 1, card }, intent, parentIds },
+        {
+          value: { version: 1, card },
+          intent,
+          parents: Array.from(resolvedParents, ([id, updatedAt]) => ({ id, updatedAt })),
+        },
         options.source,
       );
       if (!result.inserted) {
         this.refreshWriteReceipt();
-        return result.card;
       }
-    } else if (options.insertIfAbsent) {
+      return result.card;
+    }
+    if (options.insertIfAbsent) {
       const inserted = await this.store.registerIfAbsent(card.id, { version: 1, card });
       if (!inserted) {
         const winner = await this.get(card.id);
@@ -452,7 +462,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     } else {
       await this.store.register(card.id, { version: 1, card });
     }
-    for (const parentId of resolvedParentIds) {
+    for (const parentId of parentIds) {
       card = await this.linkCardsDirect(parentId, card.id, now, {
         allowStatusOnlyActiveChild: true,
         scope,
@@ -852,19 +862,8 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     if (await this.dependsOn(parent.id, child.id)) {
       throw new Error("dependency link would create a cycle.");
     }
-    const linkTo = (card: WorkboardCard, targetCardId: string, type: "parent" | "child") => {
-      const links = card.metadata?.links ?? [];
-      return links.some((link) => link.type === type && link.targetCardId === targetCardId)
-        ? links
-        : appendLinkPreservingDependencies(links, {
-            id: randomUUID(),
-            type,
-            targetCardId,
-            createdAt: now,
-          });
-    };
-    const nextParentLinks = linkTo(parent, child.id, "child");
-    const nextChildLinks = linkTo(child, parent.id, "parent");
+    const nextParentLinks = dependencyLinks(parent, child.id, "child", now);
+    const nextChildLinks = dependencyLinks(child, parent.id, "parent", now);
     await this.updateCard(parent, {
       metadata: { ...parent.metadata, links: nextParentLinks },
     });
@@ -882,42 +881,17 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
   }
 
   private async dependencyTargetStatus(card: WorkboardCard, now: number): Promise<WorkboardStatus> {
-    const scheduledAt = card.metadata?.automation?.scheduledAt;
     const parents = cardParentIds(card);
-    if (card.status === "scheduled" && !scheduledAt) {
-      return "scheduled";
-    }
-    if (parents.length === 0) {
-      if (scheduledAt && scheduledAt > now && isDependencyPromotableStatus(card.status)) {
-        return "scheduled";
-      }
-      return card.status === "scheduled" ? "ready" : card.status;
-    }
-    const parentsDone = await this.parentsDone(parents.map((parentId) => parentId.trim()));
-    if (!isDependencyPromotableStatus(card.status)) {
-      return card.status;
-    }
-    if (scheduledAt && scheduledAt > now) {
-      return "scheduled";
-    }
-    return parentsDone ? "ready" : "todo";
+    return dependencyTargetStatus(
+      card,
+      now,
+      parents.length > 0 ? await this.parentsDone(parents.map((id) => id.trim())) : undefined,
+    );
   }
 
   private async dependsOn(cardId: string, targetParentId: string): Promise<boolean> {
     const cards = new Map((await this.list()).map((entry) => [entry.id, entry]));
-    const seen = new Set<string>();
-    const visit = (id: string): boolean => {
-      if (id === targetParentId) {
-        return true;
-      }
-      if (seen.has(id)) {
-        return false;
-      }
-      seen.add(id);
-      const card = cards.get(id);
-      return Boolean(card && cardParentIds(card).some(visit));
-    };
-    return visit(cardId);
+    return dependsOnCard([cardId], targetParentId, (id) => cards.get(id));
   }
 
   protected async recordOrchestrationCandidate(

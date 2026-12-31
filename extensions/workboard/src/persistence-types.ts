@@ -25,7 +25,7 @@ export type PersistedWorkboardCard = {
 export type WorkboardSourceCardInput = {
   value: PersistedWorkboardCard;
   intent?: string;
-  parentIds: readonly string[];
+  parents: readonly Pick<WorkboardCard, "id" | "updatedAt">[];
 };
 
 export type WorkboardSourceCardResult = { card: WorkboardCard; inserted: boolean };

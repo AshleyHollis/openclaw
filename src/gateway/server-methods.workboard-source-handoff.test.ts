@@ -418,6 +418,27 @@ it("links one canonical parent and replays a source-bound create by full ID", as
   });
 });
 
+it("rejects a terminal source-bound child without publishing a card, links or replay receipt", async () => {
+  await withSourceGateway(async (f) => {
+    const { card: parent } = await f.invoke<{ card: { id: string } }>("workboard.cards.create", {
+      title: "Fictional unfinished parent",
+    });
+    const input = { ...f.input, status: "done", parents: [parent.id.slice(0, 8)] };
+    const create = () =>
+      f.publicInvoke("workboard.cards.create", input, { sessionTranscriptSource: f.source });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(create()).rejects.toThrow(
+        "terminal child cards cannot gain incomplete parent dependencies",
+      );
+      const listed = await f.invoke<{
+        cards: Array<{ id: string; metadata?: { links?: unknown[] } }>;
+      }>("workboard.cards.list", {});
+      expect(listed.cards.map((card) => card.id)).toEqual([parent.id]);
+      expect(listed.cards[0]?.metadata?.links ?? []).toEqual([]);
+    }
+  });
+});
+
 it("carries authenticated external public dispatch custody through actual card COMMIT", async () => {
   await withSourceGateway(async (f) => {
     const observer = observeSqliteWorkerAdmissionForTest();
