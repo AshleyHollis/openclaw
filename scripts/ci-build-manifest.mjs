@@ -2659,12 +2659,12 @@ if (process.env.GITHUB_STEP_SUMMARY) {
         "</pre>\n</details>\n\n",
     );
   }
-  if (isLifeRepository && workflowEventName !== "workflow_dispatch") {
+  if (isLifeRepository) {
     const title = lifeAffected ? "Affected PR checks only (Life Linux)" : "Life Linux checks only";
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
       `### ${title}\n\n- Target: \`${checkoutRevision}\`\n` +
-        "- Windows, macOS and Xcode are manual diagnostics, not validated here.\n",
+        "- Native diagnostics are separate; this is not cross-platform qualification.\n",
     );
   } else {
     appendFileSync(

@@ -45,6 +45,11 @@ const screenshot = ci.preflight.outputs.run_ios_screenshots;
 const manual = context("workflow_dispatch");
 
 describe("Life Linux automatic checks", () => {
+  it("does not issue a full-CI receipt on an ordinary full-tier Life dispatch", () => {
+    expect(admitted(receipt.if, manual)).toBe(false);
+    expect(admitted(receipt.if, context("workflow_dispatch", upstream))).toBe(true);
+  });
+
   it.each(["pull_request", "push", "schedule"] as const)(
     "does not allocate Apple screenshots or confirm full CI on %s",
     (event) => {
