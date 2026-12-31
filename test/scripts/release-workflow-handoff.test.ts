@@ -25,3 +25,22 @@ it("forwards the opt-in hosted selector through both release workflow calls", ()
     "inputs.beta2_hosted && github.repository == 'openclaw/openclaw'",
   );
 });
+
+it.each([
+  {
+    file: ".github/workflows/openclaw-release-checks.yml",
+    modes: { resolve_target: "none" },
+  },
+  {
+    file: ".github/workflows/plugin-clawhub-release.yml",
+    modes: { preview_plugins_clawhub: "read", pack_plugins_clawhub_artifacts: "read" },
+  },
+])("limits job-level cache access in $file to the reviewed modes", ({ file, modes }) => {
+  const actual: Record<string, unknown> = {};
+  for (const [name, job] of Object.entries(readWorkflow(file).jobs)) {
+    if (job && typeof job === "object" && "cache-mode" in job) {
+      actual[name] = job["cache-mode"];
+    }
+  }
+  expect(actual).toEqual(modes);
+});

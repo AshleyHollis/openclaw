@@ -109,3 +109,9 @@ paths:
   .github/workflows/ci-check-routine-testbox.yml:
     ignore:
       - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/openclaw-release-checks.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
+  .github/workflows/plugin-clawhub-release.yml:
+    ignore:
+      - '^unexpected key "cache-mode" for "job" section\.'
