@@ -395,6 +395,29 @@ it("joins source cleanup after accepted response loss and reconciles a fresh nat
   });
 });
 
+it("links one canonical parent and replays a source-bound create by full ID", async () => {
+  await withSourceGateway(async (f) => {
+    const { card: parent } = await f.invoke<{ card: { id: string } }>("workboard.cards.create", {
+      title: "Fictional parent",
+    });
+    const create = (parents: string[]) =>
+      f.publicInvoke<{ card: { id: string } }>(
+        "workboard.cards.create",
+        { ...f.input, parents },
+        { sessionTranscriptSource: f.source },
+      );
+
+    const { card } = await create([parent.id.slice(0, 8), parent.id]);
+    expect(card).toMatchObject({
+      metadata: {
+        automation: { createdByCardId: parent.id },
+        links: [expect.objectContaining({ type: "parent", targetCardId: parent.id })],
+      },
+    });
+    expect((await create([parent.id])).card.id).toBe(card.id);
+  });
+});
+
 it("carries authenticated external public dispatch custody through actual card COMMIT", async () => {
   await withSourceGateway(async (f) => {
     const observer = observeSqliteWorkerAdmissionForTest();

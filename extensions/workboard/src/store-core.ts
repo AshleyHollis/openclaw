@@ -405,6 +405,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       if (!this.store.registerSource) {
         throw new Error("Workboard source publication is unavailable.");
       }
+      const parentIds = [...resolvedParentIds];
       const intent = card.metadata?.automation?.idempotencyKey
         ? stableStringify({
             version: 1,
@@ -413,7 +414,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
             status: requestedStatus,
             priority: card.priority,
             labels: card.labels,
-            parents,
+            parents: parentIds,
             position: Number.isFinite(normalizedPosition) ? normalizedPosition : undefined,
             agentId,
             sessionKey,
@@ -432,7 +433,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           })
         : undefined;
       const result = await this.store.registerSource(
-        { value: { version: 1, card }, intent, parentIds: parents },
+        { value: { version: 1, card }, intent, parentIds },
         options.source,
       );
       if (!result.inserted) {
