@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { createCiWorkflowPlanningFixtures } from "./ci-workflow-planning.test-support.js";
 import {
   evaluateWorkflowCondition as admitted,
   evaluateWorkflowExpression as evaluate,
@@ -136,4 +137,61 @@ describe("Life Linux automatic checks", () => {
       }
     },
   );
+});
+
+describe("Life Linux upgrade selection", () => {
+  const { runBundledManifest, readJsonOutput } = createCiWorkflowPlanningFixtures(
+    afterEach,
+    afterAll,
+  );
+  const upgrade = {
+    eventName: "pull_request" as const,
+    repository: life,
+    runnerProfile: "github" as const,
+    changedPaths: ["package.json", "src/focused.ts"],
+  };
+  const refs = {
+    GITHUB_BASE_REF: "main",
+    GITHUB_HEAD_REF: "release/life-example",
+    GITHUB_SHA: sha,
+    OPENCLAW_CI_CHANGED_BASE: "b".repeat(40),
+    OPENCLAW_CI_WORKFLOW_REVISION: sha,
+  };
+
+  it("packs the broad upgrade plan without selecting only changed owners or losing the build", () => {
+    const { outputs, summary } = runBundledManifest({ ...upgrade, scopeEnv: refs });
+    expect(readJsonOutput(outputs, "checks_node_core_nondist_matrix").include).toMatchObject([
+      {
+        check_name: "bundled-node-plan",
+        env: {
+          OPENCLAW_CI_TEST_COMPACT_MODE: "pull-request",
+          OPENCLAW_CI_TEST_RUNNER_BACKEND: "github",
+        },
+      },
+    ]);
+    expect(outputs.validation_tier).toBe("full");
+    expect(outputs.run_build_artifacts).toBe("true");
+    expect(summary).toContain("not cross-platform qualification");
+  });
+
+  const unpacked: [string, Parameters<typeof runBundledManifest>[0]][] = [
+    ["ordinary branch", { scopeEnv: { GITHUB_HEAD_REF: "fix/example" } }],
+    ["external PR", { scopeEnv: { OPENCLAW_CI_HEAD_REPOSITORY: "other/openclaw" } }],
+    ["stale revision", { scopeEnv: { GITHUB_SHA: "c".repeat(40) } }],
+    ["unknown diff", { changedPaths: null }],
+    ["full label", { scopeEnv: { OPENCLAW_CI_FULL: "true" } }],
+    ["full selection", { scopeEnv: { OPENCLAW_CI_NODE_SELECTION: "full" } }],
+    ["manual dispatch", { eventName: "workflow_dispatch", historicalCompatibility: false }],
+    ["other runner", { runnerProfile: "blacksmith" }],
+  ];
+  it.each(unpacked)("retains the original broad plan for %s", (_, options) => {
+    const { outputs } = runBundledManifest({
+      ...upgrade,
+      ...options,
+      scopeEnv: { ...refs, ...options?.scopeEnv },
+    });
+    expect(readJsonOutput(outputs, "checks_node_core_nondist_matrix").include).toMatchObject([
+      { check_name: "bundled-node-plan", env: { OPENCLAW_CI_TEST_COMPACT_MODE: "full" } },
+    ]);
+  });
 });

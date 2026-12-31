@@ -650,14 +650,12 @@ const splitRuntimeJobs =
   typeof testRuntimePolicy?.ciTestShardRuntimes === "function";
 process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = testRuntimeMode;
 const nodeSelectionMode = process.env.OPENCLAW_CI_NODE_SELECTION === "full" ? "full" : "aggressive";
-// Only reduce the Node matrix for routine same-repository PRs. The preflight
-// diff uses --no-renames, so a removed source path also excludes renames.
-const lifeSourcePullRequest =
+// Both Life optimizations require a known same-repository PR diff on this workflow.
+const lifePlanningPullRequest =
   ordinaryPullRequest &&
   isLifeRepository &&
   process.env.OPENCLAW_CI_HEAD_REPOSITORY === process.env.OPENCLAW_CI_REPOSITORY &&
   !releaseGate &&
-  !runUiTests &&
   !fullUiPullRequest &&
   checkoutRevision === workflowRevision &&
   checkoutRevision === process.env.GITHUB_SHA &&
@@ -665,7 +663,12 @@ const lifeSourcePullRequest =
   process.env.OPENCLAW_CI_CHANGED_BASE !== "0".repeat(40) &&
   /^[a-f0-9]{40}$/u.test(process.env.OPENCLAW_CI_CHANGED_BASE ?? "") &&
   changedPaths !== null &&
-  changedPaths.length > 0 &&
+  changedPaths.length > 0;
+// Only reduce coverage on routine source changes. The preflight diff uses
+// --no-renames, so a removed source path also excludes renames.
+const lifeSourcePullRequest =
+  lifePlanningPullRequest &&
+  !runUiTests &&
   changedPaths.every(
     (file) =>
       /^(?:src|extensions\/[^/]+\/src)\/[A-Za-z0-9_./-]+\.tsx?$/u.test(file) &&
@@ -988,11 +991,22 @@ const publishedDriverUpdate =
   (runtimePullRequest
     ? publishedDriverUpdatePlan.shouldRunPublishedDriverUpdate(changedPaths, workflowEventName)
     : runProofTier && (ownerPathEvent || eventName === "workflow_dispatch" || mainValidation));
-const compactPlanMode = !isCanonicalRepository
-  ? undefined
-  : runtimePullRequest
+// Pack the broad Life upgrade inventory, not the canonical PR subset. Keep
+// release-only tooling, runtime tests, worker E2E and independent checks.
+const compactLifeUpgrade =
+  lifePlanningPullRequest &&
+  !lifeSourcePullRequest &&
+  runNodeFull &&
+  !mainValidation &&
+  !releaseFastLane &&
+  runnerProfile === "github" &&
+  nodeRunnerBackend === "github" &&
+  process.env.GITHUB_BASE_REF === "main" &&
+  process.env.GITHUB_HEAD_REF?.startsWith("release/life-");
+const compactPlanMode =
+  runtimePullRequest || compactLifeUpgrade
     ? "pull-request"
-    : eventName === "push" || mainValidation
+    : isCanonicalRepository && (eventName === "push" || mainValidation)
       ? "push"
       : undefined;
 const nodeMatrixLimit = mainValidation ? 77 : compactPlanMode === "pull-request" ? 130 : 70;
@@ -1938,7 +1952,7 @@ if (runNodeWorkerSeed) {
 }
 if (compactPlanMode && nodeTestNonDistShards.length > nodeMatrixLimit) {
   throw new Error(
-    `Canonical ${eventName} Node matrix has ${nodeTestNonDistShards.length} jobs, exceeding limit ${nodeMatrixLimit}`,
+    `${compactLifeUpgrade ? "Life" : "Canonical"} ${eventName} Node matrix has ${nodeTestNonDistShards.length} jobs, exceeding limit ${nodeMatrixLimit}`,
   );
 }
 const nodeTestDistShards = nodeTestShards.filter((shard) => shard.requires_dist);
@@ -2664,6 +2678,9 @@ if (process.env.GITHUB_STEP_SUMMARY) {
     appendFileSync(
       process.env.GITHUB_STEP_SUMMARY,
       `### ${title}\n\n- Target: \`${checkoutRevision}\`\n` +
+        (compactLifeUpgrade
+          ? `- Broad Linux upgrade plan: ${nodeTestNonDistShards.length} non-dist Node jobs after packing.\n`
+          : "") +
         "- Native diagnostics are separate; this is not cross-platform qualification.\n",
     );
   } else {

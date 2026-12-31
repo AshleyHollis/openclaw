@@ -15,6 +15,15 @@ failures, use the appropriate manual workflow on the exact candidate ref.
 Apple node native transport offers a Darwin-tooling-only switch. Manual
 release, publication and deployment decisions remain separate.
 
+For broad `release/life-*` PRs into `main` within the Life fork, the GitHub
+runner profile packs the existing Linux Node tests into fewer jobs. This
+shares setup without switching to changed-owner coverage. Release-only
+tooling, runtime tests and worker E2E stay in scope. The workflow must match
+the checkout and have a known diff. Set `ci:full` on the PR before the run
+or use `OPENCLAW_CI_NODE_SELECTION=full` to restore the unpacked plan.
+Manual diagnostics, protected release builds, backup, restore, rollback and
+installed production verification are separate and unchanged.
+
 For a same-repository `release/life-*` PR, Linux contracts compare the Git
 inputs for the Windows case-alias tests with the reviewed result in
 [`check_media_case.py`](../downstream/scripts/check_media_case.py). If they
