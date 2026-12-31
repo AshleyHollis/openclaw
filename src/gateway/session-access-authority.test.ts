@@ -43,6 +43,7 @@ import type {
   GatewayRequestHandler,
 } from "./server-methods/types.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
+import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import * as sessionAccess from "./session-access-authority.js";
 import { prepareGatewaySessionAccessAuthority } from "./session-access-authority.js";
 import { isSessionAccessRefreshingError } from "./session-mutation-authorization-error.js";
@@ -531,12 +532,61 @@ describe("session resource admission", () => {
     },
   );
 
+  it.each([
+    { name: "own session", creator: "alice", others: "none", allowed: true },
+    { name: "shared session", creator: "bob", others: "view", allowed: true },
+    { name: "no other sessions", creator: "bob", others: "none", allowed: false },
+    { name: "no invitation", creator: "bob", others: "invited", allowed: false },
+    {
+      name: "agent restriction",
+      creator: "alice",
+      others: "view",
+      allowed: false,
+      denyAgent: true,
+    },
+    { name: "role scope", creator: "alice", others: "view", allowed: false, denyRole: true },
+    { name: "grant scope", creator: "alice", others: "view", allowed: false, denyGrant: true },
+  ] as const)("keeps the scheduled requester's read ceiling: $name", async (scenario) => {
+    const { context } = fixture(["operator.read"], scenario.creator);
+    mocks.ambient = {
+      agentId: "main",
+      sessionKey: key,
+      operationalRunInstance: { runId: "scheduled", instanceId: "occurrence" },
+    };
+    const client = createSyntheticPluginRuntimeClient({
+      scopes: ["operator.read"],
+      operatorRoleActor: { kind: "system" },
+      scheduledRequesterCeiling: {
+        profileId: "alice",
+        scopes: "denyGrant" in scenario ? [] : ["operator.read"],
+        role: {
+          agents: "denyAgent" in scenario ? ["other"] : "*",
+          scopes: "denyRole" in scenario ? [] : ["operator.read"],
+          sessions: { others: scenario.others },
+        },
+      },
+    });
+    const prepared = prepareGatewaySessionAccessAuthority({
+      client,
+      context,
+      policy: { mode: "read" },
+      requestParams: { sessionKey: key },
+      ownSessionOnly: false,
+    });
+    if (!scenario.allowed) {
+      await expect(prepared).rejects.toThrow("Session access changed");
+      return;
+    }
+    const authority = hold((await prepared).authority);
+    expectCurrent(authority, hold(authority.retain()));
+  });
+
   it("borrows native management for the exact Session and checks sharing again at commit", async () => {
     const test = fixture();
     await withPluginGatewayRequestAuthority(
       { client: test.client, context: test.context, isWebchatConnect: () => false },
       async () => {
-        const authority = expectDefined(getGatewayRequestAuthorityV1());
+        const authority = expectDefined(getGatewayRequestAuthorityV1(), "request authority");
         const target = { sessionKey: key, sessionId: "session-1" };
         const use = vi.fn();
         await expect(
@@ -551,7 +601,7 @@ describe("session resource admission", () => {
         await authority.withSessionManagement!(target, async (assertCurrent) => {
           assertCurrent();
           await Promise.resolve();
-          test.setVisibility("private");
+          test.setVisibility("draft");
           expect(assertCurrent).toThrow();
         });
       },

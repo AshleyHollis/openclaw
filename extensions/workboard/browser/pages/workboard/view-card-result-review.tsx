@@ -43,7 +43,7 @@ export function CardResultReview(props: {
       setRequest(undefined);
       setUnavailable(false);
       if (!current.client || !current.eligible) {
-        return;
+        return undefined;
       }
       const { client, cardId, boardId, tenant } = current;
       let active = true;
@@ -54,12 +54,16 @@ export function CardResultReview(props: {
           tenant,
         })
         .then(
-          ({ requests }) => {
+          (response) => {
             if (active) {
+              if (!Array.isArray(response?.requests)) {
+                setUnavailable(props.card.status === "review");
+                return;
+              }
               const card = props.card;
-              const exactRequests = requests.filter(
+              const exactRequests = response.requests.filter(
                 (item) =>
-                  item.cardId === cardId &&
+                  item?.cardId === cardId &&
                   item.boardId === boardId &&
                   item.tenant === tenant &&
                   item.sessionKey === (card.execution?.sessionKey ?? card.sessionKey) &&
