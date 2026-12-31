@@ -5,10 +5,10 @@ import subprocess
 import sys
 
 WORKFLOW = b".github/workflows/life-host.yml"
-# The recorded job checked out the PR merge, whose tree equals the head tree.
-JOB = "https://github.com/AshleyHollis/openclaw/actions/runs/52889113457/job/163736510527"
-TESTED = "494d6a022a59164a35229214491d7cb7e8d23587"
-EXPECTED = "00e07546b679eee8fecd9e7e0f694def26e74b9cc2cd334d177ca854148fa9b5"
+# The manual job ran this exact head with the same Life case-alias job body.
+JOB = "https://github.com/AshleyHollis/openclaw/actions/runs/52908357905/job/163799539525"
+TESTED = "fe0f72f3af1f0b16fabb29f4f047c05c3fcf17af"
+EXPECTED = "25b61eed74e30bda5e8ded0e2cb04da25ce765c2c67c83dbaed06686dac69bac"
 
 
 def git(*args):
