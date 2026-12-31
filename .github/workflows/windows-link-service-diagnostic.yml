@@ -3,6 +3,11 @@ name: Windows synthetic link service diagnostic
 # Manual, independent diagnostic only. Never a release-qualification dependency.
 on:
   workflow_dispatch:
+    inputs:
+      media_case_only:
+        description: Run only the Life case-alias checks on the reviewed host branch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,6 +18,7 @@ concurrency:
 
 jobs:
   synthetic-link-service:
+    if: ${{ !inputs.media_case_only }}
     runs-on: windows-2025
     timeout-minutes: 5
     steps:
@@ -62,3 +68,38 @@ jobs:
           path: .artifacts/windows-link-service/
           if-no-files-found: warn
           retention-days: 7
+
+  media-case-alias:
+    if: >-
+      inputs.media_case_only && github.repository == 'AshleyHollis/openclaw' &&
+      github.ref == 'refs/heads/release/life-2026.12.21-reviewed-host'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: "off"
+          install-bun: "false"
+      - name: Require real case-alias delete and collision checks
+        shell: bash
+        env:
+          OPENCLAW_VITEST_RUNTIME: node
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs src/media/inbound-original-custody.test.ts \
+            -t case-alias --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/custody.json"
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { join } from "node:path";
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, "custody.json"), "utf8"));
+          const results = report.testResults.flatMap((suite) => suite.assertionResults);
+          for (const kind of ["delete", "buffer", "stream"]) {
+            const name = "case-alias " + kind;
+            assert(results.some((test) => test.title.includes(name + " ") && test.status === "passed"), name + " did not pass");
+            console.log(name + " passed");
+          }
+          NODE
