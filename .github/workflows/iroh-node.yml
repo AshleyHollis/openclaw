@@ -36,17 +36,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # The full lane: lint, build, unit tests, wire compat and the throughput floor.
-          - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-24.04
-            full: true
-          - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-24.04-arm
-          - target: aarch64-apple-darwin
-            runner: xcode-27
-          - target: x86_64-pc-windows-msvc
-            runner: windows-2025
+        # Keep Linux rows identical across automatic and manual runs.
+        include: >-
+          ${{ fromJSON(format('[{0}{1}]',
+            '{"target":"x86_64-unknown-linux-gnu","runner":"ubuntu-24.04","full":true},{"target":"aarch64-unknown-linux-gnu","runner":"ubuntu-24.04-arm"}',
+            (github.repository != 'AshleyHollis/openclaw' || github.event_name == 'workflow_dispatch')
+            && ',{"target":"aarch64-apple-darwin","runner":"xcode-27"},{"target":"x86_64-pc-windows-msvc","runner":"windows-2025"}' || '')) }}
     defaults:
       run:
         shell: bash

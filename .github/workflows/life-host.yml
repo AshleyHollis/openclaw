@@ -27,6 +27,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ matrix.check == 'contracts' && github.event.pull_request.number == 113 && 2 || 1 }}
+      - name: Check Windows media proof inputs for Life releases
+        if: >-
+          matrix.check == 'contracts' && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.head_ref, 'release/life-')
+        run: |
+          python3 -B downstream/scripts/test_media_case.py
+          python3 -B downstream/scripts/check_media_case.py
       - uses: ./.github/actions/setup-node-env
         id: setup
         with:
@@ -103,11 +111,7 @@ jobs:
 
   media-case-alias:
     # Linux skips these three assertions on case-sensitive volumes.
-    if: >-
-      github.repository == 'AshleyHollis/openclaw' &&
-      (github.event_name == 'workflow_dispatch' ||
-        (github.event.pull_request.head.repo.full_name == github.repository &&
-         startsWith(github.head_ref, 'release/life-')))
+    if: github.repository == 'AshleyHollis/openclaw' && github.event_name == 'workflow_dispatch'
     runs-on: windows-2025
     timeout-minutes: 30
     steps:

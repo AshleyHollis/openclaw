@@ -186,6 +186,7 @@ const packageJson = JSON.parse(readFileSync("package.json", "utf8"));
 const packageScripts = packageJson.scripts ?? {};
 const hasPackageScript = (name) => typeof packageScripts[name] === "string";
 const isCanonicalRepository = process.env.OPENCLAW_CI_REPOSITORY === "openclaw/openclaw";
+const isLifeRepository = process.env.OPENCLAW_CI_REPOSITORY === "AshleyHollis/openclaw";
 const changedPaths = (() => {
   if (exactMainQualification) {
     return null;
@@ -653,7 +654,7 @@ const nodeSelectionMode = process.env.OPENCLAW_CI_NODE_SELECTION === "full" ? "f
 // diff uses --no-renames, so a removed source path also excludes renames.
 const lifeSourcePullRequest =
   ordinaryPullRequest &&
-  process.env.OPENCLAW_CI_REPOSITORY === "AshleyHollis/openclaw" &&
+  isLifeRepository &&
   process.env.OPENCLAW_CI_HEAD_REPOSITORY === process.env.OPENCLAW_CI_REPOSITORY &&
   !releaseGate &&
   !runUiTests &&
@@ -2658,17 +2659,24 @@ if (process.env.GITHUB_STEP_SUMMARY) {
         "</pre>\n</details>\n\n",
     );
   }
-  appendFileSync(
-    process.env.GITHUB_STEP_SUMMARY,
-    manifest.validation_tier === "affected"
-      ? `### Affected PR checks only\n\n- Target: \`${checkoutRevision}\`\n`
-      : `### CI release qualification\n\n- Scope: \`${releaseScope}\`\n- Target: \`${checkoutRevision}\`\n` +
-          (deferMacosSwift
-            ? "- Native app qualification: deferred; Linux, macOS, and Windows Node coverage retained.\n"
-            : npmQualification
-              ? "- Native app qualification: deferred except macOS Swift; Linux, macOS, and Windows Node coverage retained.\n"
-              : ""),
-  );
+  if (isLifeRepository && workflowEventName !== "workflow_dispatch") {
+    const title = lifeAffected ? "Affected PR checks only (Life Linux)" : "Life Linux checks only";
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### ${title}\n\n- Target: \`${checkoutRevision}\`\n` +
+        "- Windows, macOS and Xcode are manual diagnostics, not validated here.\n",
+    );
+  } else {
+    appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### CI release qualification\n\n- Scope: \`${releaseScope}\`\n- Target: \`${checkoutRevision}\`\n` +
+        (deferMacosSwift
+          ? "- Native app qualification: deferred; Linux, macOS, and Windows Node coverage retained.\n"
+          : npmQualification
+            ? "- Native app qualification: deferred except macOS Swift; Linux, macOS, and Windows Node coverage retained.\n"
+            : ""),
+    );
+  }
 }
 
 if (

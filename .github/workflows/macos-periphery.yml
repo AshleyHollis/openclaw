@@ -34,6 +34,7 @@ permissions:
 jobs:
   scope:
     name: Detect macOS scan scope
+    if: (github.repository != 'AshleyHollis/openclaw' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     outputs:
       should-scan: ${{ steps.scope.outputs.should-scan }}

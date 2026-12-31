@@ -8,6 +8,24 @@ read_when:
   - You are changing ClawSweeper dispatch or GitHub activity forwarding
 ---
 
+On the Life fork (`AshleyHollis/openclaw`), automatic checks target Linux.
+The Linux build, browser, SDK, security, schema and recovery gates still apply.
+A green Linux run is not a full cross-platform receipt. To diagnose native
+failures, use the appropriate manual workflow on the exact candidate ref.
+Apple node native transport offers a Darwin-tooling-only switch. Manual
+release, publication and deployment decisions remain separate.
+
+For a same-repository `release/life-*` PR, Linux contracts compare the Git
+inputs for the Windows case-alias tests with the reviewed result in
+[`check_media_case.py`](../downstream/scripts/check_media_case.py). If they
+differ, dispatch **Life host comparison** on that revision. Verify the
+workflow, commit, Windows runner and all three passing assertions (delete,
+buffer and stream) on GitHub. Run
+`python3 downstream/scripts/check_media_case.py` on that exact checkout to
+read the input digest. Update the job URL, tested commit and digest together
+in a reviewed change; never refresh the digest from a Linux run alone.
+Revert the fork-only routing change to restore the earlier automatic policy.
+
 Blacksmith Linux x64 jobs now request their measured physical size. The planner
 retains its historical profiles and timing keys: 4/8/16/32 profiles select
 2/2/4/8-vCPU runners at admission, raised when a group requires more memory.

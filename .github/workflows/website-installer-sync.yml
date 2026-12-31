@@ -56,6 +56,7 @@ jobs:
     outputs:
       unix: ${{ steps.scope.outputs.unix }}
       windows: ${{ steps.scope.outputs.windows }}
+      linux_only: ${{ github.repository == 'AshleyHollis/openclaw' && github.event_name != 'workflow_dispatch' }}
     steps:
       - name: Checkout event merge
         id: checkout
@@ -399,7 +400,7 @@ jobs:
 
   macos-installer:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.unix == 'true' }}
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.unix == 'true' && needs.scope.outputs.linux_only != 'true' }}
     runs-on: xcode-27
     steps:
       - name: Checkout
@@ -440,7 +441,7 @@ jobs:
 
   windows-installer:
     needs: scope
-    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.windows == 'true' }}
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.scope.outputs.windows == 'true' && needs.scope.outputs.linux_only != 'true' }}
     runs-on: windows-latest
     steps:
       - name: Checkout
