@@ -187,6 +187,7 @@ const packageScripts = packageJson.scripts ?? {};
 const hasPackageScript = (name) => typeof packageScripts[name] === "string";
 const isCanonicalRepository = process.env.OPENCLAW_CI_REPOSITORY === "openclaw/openclaw";
 const isLifeRepository = process.env.OPENCLAW_CI_REPOSITORY === "AshleyHollis/openclaw";
+let fullScopeFromFile = false;
 const changedPaths = (() => {
   if (exactMainQualification) {
     return null;
@@ -198,6 +199,10 @@ const changedPaths = (() => {
         ? readFileSync(manifestPath, "utf8")
         : (process.env.OPENCLAW_CI_CHANGED_PATHS_JSON ?? "null"),
     );
+    // ci-changed-scope writes JSON null to its file for FULL_SCOPE (for
+    // example when a release diff exceeds the Git output buffer). Never
+    // infer it from the inline size fallback, missing or malformed files.
+    fullScopeFromFile = Boolean(manifestPath) && value === null;
     return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : null;
   } catch {
     return null;
@@ -650,7 +655,7 @@ const splitRuntimeJobs =
   typeof testRuntimePolicy?.ciTestShardRuntimes === "function";
 process.env.OPENCLAW_CI_TEST_RUNTIME_POLICY = testRuntimeMode;
 const nodeSelectionMode = process.env.OPENCLAW_CI_NODE_SELECTION === "full" ? "full" : "aggressive";
-// Both Life optimizations require a known same-repository PR diff on this workflow.
+// Both Life optimizations require the same-repository PR and matching workflow.
 const lifePlanningPullRequest =
   ordinaryPullRequest &&
   isLifeRepository &&
@@ -662,13 +667,13 @@ const lifePlanningPullRequest =
   nodeSelectionMode !== "full" &&
   process.env.OPENCLAW_CI_CHANGED_BASE !== "0".repeat(40) &&
   /^[a-f0-9]{40}$/u.test(process.env.OPENCLAW_CI_CHANGED_BASE ?? "") &&
-  changedPaths !== null &&
-  changedPaths.length > 0;
+  ((changedPaths !== null && changedPaths.length > 0) || (fullScopeFromFile && runUiTests));
 // Only reduce coverage on routine source changes. The preflight diff uses
 // --no-renames, so a removed source path also excludes renames.
 const lifeSourcePullRequest =
   lifePlanningPullRequest &&
   !runUiTests &&
+  changedPaths !== null &&
   changedPaths.every(
     (file) =>
       /^(?:src|extensions\/[^/]+\/src)\/[A-Za-z0-9_./-]+\.tsx?$/u.test(file) &&

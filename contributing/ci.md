@@ -19,7 +19,10 @@ For broad `release/life-*` PRs into `main` within the Life fork, the GitHub
 runner profile packs the existing Linux Node tests into fewer jobs. This
 shares setup without switching to changed-owner coverage. Release-only
 tooling, runtime tests and worker E2E stay in scope. The workflow must match
-the checkout and have a known diff. Set `ci:full` on the PR before the run
+the checkout. A large diff can cause the scope step to request all checks
+by writing JSON `null` to its paths file. This still packs the broad plan;
+it never enables changed-owner selection. Missing or invalid files do not
+opt in. Set `ci:full` on the PR before the run
 or use `OPENCLAW_CI_NODE_SELECTION=full` to restore the unpacked plan.
 Manual diagnostics, protected release builds, backup, restore, rollback and
 installed production verification are separate and unchanged.

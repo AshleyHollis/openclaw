@@ -1,10 +1,14 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { detectChangedScope, writeGitHubOutput } from "../../scripts/ci-changed-scope.mjs";
 import { createCiWorkflowPlanningFixtures } from "./ci-workflow-planning.test-support.js";
 import {
   evaluateWorkflowCondition as admitted,
   evaluateWorkflowExpression as evaluate,
   readCiWorkflow,
   readWorkflow,
+  readWorkflowOutputs,
   requiredWorkflowStep,
   type WorkflowStep,
 } from "./ci-workflow.test-support.js";
@@ -140,7 +144,7 @@ describe("Life Linux automatic checks", () => {
 });
 
 describe("Life Linux upgrade selection", () => {
-  const { runBundledManifest, readJsonOutput } = createCiWorkflowPlanningFixtures(
+  const { runBundledManifest, readJsonOutput, tempDirs } = createCiWorkflowPlanningFixtures(
     afterEach,
     afterAll,
   );
@@ -172,6 +176,64 @@ describe("Life Linux upgrade selection", () => {
     expect(outputs.validation_tier).toBe("full");
     expect(outputs.run_build_artifacts).toBe("true");
     expect(summary).toContain("not cross-platform qualification");
+  });
+
+  it("packs an explicit full-scope file without narrowing coverage or ignoring the opt-out", () => {
+    const output = path.join(tempDirs.make("life-scope-"), "scope.out");
+    writeGitHubOutput(
+      detectChangedScope([], "pull_request"),
+      output,
+      undefined,
+      true,
+      null,
+      "pull_request",
+    );
+    const scope = readWorkflowOutputs(output);
+    if (!scope.changed_paths_file || !scope.run_ui_tests || !scope.run_node) {
+      throw new Error("Missing full-scope preflight outputs");
+    }
+    const scopeEnv = {
+      ...refs,
+      OPENCLAW_CI_CHANGED_PATHS_FILE: scope.changed_paths_file,
+      OPENCLAW_CI_RUN_UI_TESTS: scope.run_ui_tests,
+      OPENCLAW_CI_RUN_NODE: scope.run_node,
+    };
+    const { outputs } = runBundledManifest({ ...upgrade, changedPaths: null, scopeEnv });
+    const { outputs: original } = runBundledManifest({
+      ...upgrade,
+      changedPaths: null,
+      scopeEnv: { ...scopeEnv, OPENCLAW_CI_NODE_SELECTION: "full" },
+    });
+    expect(readJsonOutput(outputs, "checks_node_core_nondist_matrix").include).toMatchObject([
+      { check_name: "bundled-node-plan", env: { OPENCLAW_CI_TEST_COMPACT_MODE: "pull-request" } },
+    ]);
+    expect(readJsonOutput(original, "checks_node_core_nondist_matrix").include).toMatchObject([
+      { check_name: "bundled-node-plan", env: { OPENCLAW_CI_TEST_COMPACT_MODE: "full" } },
+    ]);
+    expect(outputs).toMatchObject({
+      validation_tier: "full",
+      run_build_artifacts: "true",
+      run_ui_tests: "true",
+    });
+    expect({ ...outputs, checks_node_core_nondist_matrix: undefined }).toEqual({
+      ...original,
+      checks_node_core_nondist_matrix: undefined,
+    });
+  });
+
+  it.each(["", "{", "false", "[]"])("does not treat %j as the full-scope fallback", (text) => {
+    const file = path.join(tempDirs.make("life-invalid-"), "scope.json");
+    if (text) {
+      writeFileSync(file, text);
+    }
+    const { outputs } = runBundledManifest({
+      ...upgrade,
+      changedPaths: null,
+      scopeEnv: { ...refs, OPENCLAW_CI_CHANGED_PATHS_FILE: file, OPENCLAW_CI_RUN_UI_TESTS: "true" },
+    });
+    expect(readJsonOutput(outputs, "checks_node_core_nondist_matrix").include).toMatchObject([
+      { check_name: "bundled-node-plan", env: { OPENCLAW_CI_TEST_COMPACT_MODE: "full" } },
+    ]);
   });
 
   const unpacked: [string, Parameters<typeof runBundledManifest>[0]][] = [
