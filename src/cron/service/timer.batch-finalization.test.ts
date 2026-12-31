@@ -18,12 +18,13 @@ import {
   readCronRunRecordsForTests,
 } from "../run-history.test-support.js";
 import { createCronExecutionId } from "../run-id.js";
-import { loadCronStore, saveCronStore } from "../store.js";
+import { loadCronStore, saveCronJobsStoreChanges, saveCronStore } from "../store.js";
 import { cronStoreKey } from "../store/key.js";
-import type { CronEvent, CronJob, CronRunErrorClassification } from "../types.js";
+import type { CronEvent, CronJob } from "../types.js";
 import { start, stop } from "./ops-lifecycle.js";
 import { add, remove } from "./ops-mutations.js";
 import type { CronServiceDeps, CronServiceState } from "./state.js";
+import { ensureLoaded } from "./store.js";
 import { authorCronRunCompletion } from "./timer-job-runner.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
 import { onTimer, runMissedJobs } from "./timer.test-support.js";
@@ -96,7 +97,6 @@ function finalizeError(
   job: CronJob,
   error: string,
   options?: Parameters<typeof finalizeCompletedCronRunOutcomes>[2],
-  errorClassification?: CronRunErrorClassification,
 ) {
   const outcome = authorCronRunCompletion(job, {
     jobId: job.id,
@@ -104,7 +104,6 @@ function finalizeError(
     activeJobMarker: markCronJobActive(job.id),
     status: "error",
     error,
-    ...(errorClassification ? { errorClassification } : {}),
     startedAt: DUE_AT,
     endedAt: DUE_AT + 10,
   });
@@ -138,7 +137,6 @@ function observeFinalizationRejection(onRejected: () => void) {
 }
 
 function observeInactiveJobs(jobIds: string[]) {
-  // Durable rows can precede the finalizer's schedule maintenance and marker release.
   const inactive = new Map(jobIds.map((jobId) => [jobId, createDeferred()]));
   const markActive = activeJobs.markCronJobActive;
   vi.spyOn(activeJobs, "markCronJobActive").mockImplementation((...args) => {
@@ -276,6 +274,7 @@ describe("cron batch outcome finalization", () => {
       runIsolatedAgentJob: runner.run,
       onEvent: (event) => events.push(event),
     });
+    const inactive = observeInactiveJobs([original.id]);
     const batch = runMissedJobs(state);
     try {
       await runner.started.promise;
@@ -284,7 +283,7 @@ describe("cron batch outcome finalization", () => {
         removed: true,
         activeRunCancellationRequested: true,
       });
-      await add(state, {
+      const restored = {
         id: original.id,
         name: "independent replacement scheduled job",
         enabled: true,
@@ -294,9 +293,24 @@ describe("cron batch outcome finalization", () => {
         wakeMode: "next-heartbeat",
         payload: { kind: "agentTurn", message: "run only the replacement occurrence" },
         delivery: { mode: "none" },
+      } as const;
+      await expect(add(state, restored)).rejects.toThrow(`cron job already exists: ${original.id}`);
+      // Simulate a restored same-ID job independently of the admission guard.
+      await saveCronJobsStoreChanges(storePath, await loadCronStore(storePath), {
+        version: 1,
+        jobs: [
+          {
+            ...original,
+            ...restored,
+            state: { nextRunAtMs: replacementAt },
+          },
+        ],
       });
+      await ensureLoaded(state, { forceReload: true });
+      expect(state.store?.jobs.find((job) => job.id === original.id)?.name).toBe(restored.name);
       runner.release.resolve({ status: "ok", summary: "removed original completed" });
       await batch;
+      await inactive.settled;
       for (const jobs of [state.store?.jobs ?? [], (await loadCronStore(storePath)).jobs]) {
         const replacement = jobs.find((job) => job.id === original.id);
         expect(replacement).toMatchObject({
@@ -385,7 +399,8 @@ describe("cron batch outcome finalization", () => {
       const persisted = await persistedJob(storePath, unstarted.id);
       expect(persisted?.state.queuedAtMs).toBeUndefined();
       expect(persisted?.state.runningAtMs).toBeUndefined();
-      expect(persisted?.state.nextRunAtMs).toBe(DUE_AT + 5_000);
+      expect(persisted?.state.nextRunAtMs).toBe(DUE_AT);
+      expect(persisted?.state.admissionDeferred?.retryAtMs).toBe(DUE_AT + 5_000);
       expectInactive(first.id, unstarted.id);
     } finally {
       allowWrites();

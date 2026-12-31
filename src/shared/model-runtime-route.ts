@@ -1,8 +1,12 @@
-// missing-auth on a Claude CLI route also covers a disabled plugin, so stay conditional.
 export const CLAUDE_CLI_SETUP_GUIDANCE =
   "If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.";
 
-/** Presentation only: a provider name alone does not identify Anthropic's execution route. */
+// Catalog aliases, payload patches and replay all require the direct chat
+// completion wire format. Wrapped transports manage their own projections.
+export function isNativeChatCompletionRoute(route: { api?: unknown }): boolean {
+  return route.api === "openai-completions";
+}
+
 export function resolveModelRuntimeRoute(
   provider: string,
   runtimeId?: string,

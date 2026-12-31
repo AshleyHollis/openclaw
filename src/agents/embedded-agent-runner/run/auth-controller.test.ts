@@ -114,8 +114,6 @@ function createController(params: Partial<ControllerParams> = {}) {
     authStore: { version: 1, profiles: {} },
     authStorage: { setRuntimeApiKey },
     profileCandidates: ["default"],
-    initialThinkLevel: "medium",
-    attemptedThinking: new Set(),
     fallbackConfigured: false,
     allowTransientCooldownProbe: false,
     provider: harness.models.runtime.provider,
@@ -131,7 +129,6 @@ function createController(params: Partial<ControllerParams> = {}) {
 }
 
 beforeAll(() => {
-  // Load lazy auth metadata before fake timers can capture tsx's disk-cache maintenance.
   isNonSecretApiKeyMarker("synthetic-runtime");
 });
 
@@ -143,7 +140,6 @@ beforeEach(() => {
     runtimeAuthState: null,
     runtimeAuthRefreshCancelled: false,
     profileIndex: 0,
-    thinkLevel: "medium",
   };
   setRuntimeApiKey = vi.fn();
   mocks.prepareProviderRuntimeAuth.mockReset();
@@ -366,7 +362,6 @@ it.each([false, true])(
       "google",
       refreshFails ? "synthetic-old-oauth-access" : "synthetic-renewed-oauth-access",
     );
-    // Bounded 1-shot retry: a second 401 after refresh does not refresh again.
     await expect(controller.maybeRefreshRuntimeAuthForAuthError(error, true)).resolves.toBe(false);
     expect(mocks.getApiKeyForModelCore).toHaveBeenCalledTimes(2);
     expect(harness.lastProfileId).toBe(profileId);
@@ -1118,7 +1113,6 @@ it.each([
     const authStore: AuthProfileStore = { version: 1, profiles: { [profileId]: credential } };
     saveAuthProfileStore(authStore, agentDir, { filterExternalAuthProfiles: false });
     mockOAuthProviderOperations({
-      // Only provider-owned evidence restores the claimed grant; the caller policy owns health writes.
       refreshCredential: async () => {
         throw createOAuthRefreshError("token endpoint unavailable", {
           version: 1,

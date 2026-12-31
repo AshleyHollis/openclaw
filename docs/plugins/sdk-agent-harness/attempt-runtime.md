@@ -20,11 +20,10 @@ explicit intent, including `"off"`; validate it against the actual native model.
 A level marked as host-inferred is omitted before the public handoff. Existing
 callers that supply a level without an explicitness flag keep that supplied intent.
 
-The host keeps the captured native thinking decision across retries and transport
-refresh. Host error-message recovery cannot invent a different thinking level
-for that branch. Host-owned routes continue resolving and passing a concrete
-level, and the V1/V2 aliases remain required-level contracts. This version does
-not change admission, cancellation, tool authority, or session lifecycle.
+Retries, transport refreshes, and error recovery preserve the captured native
+thinking level. Host-owned routes resolve and pass a concrete level. V1/V2
+aliases still require one. Admission, cancellation, tool authority, and session
+lifecycle stay unchanged.
 
 ## Guarded active-run injection
 
@@ -48,6 +47,8 @@ invoke the supplied assertion; they do not reconstruct its authority. Batched
 backends retain and revalidate each item's assertion, including before retries;
 omit revoked items without cancelling independently accepted work or poisoning
 later authorized controls.
+
+If the provider confirms reading later than it receives the input, call `options.onInputSubmitted()` once it has the input. A waiting sender then knows it was sent, and the next queued input can follow.
 
 When supplied, call `options.onQueueSettled()` once after that input commits,
 is canceled, or is terminally rejected. `onQueueAccepted(true)` only reports
@@ -104,14 +105,12 @@ require V2 and reject visibly before queue or I/O when only V1 is available;
 they never fall back to an unchecked V1 callback. Existing deprecation windows
 for injection capabilities are unchanged.
 
-Copilot remains V1-only: `@github/copilot-sdk` 1.0.11 awaits trace-context and
-JSON-RPC writer preparation after `send` entry without a final-dispatch guard.
-Scoped steering therefore fails before its queue, question claim, or provider
-I/O; ordinary unscoped injection is unchanged. Check status, cancel the run, or
-start a new explicit request instead. Update the runtime when guarded injection
-is supported. Once upstream supplies a final-dispatch assertion, migrate
-Copilot to V2 and remove this internal V1 reliance; do not add an unchecked
-fallback or shorten the shipped API's deprecation window.
+Copilot uses V1 message injection. The `@microsoft/copilot-sdk` method `send`
+awaits trace context without exposing a final authorization check. OpenClaw
+rejects scoped steering before queuing a message, claiming a question, or
+contacting the provider. Unscoped injection still works. Check status,
+cancel the run, or start a new request. Migrate to V2 when the SDK can
+check authorization at dispatch. Preserve the published support window.
 
 ## Tool-result middleware
 
@@ -168,13 +167,12 @@ then saves authorized attachment bytes for delivery.
 | `kind: "payload"`, `payload` | Prepared `payload` | Deliver this copy through `onBlockReply`; keep the persisted message unchanged.                           |
 
 Both requests supply `readWorkspaceFile(relativePath, { maxBytes, signal })`.
-The reader must enforce the byte limit and workspace boundary and honor
-cancellation. It receives only paths authorized under the host's captured
-policy. Supply `workspaceRoot` when the remote workspace has a different
-absolute path; the host maps that alias to the logical workspace before checking
-policy. Supply `assertCurrent` when native session or transport ownership can be
-revoked independently of the host attempt. The host retains this additional check
-through the final media write and publication. Keep the reader alive until preparation finishes.
+Keep the reader alive until preparation finishes. Enforce the byte limit,
+workspace boundary, and cancellation. The host passes only paths its captured
+policy allows. For a different remote absolute path, supply `workspaceRoot`. The
+host maps this alias before policy checks. If native session or transport
+ownership can lapse independently, supply `assertCurrent`. The host retains that
+check through final media write and publication.
 
 Raw file paths in these replies belong to the remote workspace. Paths outside
 that workspace fail with a labeled remote-file notice, even if a Gateway-local
@@ -210,7 +208,9 @@ question answer text. Conversation fields are model context, not tool authority.
 and tool authority. Pass the admitted message as `currentUserMessage`; the helper
 extracts its text parts and `idempotencyKey` for ordinary and authorized hooks.
 String input and a separate `currentUserMessageId` remain supported. The harness
-owns the fallback when no admitted message exists.
+owns the fallback when no admitted message exists. Pass `execContext` (callable tool
+names, `execOverrides`, `bashElevated`) to get per-turn exec guidance, such as the
+pending-update `background: true` hint.
 
 Supply `messages` as an array or an async loader, which runs only when a `before_prompt_build`
 hook needs history. Heartbeat-only contributions do not read conversation history.

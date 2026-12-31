@@ -13,19 +13,14 @@ import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-
 
 class GatewayMethodDispatchForbidden extends Error {}
 
-/** Error envelope returned by in-process Gateway method dispatch. */
 export type GatewayMethodDispatchError = NonNullable<GatewayMethodDispatchResponse["error"]>;
 
-/** Response envelope returned to plugins after dispatching a Gateway method. */
 export type GatewayMethodDispatchResponse = SchemaContract<
   Awaited<ReturnType<typeof dispatchGatewayMethodInProcessRaw>>
 >;
 
-/** Dispatch controls for plugin-initiated Gateway method calls. */
 export type GatewayMethodDispatchOptions = {
-  /** Wait for the Gateway's final response instead of returning the first response frame. */
   expectFinal?: boolean;
-  /** Maximum time to wait for Gateway dispatch before the runtime reports a timeout. */
   timeoutMs?: number;
   /** Host-only source custody for workboard.cards.create; never serialize into RPC params. */
   sessionTranscriptSource?: SessionTranscriptGatewaySource;
@@ -70,7 +65,12 @@ export const dispatchGatewayMethod = Object.freeze(
         requireScopedClient: true,
         ...(signal ? { signal } : {}),
         ...(hasCurrentClientAuthority
-          ? { hasCurrentClientAuthority: () => hasCurrentClientAuthority.call(scope) }
+          ? {
+              hasCurrentClientAuthority:
+                source === undefined
+                  ? hasCurrentClientAuthority
+                  : () => hasCurrentClientAuthority.call(scope),
+            }
           : {}),
         ...(options?.expectFinal !== undefined ? { expectFinal: options.expectFinal } : {}),
         ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
@@ -83,7 +83,6 @@ export const dispatchGatewayMethod = Object.freeze(
   ),
 );
 
-/** Submit a message to the physical session returned by catalog resolution in this caller's Gateway scope. */
 export async function sendToResolvedSession(
   input: ResolvedSessionSendInput,
 ): Promise<"accepted" | "forbidden" | "unconfirmed"> {

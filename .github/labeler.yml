@@ -1,7 +1,3 @@
-"plugin: openclaw-id-access":
-  - changed-files:
-      - any-glob-to-any-file:
-          - "extensions/openclaw-id-access/**"
 "plugin: azure-speech":
   - changed-files:
       - any-glob-to-any-file:
@@ -551,6 +547,11 @@
       - any-glob-to-any-file:
           - "extensions/policy/**"
           - "docs/cli/policy.md"
+"extensions: stencil":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/stencil/**"
+          - "docs/providers/stencil.md"
 "extensions: tokenjuice":
   - changed-files:
       - any-glob-to-any-file:

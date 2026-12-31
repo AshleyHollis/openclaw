@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
 import { validateInstalledPluginRuntime } from "./validate-installed-plugin-runtime.mjs";
+
+const { test } = process.env.VITEST ? await import("vitest") : await import("node:test");
 
 for (const failure of [null, "missing-plugin", "version", "declaration", "integrity", "peer"]) {
   test(`managed installation lock admission: ${failure ?? "matching"}`, async (t) => {
     const root = await mkdtemp(path.join(os.tmpdir(), "plugin-installation-"));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const cleanup = () => rm(root, { recursive: true, force: true });
+    if (process.env.VITEST) t.onTestFinished(cleanup);
+    else t.after(cleanup);
     const dependencies = {
       "@openclaw/codex": "file:/tmp/codex.tgz",
       "@openclaw/discord": "file:/tmp/discord.tgz",

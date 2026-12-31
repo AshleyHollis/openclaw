@@ -6,19 +6,29 @@ import { composeTranscriptDisplay } from "../../../../src/chat/transcript-displa
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsRewindResult } from "../../api/types.ts";
+import { buildChatApiAttachments } from "./attachment-api.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
+import {
+  restoreChatEditorDraft,
+  rewindChatHistory,
+  switchChatHistoryBranch,
+} from "./chat-history-actions.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import { loadOlderChatHistoryPage } from "./chat-history-request.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import {
   activeHistory as emptyActiveHistory,
   createState,
+  event as progressEvent,
+  renderedText,
   type TestState,
+  toolEvent,
 } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory, type ChatEventPayload } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatState } from "./chat-state-contract.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
 import { handleChatDraftChange } from "./input-history.ts";
@@ -33,6 +43,7 @@ import {
   readChatMessagesFromCache,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
+import { handleAgentEvent } from "./tool-stream.ts";
 
 function activeHistory(runId: string) {
   const history = emptyActiveHistory(runId);
@@ -110,7 +121,7 @@ it("preserves prepared quiet activity through older pages", async () => {
     activity: [{ messageId: "wait-result", items: [] }],
   });
   const expected = [{ ...result, activity: [] }];
-  expect((await loadOlderChatHistoryPage(state, { cursor: "older-1" }))?.messages).toEqual(
+  expect((await loadOlderChatHistoryPage(state, { cursor: "older-1" }))?.result.messages).toEqual(
     expected,
   );
   expect(result).not.toHaveProperty("activity");
@@ -122,11 +133,7 @@ it.each([100, 101, 107])(
     const entries = (start: number, end: number) =>
       Array.from({ length: end - start + 1 }, (_, index) => {
         const seq = start + index;
-        return message("assistant", `History entry ${seq}`, {
-          id: `history-${seq}`,
-          seq,
-          transcriptPosition: { source: "history", rawSeq: seq },
-        });
+        return historyMessage("assistant", `history-${seq}`, seq, `History entry ${seq}`);
       });
     const end = openingStart + 23;
     const row = {
@@ -183,7 +190,7 @@ it.each([100, 101, 107])(
 
     await ready;
     await opening;
-    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(24);
+    expect(subscription.mock.calls[0]?.[1]?.initialHistory?.limit).toBe(8);
     expect(request.mock.calls.map(([method, params]) => ({ method, params }))).toMatchObject(
       openingStart === 100
         ? []
@@ -207,6 +214,70 @@ it("requests the configured default agent for the global workspace alias", async
     expect.objectContaining({ sessionKey: "workspace", agentId: "main" }),
     expect.anything(),
   );
+});
+
+it("restores an inline video above the image ceiling", () => {
+  const data = "AAAA".repeat(2 * 1024 * 1024);
+  const result = restoreChatEditorDraft({ editorAttachments: [{ mimeType: "video/mp4", data }] });
+  expect(result.attachments[0]?.dataUrl).toBe("data:video/mp4;base64," + data);
+});
+
+it.each(["audio/wav", "audio/mpeg"])(
+  "restores and resends a 6 MiB native %s recording",
+  (mimeType) => {
+    const data = "AAAA".repeat(2 * 1024 * 1024);
+    const restored = restoreChatEditorDraft({
+      editorAttachments: [
+        { type: "native-audio", mimeType, data },
+        { mimeType, data },
+      ],
+    });
+    expect(restored.editorAttachmentsIncomplete).toBe(true);
+    expect(restored.attachments).toHaveLength(1);
+    const sent = buildChatApiAttachments(restored.attachments)?.[0];
+    expect(sent?.type).toBe("native-audio");
+    expect(sent?.mimeType).toBe(mimeType);
+    expect(sent?.content === data).toBe(true);
+  },
+);
+
+it("keeps a large uploaded WAV as a file when restoring the editor", () => {
+  const data = "AAAA".repeat(6 * 1024 * 1024);
+  const restored = restoreChatEditorDraft({
+    editorAttachments: [{ mimeType: "audio/wav", origin: "file", data, fileName: "song.wav" }],
+  });
+  expect(restored.editorAttachmentsIncomplete).not.toBe(true);
+  const sent = buildChatApiAttachments(restored.attachments)?.[0];
+  expect(sent?.type).not.toBe("native-audio");
+  expect(sent?.content === data).toBe(true);
+});
+
+it("keeps the capture destination when resending from the editor", () => {
+  const audio = { mimeType: "audio/wav", data: "UklGRg==", recordingRevision: "at-capture" };
+  const restored = restoreChatEditorDraft({
+    editorAttachments: [
+      { ...audio, type: "native-audio" },
+      { ...audio, origin: "file" },
+    ],
+  });
+  const sent = buildChatApiAttachments(restored.attachments);
+  expect(sent?.[0]?.recordingRevision).toBe(audio.recordingRevision);
+  expect(sent?.[1]).not.toHaveProperty("recordingRevision");
+});
+
+it("resends only the recorded WAV as native audio after rewind", async () => {
+  const wav = { mimeType: "audio/wav", fileName: "recording.wav", data: "UklGRg==" };
+  const state = rewindState(
+    { messages: [] },
+    Promise.resolve({ editorAttachments: [{ ...wav, type: "native-audio" as const }, wav] }),
+  );
+  await rewind(state);
+  expect(state.chatMessage).toBe("");
+  const payload = { mimeType: wav.mimeType, fileName: wav.fileName, content: wav.data };
+  expect(buildChatApiAttachments(state.chatAttachments)).toEqual([
+    { ...payload, type: "native-audio" },
+    { ...payload, type: "file" },
+  ]);
 });
 
 it("rewinds cached history and restores only valid composer attachments", async () => {
@@ -287,7 +358,7 @@ it("reconciles committed rewind history without overwriting a replacement draft"
   expect(state.handleChatDraftChange).not.toHaveBeenCalled();
 });
 
-it("retries branch metadata after a reconnect read fails", async () => {
+it("keeps a reconnect branch error visible until explicit Retry", async () => {
   const state = withSessions(
     { messages: [] },
     {
@@ -299,13 +370,17 @@ it("retries branch metadata after a reconnect read fails", async () => {
         ]),
     },
   );
-  state.chatBranchesSessionKey = state.sessionKey;
-  state.chatBranchesConnectionEpoch = state.connectionEpoch - 1;
+  await loadChatBranches(state);
+  expect(getChatBranchesQueryState(state).status).toBe("error");
   await loadChatHistory(state);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch - 1);
-  await loadChatHistory(state);
-  expect(state.chatBranchesSessionKey).toBe(state.sessionKey);
-  expect(state.chatBranchesConnectionEpoch).toBe(state.connectionEpoch);
+  expect(state.sessions.listBranches).toHaveBeenCalledOnce();
+  expect(getChatBranchesQueryState(state)).toEqual({
+    status: "error",
+    message: "gateway hiccup",
+  });
+  await loadChatBranches(state, { retry: true });
+  expect(state.sessions.listBranches).toHaveBeenCalledTimes(2);
+  expect(getChatBranchesQueryState(state).status).toBe("ready");
   expect(state.chatBranches).toHaveLength(1);
 });
 
@@ -404,44 +479,60 @@ it.each([
   },
 );
 
-it("keeps an overlapping loaded history window when compaction advances its leaf", async () => {
-  const prompt = message("user", "Keep the verified discussion visible.", {
-    id: "prompt",
-    seq: 100,
-    transcriptPosition: { source: "history", rawSeq: 100 },
-  });
-  const answer = message("assistant", "The earlier verification is complete.", {
-    id: "answer",
-    seq: 101,
-    transcriptPosition: { source: "history", rawSeq: 101 },
-  });
-  const tool = message("assistant", "Inspecting the next check.", {
-    id: "tool",
-    seq: 102,
-    transcriptPosition: { source: "history", rawSeq: 102 },
-  });
-  const compact = {
+const historySession = { key: "main", kind: "direct" as const, updatedAt: 1, sessionId: "session" };
+
+function historyPosition(id: string, seq: number, source = "history") {
+  return { id, seq, transcriptPosition: { source, rawSeq: seq } };
+}
+
+function historyMessage(role: "user" | "assistant", id: string, seq: number, text: string) {
+  return message(role, text, historyPosition(id, seq));
+}
+
+function compaction(seq: number) {
+  return {
     role: "system",
-    __openclaw: {
-      id: "compact",
-      seq: 103,
-      kind: "compaction",
-      transcriptPosition: { source: "history", rawSeq: 103 },
-    },
+    __openclaw: { ...historyPosition("compact", seq), kind: "compaction" },
   };
+}
+
+async function loadAfterCursorReset(
+  held: ChatHistoryResult,
+  tail: ChatHistoryResult,
+  older?: ChatHistoryResult,
+) {
+  const state = createState({ messages: [] });
+  const request = vi
+    .spyOn(state.client!, "request")
+    .mockResolvedValueOnce(held)
+    .mockResolvedValueOnce({ kind: "reset" })
+    .mockResolvedValueOnce(tail);
+  if (older) {
+    request.mockResolvedValueOnce(older);
+  }
+  await loadChatHistory(state);
+  await loadChatHistory(state);
+  return { state, request };
+}
+
+it("keeps an overlapping loaded history window when compaction advances its leaf", async () => {
+  const prompt = historyMessage("user", "prompt", 100, "Keep the verified discussion visible.");
+  const answer = historyMessage(
+    "assistant",
+    "answer",
+    101,
+    "The earlier verification is complete.",
+  );
+  const tool = historyMessage("assistant", "tool", 102, "Inspecting the next check.");
+  const compact = compaction(103);
   const row = {
-    key: "main",
-    kind: "direct" as const,
-    updatedAt: 1,
-    sessionId: "session",
+    ...historySession,
     hasActiveRun: true,
     activeRunIds: ["goal-run"],
     status: "running" as const,
   };
-  const state = createState({ messages: [] });
-  const request = vi
-    .spyOn(state.client!, "request")
-    .mockResolvedValueOnce({
+  const { state, request } = await loadAfterCursorReset(
+    {
       messages: [prompt, answer, tool],
       sessionInfo: { ...row, activeLeafEntryId: "tool" },
       deltaCursor: "before-compact",
@@ -449,9 +540,8 @@ it("keeps an overlapping loaded history window when compaction advances its leaf
       olderCursor: "older:held",
       nextOffset: 3,
       totalMessages: 102,
-    })
-    .mockResolvedValueOnce({ kind: "reset" })
-    .mockResolvedValueOnce({
+    },
+    {
       messages: [tool, compact],
       sessionInfo: { ...row, activeLeafEntryId: "compact" },
       deltaCursor: "after-compact",
@@ -459,9 +549,8 @@ it("keeps an overlapping loaded history window when compaction advances its leaf
       olderCursor: "older:tail",
       nextOffset: 2,
       totalMessages: 103,
-    });
-  await loadChatHistory(state);
-  await loadChatHistory(state);
+    },
+  );
   expect(state.chatMessages).toEqual([prompt, answer, tool, compact]);
   expect(state.chatMessages[0]).toBe(prompt);
   expect(state.chatHistoryPagination).toEqual({
@@ -474,67 +563,42 @@ it("keeps an overlapping loaded history window when compaction advances its leaf
 });
 
 it("recovers a paged held window when the compaction tail starts at an unheld tool result", async () => {
-  const prompt = message("user", "Keep the deployment context", {
-    id: "prompt",
-    seq: 2000,
-    transcriptPosition: { source: "history", rawSeq: 2000 },
-  });
-  const call = message("assistant", "Running the check", {
-    id: "call",
-    seq: 2001,
-    transcriptPosition: { source: "history", rawSeq: 2001 },
-  });
+  const prompt = historyMessage("user", "prompt", 2000, "Keep the deployment context");
+  const call = historyMessage("assistant", "call", 2001, "Running the check");
   const result = {
     role: "toolResult",
     content: "Check passed",
-    __openclaw: {
-      id: "result",
-      seq: 2002,
-      transcriptPosition: { source: "history", rawSeq: 2002 },
-    },
+    __openclaw: historyPosition("result", 2002),
   };
-  const compact = {
-    role: "system",
-    __openclaw: {
-      id: "compact",
-      seq: 2003,
-      kind: "compaction",
-      transcriptPosition: { source: "history", rawSeq: 2003 },
-    },
-  };
-  const row = { key: "main", kind: "direct" as const, updatedAt: 1, sessionId: "session" };
-  const state = createState({ messages: [] });
-  const request = vi
-    .spyOn(state.client!, "request")
-    .mockResolvedValueOnce({
+  const compact = compaction(2003);
+  const { state, request } = await loadAfterCursorReset(
+    {
       messages: [prompt, call],
-      sessionInfo: { ...row, activeLeafEntryId: "call" },
+      sessionInfo: { ...historySession, activeLeafEntryId: "call" },
       deltaCursor: "before-compact",
       hasMore: true,
       olderCursor: "older:held",
       nextOffset: 2,
       totalMessages: 2001,
-    })
-    .mockResolvedValueOnce({ kind: "reset" })
-    .mockResolvedValueOnce({
+    },
+    {
       messages: [result, compact],
-      sessionInfo: { ...row, activeLeafEntryId: "compact" },
+      sessionInfo: { ...historySession, activeLeafEntryId: "compact" },
       deltaCursor: "after-compact",
       hasMore: true,
       olderCursor: "older:tail",
       nextOffset: 2,
       totalMessages: 2003,
-    })
-    .mockResolvedValueOnce({
+    },
+    {
       messages: [prompt, call],
-      sessionId: row.sessionId,
+      sessionId: historySession.sessionId,
       hasMore: true,
       olderCursor: "older:recovered",
       nextOffset: 4,
       totalMessages: 2003,
-    });
-  await loadChatHistory(state);
-  await loadChatHistory(state);
+    },
+  );
   expect(state.chatMessages).toEqual([prompt, call, result, compact]);
   expect(request).toHaveBeenLastCalledWith(
     "chat.history",
@@ -553,21 +617,17 @@ it.each(["relocated branch activity", "rewrite generation"])(
   "replaces stale physical history after %s",
   async (change) => {
     const positioned = (id: string, rawSeq: number, source = "before") =>
-      message("assistant", id, { id, seq: rawSeq, transcriptPosition: { source, rawSeq } });
+      message("assistant", id, historyPosition(id, rawSeq, source));
     const anchor = positioned("B", 2);
-    const activity = {
-      role: "toolResult",
-      content: "old branch activity",
-      __openclaw: {
-        id: "old-activity",
-        seq: 4,
-        transcriptPosition: {
-          source: "before",
-          rawSeq: 4,
-          activity: { afterRawSeq: 1, scopeId: "scope", startOrder: 0 },
-        },
+    const activity = untimedMessage("toolResult", "old branch activity", {
+      id: "old-activity",
+      seq: 4,
+      transcriptPosition: {
+        source: "before",
+        rawSeq: 4,
+        activity: { afterRawSeq: 1, scopeId: "scope", startOrder: 0 },
       },
-    };
+    });
     const old =
       change === "relocated branch activity"
         ? composeTranscriptDisplay([anchor, positioned("old-C", 3), activity])
@@ -579,30 +639,26 @@ it.each(["relocated branch activity", "rewrite generation"])(
       positioned("E", 6, source),
       positioned("F", 7, source),
     ];
-    const row = { key: "main", kind: "direct" as const, updatedAt: 1, sessionId: "session" };
-    const state = createState({ messages: [] });
-    vi.spyOn(state.client!, "request")
-      .mockResolvedValueOnce({
+    const { state } = await loadAfterCursorReset(
+      {
         messages: old,
-        sessionInfo: { ...row, activeLeafEntryId: "old" },
+        sessionInfo: { ...historySession, activeLeafEntryId: "old" },
         deltaCursor: "old",
         hasMore: true,
         olderCursor: "older:old",
         nextOffset: 3,
         totalMessages: 4,
-      })
-      .mockResolvedValueOnce({ kind: "reset" })
-      .mockResolvedValueOnce({
+      },
+      {
         messages: next,
-        sessionInfo: { ...row, activeLeafEntryId: "F" },
+        sessionInfo: { ...historySession, activeLeafEntryId: "F" },
         deltaCursor: "next",
         hasMore: true,
         olderCursor: "older:next",
         nextOffset: 4,
         totalMessages: 7,
-      });
-    await loadChatHistory(state);
-    await loadChatHistory(state);
+      },
+    );
     expect(state.chatMessages).toEqual(next);
     if (change === "rewrite generation") {
       expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older:next" });
@@ -622,30 +678,26 @@ it.each(["unrelated tip", "sequence-only overlap", "window reset"])(
       change === "unrelated tip"
         ? message("assistant", "Other branch", { id: "other", seq: 103 })
         : shared;
-    const row = { key: "main", kind: "direct" as const, updatedAt: 1, sessionId: "session" };
-    const state = createState({ messages: [] });
-    vi.spyOn(state.client!, "request")
-      .mockResolvedValueOnce({
+    const { state } = await loadAfterCursorReset(
+      {
         messages: [prompt, shared],
-        sessionInfo: { ...row, activeLeafEntryId: "previous" },
+        sessionInfo: { ...historySession, activeLeafEntryId: "previous" },
         deltaCursor: "previous",
         hasMore: true,
         olderCursor: "older:previous",
         nextOffset: 3,
         totalMessages: 102,
-      })
-      .mockResolvedValueOnce({ kind: "reset" })
-      .mockResolvedValueOnce({
+      },
+      {
         messages: [replacement],
-        sessionInfo: { ...row, activeLeafEntryId: "next" },
+        sessionInfo: { ...historySession, activeLeafEntryId: "next" },
         windowReset: change === "window reset",
         hasMore: true,
         olderCursor: "older:next",
         nextOffset: change === "unrelated tip" ? 1 : 2,
         totalMessages: 103,
-      });
-    await loadChatHistory(state);
-    await loadChatHistory(state);
+      },
+    );
     expect(state.chatMessages).toEqual([replacement]);
     expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older:next" });
   },
@@ -654,13 +706,13 @@ it.each(["unrelated tip", "sequence-only overlap", "window reset"])(
 describe("full tail after a long live turn", () => {
   const prompt = message("user", "opening prompt", { id: "prompt", seq: 1 });
   const call = (seq: number) => message("assistant", `call ${seq}`, { id: `call-${seq}`, seq });
-  const result = (seq: number) => ({
-    role: "toolResult",
-    content: [{ type: "text", text: `result ${seq}` }],
-    __openclaw: { id: `result-${seq}`, seq },
-  });
+  const result = (seq: number) =>
+    untimedMessage("toolResult", [{ type: "text", text: `result ${seq}` }], {
+      id: `result-${seq}`,
+      seq,
+    });
   const transcript = [prompt, call(2), result(3), call(4), result(5), call(6), call(7)];
-  const sessionInfo = { key: "main", kind: "direct" as const, updatedAt: 1, sessionId: "session" };
+  const sessionInfo = historySession;
   const tailFrom = (start: number, totalMessages = transcript.length) => ({
     messages: transcript.slice(start),
     hasMore: true,
@@ -712,7 +764,6 @@ describe("full tail after a long live turn", () => {
         if (cursor === "older:tail") {
           return older();
         }
-        // Stop persists an aborted reply, so the delta cursor resets to a bounded tail.
         if (cursor === "before-stop" && cursorReset) {
           return { kind: "reset" };
         }
@@ -725,7 +776,6 @@ describe("full tail after a long live turn", () => {
         return page;
       });
     await loadChatHistory(state);
-    // Live rows carry assistant turns only; tool results arrive as activity.
     const scope = {
       sessionKey: state.sessionKey,
       sessionId: "session",
@@ -849,26 +899,16 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
-  it("restores the held prefix when Stop advances the leaf within the prior read", async () => {
+  it.each([
+    ["Stop advances the leaf within the prior read", false],
+    ["a refresh supersedes the Stop fallback", true],
+  ])("restores the held prefix when %s", async (_case, supersedeFallback) => {
     const tail = tailFrom(2);
     const older = vi.fn(async () => ({ messages: transcript.slice(0, 2), sessionInfo }));
     const { state } = await loadAfterLiveTurn(
       { ...tail, sessionInfo: { ...tail.sessionInfo, activeLeafEntryId: "stopped-leaf" } },
       older,
-      { initialEnd: 4, previousLeaf: "running-leaf" },
-    );
-    expect(state.chatMessages).toEqual(transcript);
-    expect(older).toHaveBeenCalledOnce();
-    expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
-  });
-
-  it("restores the held prefix when a refresh supersedes the Stop fallback", async () => {
-    const tail = tailFrom(2);
-    const older = vi.fn(async () => ({ messages: transcript.slice(0, 2), sessionInfo }));
-    const { state } = await loadAfterLiveTurn(
-      { ...tail, sessionInfo: { ...tail.sessionInfo, activeLeafEntryId: "stopped-leaf" } },
-      older,
-      { initialEnd: 4, previousLeaf: "running-leaf", supersedeFallback: true },
+      { initialEnd: 4, previousLeaf: "running-leaf", supersedeFallback },
     );
     expect(state.chatMessages).toEqual(transcript);
     expect(older).toHaveBeenCalledOnce();
@@ -915,6 +955,56 @@ it("clears live projection ownership after history access is denied", async () =
   await loadChatHistory(state);
   expect(state.chatMessages).toEqual([]);
 });
+
+it.each([
+  ["run-live", "read", "pending", 2],
+  ["run-live", "read", "done", 2],
+  ["run-live", "other-call", "done", 3],
+  ["other-run", "read", "done", 3],
+] as const)(
+  "reconciles one native preamble for %s / %s (%s) without a run snapshot",
+  async (runId, call, phase, count) => {
+    const text = "Checking the workspace.";
+    const imported = (id: string, content: unknown[]) => ({
+      role: "assistant",
+      provider: "claude-cli",
+      __openclaw: { id, runId, importedFrom: "claude-cli", externalId: id },
+      content,
+    });
+    const state = createState({
+      sessionInfo: emptyActiveHistory("run-live").sessionInfo,
+      messages: [
+        message("user", "Inspect the project.", { idempotencyKey: "run-live:user" }),
+        imported("intro", [{ type: "text", text }]),
+        imported("tool", [{ type: "toolcall", id: call, name: "read" }]),
+        ...(phase === "done"
+          ? [{ role: "toolResult", toolCallId: "read", content: "done", timestamp: 1100 }]
+          : []),
+      ],
+    });
+    state.chatRunId = "run-live";
+    vi.stubGlobal("window", globalThis);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    for (const [index, itemId] of ["first", "repeat"].entries()) {
+      handleAgentEvent(
+        state,
+        progressEvent(index + 1, "item", {
+          kind: "preamble",
+          itemId,
+          phase: "end",
+          progressText: text,
+        }),
+      );
+    }
+    handleAgentEvent(state, { ...toolEvent("read"), seq: 3 });
+    await loadChatHistory(state);
+    expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
+    await loadChatHistory(state);
+    expect(renderedText(state).filter((value) => value === text)).toHaveLength(count);
+  },
+);
 
 it("materializes live commentary when history replaces active tool activity", async () => {
   const result = { role: "toolResult", toolCallId: "call-1", content: "tool output", timestamp: 3 };

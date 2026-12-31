@@ -64,7 +64,6 @@ export function DesktopFrameControls(
       label: t("chat.sidePanel.swap", { main: main.label, side: active.label }),
     };
   });
-  // Replacing content siblings reparents the retained position group and drops its focus.
   const positionEntries: MenuEntry[] = [
     {
       kind: "content",
@@ -165,7 +164,6 @@ export function DesktopFrameControls(
           }
           const position = positions.find((entry) => entry.dock === item.id);
           if (position) {
-            // Return focus through the native menu before its frame moves.
             event.preventDefault();
             menu?.close();
             props.callbacks?.setDock(position.dock);

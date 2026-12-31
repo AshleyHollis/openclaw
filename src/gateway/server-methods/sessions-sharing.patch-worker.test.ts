@@ -8,6 +8,10 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import * as entryPatch from "../../config/sessions/session-entry-patch.js";
+import * as facts from "../../config/sessions/session-entry-read-facts.js";
+import * as authoritative from "../../config/sessions/session-entry-read-runtime.js";
+import { resolveSessionPublicShare as validGrant } from "../../config/sessions/session-public-share.js";
+import * as sharingStore from "../../config/sessions/session-sharing-store.js";
 import { readSessionMembersInWorker } from "../../config/sessions/session-sharing-store.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -18,6 +22,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import * as publication from "../session-publication-grant.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveSessionMutationAuthorization } from "../session-sharing.js";
 import { initializeSessionReadContext } from "./sessions-read-cache.test-support.js";
@@ -242,3 +247,147 @@ it.each(["visibility", "publicShare"] as const)(
       expect(f.context.broadcast).not.toHaveBeenCalled();
     }),
 );
+
+it.each(["revocation", "replacement"] as const)(
+  "withholds publication after %s during the final worker read",
+  (change) =>
+    withFixture(async (f) => {
+      const read = sharingStore.readSessionMembersInWorker;
+      let intercepted = false;
+      vi.spyOn(sharingStore, "readSessionMembersInWorker").mockImplementation(async (...args) => {
+        const snapshot = await read(...args);
+        if (snapshot.entry?.publicShare) {
+          intercepted = true;
+          if (change === "revocation") {
+            f.client.invalidated = true;
+          } else {
+            await upsertSessionEntryCore(f.scope, { sessionId: "replacement-session" });
+          }
+        }
+        return snapshot;
+      });
+      const respond = vi.fn<RespondFn>();
+      await expect(f.call("publicShare", undefined, respond)).rejects.toThrow();
+      expect(intercepted).toBe(true);
+      expect(respond).not.toHaveBeenCalled();
+    }),
+);
+
+for (const path of ["cached", "worker"] as const) {
+  it.each(["control", "caller", "delete", "replace", "invalidate", "revoke", "rotate"] as const)(
+    `${path} publication window %s`,
+    (mode) =>
+      withFixture(async (f) => {
+        const notify = vi.spyOn(publication, "notifyPublicSessionPublished");
+        const real = authoritative.readSessionEntryReadOnlyInWorker;
+        const retained = facts.readSessionEntryWithRetainedFacts;
+        const mutation = lifecycle.runSessionMutation;
+        let phase = 0,
+          active = false,
+          fetched = false;
+        vi.spyOn(lifecycle, "runSessionMutation").mockImplementation(async (params) => {
+          if (params.diagnosticLabel === "sharing") {
+            phase++;
+          }
+          return mutation(params);
+        });
+        let hits = 0,
+          verified = false,
+          pending = false;
+        const respond = vi.fn<RespondFn>();
+        vi.spyOn(authoritative, "readSessionEntryReadOnlyInWorker").mockImplementation(
+          async (...args) => {
+            if (phase !== 2 || args[0].sessionKey !== f.scope.sessionKey || !args[1]) {
+              return real(...args);
+            }
+            active = true;
+            try {
+              return await real(...args);
+            } finally {
+              active = false;
+            }
+          },
+        );
+        vi.spyOn(facts, "readSessionEntryWithRetainedFacts").mockImplementation(
+          async (db, scope, read) => {
+            if (!active || scope.sessionKey !== f.scope.sessionKey) {
+              return retained(db, scope, read);
+            }
+            let called = false;
+            const fetchEntry = () => {
+              called = true;
+              return read();
+            };
+            const result =
+              path === "worker" ? await fetchEntry() : await retained(db, scope, fetchEntry);
+            const snapshot = result.ok ? result.value : undefined;
+            const grant = validGrant(snapshot);
+            if (!snapshot || !grant) {
+              return result;
+            }
+            fetched = called;
+            hits++;
+            pending =
+              respond.mock.calls.length === 0 &&
+              snapshot.sessionId === f.sessionId &&
+              !f.client.invalidated;
+            if (mode === "caller") {
+              f.client.invalidated = true;
+            }
+            if (mode === "delete") {
+              runOpenClawAgentWriteTransaction(
+                (writer) => deleteSessionEntryRows(writer, f.scope.sessionKey),
+                f.scope,
+              );
+            }
+            if (mode === "replace") {
+              await upsertSessionEntryCore(f.scope, { sessionId: "synthetic-replacement" });
+            }
+            if (mode === "invalidate") {
+              await upsertSessionEntryCore(f.scope, { publicShare: { ...grant, createdAt: -1 } });
+            }
+            if (mode === "revoke") {
+              await upsertSessionEntryCore(f.scope, { publicShare: undefined });
+            }
+            if (mode === "rotate") {
+              await upsertSessionEntryCore(f.scope, {
+                publicShare: publication.prepareSessionPublicShareGrant(
+                  Object.assign({}, snapshot, { publicShare: undefined }),
+                  f.scope.sessionKey,
+                ),
+              });
+            }
+            const live = loadSessionEntry(f.scope),
+              current = validGrant(live);
+            verified =
+              mode === "delete"
+                ? !live
+                : mode === "replace"
+                  ? live?.sessionId === "synthetic-replacement" && !current
+                  : live?.sessionId === f.sessionId &&
+                    (mode === "rotate"
+                      ? current !== undefined && current.id !== grant.id
+                      : mode === "revoke" || mode === "invalidate"
+                        ? !current
+                        : current?.id === grant.id &&
+                          Boolean(f.client.invalidated) === (mode === "caller"));
+            return result;
+          },
+        );
+        const rejected = await f.call("publicShare", undefined, respond).then(
+          () => false,
+          () => true,
+        );
+        const response = respond.mock.calls[0];
+        const payload = response?.[1];
+        const issued =
+          isRecord(payload) && isRecord(payload.publicShare) && Boolean(payload.publicShare.token);
+        expect(fetched).toBe(path === "worker");
+        expect(notify).toHaveBeenCalledTimes(mode === "control" ? 1 : 0);
+        expect([hits, pending, verified]).toEqual([1, true, true]);
+        expect([rejected, respond.mock.calls.length, Boolean(response?.[0]), issued]).toEqual(
+          mode === "control" ? [false, 1, true, true] : [true, 0, false, false],
+        );
+      }),
+  );
+}

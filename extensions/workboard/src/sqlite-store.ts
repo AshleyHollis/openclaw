@@ -36,7 +36,6 @@ type WorkboardSqliteStores = WorkboardPersistence & {
 export function createWorkboardSqliteStores(options: {
   dbPath?: string;
   workerModuleUrl: URL;
-  /** Schema discovery must not allocate a durable store before a tool executes. */
   lazy?: boolean;
 }): WorkboardSqliteStores {
   const databasePath = path.resolve(
@@ -97,7 +96,6 @@ export function createWorkboardSqliteStores(options: {
         databasePath,
       ),
     );
-    // A rejected comparison has accepted no mutation; a retry still needs authority.
     if (authority && result !== false && result !== "conflict" && result !== "owner_busy") {
       authority.assertCurrent = undefined;
     }
@@ -115,7 +113,7 @@ export function createWorkboardSqliteStores(options: {
       authority.assertCurrent();
     };
     assertCurrent();
-    if (await selectedDatabase) {
+    if (selectedDatabase) {
       throw new Error("Workboard transcript source publication requires a SQLite destination.");
     }
     await (worker ??= openWorker());

@@ -7,17 +7,21 @@ import type { PluginRegistry } from "../plugins/registry-types.js";
 import { parseAgentSessionKey, isIncognitoSessionKey } from "../routing/session-key.js";
 import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
+import {
+  intersectOperatorScopes,
+  operatorScopeSatisfied,
+} from "../shared/operator-scope-compat.js";
 import { prepareUserProfileRoleAuthority } from "../state/user-channel-identity-operations.js";
 import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import type { GatewayMethodOwner, GatewayMethodSessionAccess } from "./methods/descriptor.js";
 import { operatorRefusalText } from "./operator-refusal.js";
 import {
-  authorizeCurrentOperatorRoleScopes,
   onOperatorRolePolicyChanged,
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicy,
 } from "./operator-role-policy.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { captureGatewayOperatorContinuation } from "./operator-run-recovery.js";
 import { readPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
@@ -40,13 +44,9 @@ export type GatewaySessionAccessAuthority = {
     lifecycleRevision?: string;
   }>;
   readonly sandboxRequired: boolean;
-  /** Invocation guard, including the admitted model turn when applicable. */
   assertCurrent: () => void;
-  /** Retain original actor, grant, sharing and tool policy for a viewer or accepted operation. */
   retain: () => RetainedGatewaySessionAccess;
-  /** Session resource lifetime only. Revoking one collaborator must not destroy shared state. */
   retainSession: () => RetainedGatewaySessionAccess;
-  /** Router-owned preparation hold; each service borrow has its own release. */
   release: () => void;
 };
 
@@ -73,7 +73,6 @@ export class SessionAccessPreparationPendingError extends SessionMutationAuthori
   }
 }
 
-/** Prepare session/profile facts through resident owners; retain the original source authority. */
 export async function prepareGatewaySessionAccessAuthority(request: {
   policy: GatewayMethodSessionAccess;
   methodOwner?: GatewayMethodOwner;
@@ -95,7 +94,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   assertPreparationSourceCurrent?.();
   const pluginId = params.methodOwner?.kind === "plugin" ? params.methodOwner.pluginId : undefined;
   const requiredToolName = params.policy.requiredTool?.trim();
-  // Only the selected method's registered owner can supply plugin policy aliases.
   const toolMeta =
     pluginId &&
     requiredToolName &&
@@ -118,8 +116,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   ) {
     denied("This operation requires a full, non-incognito sessionKey and its matching agentId.");
   }
-  // Capture ingress facts before preparation yields. A newly selected profile or renewed grant
-  // cannot authorize an invocation admitted under a different source.
   const client = params.client;
   const initialActor = resolveGatewayOperatorRoleActor(client);
   const actor = initialActor ? { ...initialActor } : undefined;
@@ -218,13 +214,30 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       denied();
     }
   };
-  const captured = await prepareGatewayOperatorRunAuthority({
+  const reading = params.policy.mode === "read";
+  const admission = {
+    agentId: parsed.agentId,
     client,
     context: params.context,
     hasCurrentClientAuthority: params.hasCurrentClientAuthority,
     sourceAuthority: originalGrant ?? null,
-  });
+  };
+  const captured = await prepareGatewayOperatorRunAuthority(admission);
+  let continuation: typeof captured;
+  const releaseAdmissions = () => {
+    try {
+      continuation?.release();
+    } finally {
+      captured?.release();
+    }
+  };
   try {
+    if (reading && originalRun) {
+      continuation = await captureGatewayOperatorContinuation(admission);
+      if (!continuation) {
+        denied();
+      }
+    }
     assertIngress();
     const profile = profileId ? await prepareUserProfileRoleAuthority(profileId) : undefined;
     assertIngress();
@@ -255,19 +268,16 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     }
     const policyClient: GatewayClient = {
       ...client,
-      connect: { ...client.connect, scopes: originalScopes },
+      connect: {
+        ...client.connect,
+        scopes: reading && captured ? [...captured.authority.scopes] : originalScopes,
+      },
       internal: {
         ...client.internal,
         operatorRoleActor: actor,
         ...(captured ? { operatorRunAuthority: captured.authority } : {}),
       },
     };
-    const currentReadClient = {
-      ...policyClient,
-      internal: { ...policyClient.internal, operatorRunAuthority: undefined },
-    };
-    const getReadConfig =
-      params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
     const resolveToolPolicy = (current: typeof original) =>
       params.policy.requiredTool
         ? resolveSessionResourceToolPolicy({
@@ -280,12 +290,32 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           })
         : undefined;
     const toolPolicy = resolveToolPolicy(original);
-    const currentRole = () =>
+    const currentRole = (subject = policyClient, cfg = params.context.getRuntimeConfig()) =>
       actor?.kind === "system" || profileId === GATEWAY_OWNER_PROFILE_ID
         ? undefined
-        : resolveOperatorRolePolicy(policyClient, params.context.getRuntimeConfig());
+        : resolveOperatorRolePolicy(subject, cfg);
+    const readClient: GatewayClient | undefined = continuation && {
+      ...policyClient,
+      connect: { ...policyClient.connect, scopes: [...continuation.authority.scopes] },
+      internal: { ...policyClient.internal, operatorRunAuthority: continuation.authority },
+    };
+    // The admitted run keeps its original role. Recheck the prepared reader against
+    // committed policy as an additional ceiling, never as a replacement grant.
+    const committedReader: GatewayClient | undefined =
+      reading && profile && actor?.kind === "operator"
+        ? {
+            ...policyClient,
+            preparedSessionProfile: {
+              ...profile,
+              aliases: new Set([profile.profileId, ...profile.aliases]),
+            },
+            internal: { ...policyClient.internal, operatorRunAuthority: undefined },
+          }
+        : undefined;
     const sandboxRequired =
-      currentRole()?.sandbox === "required" || toolPolicy?.sandboxRequired === true;
+      currentRole()?.sandbox === "required" ||
+      (readClient !== undefined && currentRole(readClient)?.sandbox === "required") ||
+      toolPolicy?.sandboxRequired === true;
     let sessionRetired = false;
     let actorRetired = false;
     let invocationClosed = false;
@@ -335,39 +365,57 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ) {
           denied(operatorRefusalText("tool-policy-denies", "run this operation"));
         }
-        const sharing = prepareSessionSharing(
-          { cfg: params.context.getRuntimeConfig(), client: policyClient },
-          {
-            aliases: new Set(profile?.aliases ?? []),
-            sessionCap: role?.sessions.others,
-            policy: role,
-            memberAccess: (row, identity) =>
-              projection.memberAccess(row.storePath, row.storeKey, identity),
-            isMember: (row, identity) =>
-              projection.hasMembership(row.storePath, row.storeKey, identity),
-          },
-        );
-        if (params.policy.mode === "read") {
-          const cfg = getReadConfig();
-          const liveRole = resolveOperatorRolePolicy(currentReadClient, cfg);
+        const sharingFor = (
+          subject: GatewayClient,
+          policy: typeof role,
+          cfg = params.context.getRuntimeConfig(),
+        ) =>
+          prepareSessionSharing(
+            { cfg, client: subject },
+            {
+              aliases: new Set(profile?.aliases ?? []),
+              sessionCap: policy?.sessions.others,
+              policy,
+              memberAccess: (row, identity) =>
+                projection.memberAccess(row.storePath, row.storeKey, identity),
+              isMember: (row, identity) =>
+                projection.hasMembership(row.storePath, row.storeKey, identity),
+            },
+          );
+        const sharing = sharingFor(policyClient, role);
+        if (reading) {
+          originalRun?.signal?.throwIfAborted();
+          captured?.authority.signal?.throwIfAborted();
+          continuation?.authority.signal?.throwIfAborted();
+          const scope = "operator.sessions.read";
+          const checkReader = (subject: GatewayClient, cfg = params.context.getRuntimeConfig()) => {
+            const policy = currentRole(subject, cfg);
+            const granted = subject.connect.scopes ?? [];
+            const scopes = policy ? intersectOperatorScopes(granted, policy.scopes) : granted;
+            const narrowed = { ...subject, connect: { ...subject.connect, scopes } };
+            if (
+              !operatorScopeSatisfied(scope, scopes) ||
+              (policy && policy.agents !== "*" && !policy.agents.includes(target.agentId)) ||
+              (policy?.sandbox === "required" && !sandboxRequired) ||
+              !sharingFor(narrowed, policy, cfg).canReadTarget(current)
+            ) {
+              denied();
+            }
+          };
           if (
-            authorizeCurrentOperatorRoleScopes(currentReadClient, cfg) ||
-            (liveRole && liveRole.agents !== "*" && !liveRole.agents.includes(target.agentId)) ||
-            !sharing.canReadTarget(current) ||
-            !prepareSessionSharing(
-              { cfg, client: currentReadClient },
-              {
-                aliases: new Set(profile?.aliases ?? []),
-                sessionCap: liveRole?.sessions.others,
-                policy: liveRole,
-                memberAccess: (row, identity) =>
-                  projection.memberAccess(row.storePath, row.storeKey, identity),
-                isMember: (row, identity) =>
-                  projection.hasMembership(row.storePath, row.storeKey, identity),
-              },
-            ).canReadTarget(current)
+            !operatorScopeSatisfied(scope, captured?.authority.scopes ?? originalScopes) ||
+            !sharing.canReadTarget(current)
           ) {
             denied();
+          }
+          if (readClient) {
+            checkReader(readClient);
+          }
+          if (committedReader) {
+            checkReader(
+              committedReader,
+              params.context.getCommittedRuntimeConfig?.() ?? params.context.getRuntimeConfig(),
+            );
           }
           return;
         }
@@ -387,7 +435,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         if (error instanceof SessionAccessPreparationPendingError) {
           throw error;
         }
-        // Restoring membership, role or an invitation later must not revive an old capture.
         actorRetired = true;
         throw error;
       }
@@ -409,6 +456,17 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       const releaseSource = sessionOnly ? undefined : captured?.authority.retain?.();
       const controller = new AbortController();
       const releases: Array<() => void> = [];
+      if (!sessionOnly) {
+        try {
+          const releaseContinuation = continuation?.authority.retain?.();
+          if (releaseContinuation) {
+            releases.push(releaseContinuation);
+          }
+        } catch (error) {
+          releaseSource?.();
+          throw error;
+        }
+      }
       let released = false;
       let preparing = false;
       const release = () => {
@@ -432,16 +490,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           if (error instanceof SessionAccessPreparationPendingError) {
             if (!preparing) {
               preparing = true;
-              // Use the projection's existing preparation owner. Failure stays fenced until
-              // a later publication/request retries; it must not create a refresh loop.
               void Promise.resolve()
                 .then(async () => {
                   if (released) {
                     return;
                   }
                   await projection.prepareMembership();
-                  // A publication can invalidate facts between promise settlement and
-                  // this continuation. Let that fresh pending state schedule its successor.
                   preparing = false;
                   if (!released) {
                     check();
@@ -472,8 +526,15 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       );
       if (!sessionOnly) {
         releases.push(onUserProfilesChanged(check), onOperatorRolePolicyChanged(check));
-        const sourceSignal = originalGrant?.signal ?? captured?.authority.signal;
-        if (sourceSignal) {
+        for (const sourceSignal of new Set([
+          originalGrant?.signal,
+          captured?.authority.signal,
+          originalRun?.signal,
+          continuation?.authority.signal,
+        ])) {
+          if (!sourceSignal) {
+            continue;
+          }
           sourceSignal.addEventListener("abort", check, { once: true });
           releases.push(() => sourceSignal.removeEventListener("abort", check));
         }
@@ -489,7 +550,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       };
     };
     assertPreparationCurrent();
-    // Services receive invocation-bound authority; only the router retains the pure preflight.
     return {
       assertPreparationCurrent,
       authority: {
@@ -500,12 +560,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         retainSession: () => retain(true),
         release: () => {
           invocationClosed = true;
-          captured?.release();
+          releaseAdmissions();
         },
       },
     };
   } catch (error) {
-    captured?.release();
+    releaseAdmissions();
     throw error;
   }
 }

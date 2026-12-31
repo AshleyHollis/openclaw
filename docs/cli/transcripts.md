@@ -52,11 +52,9 @@ In the [Control UI](/web/control-ui/settings#meetings-page), open the sidebar's 
 at `/meetings`. You can pin Meetings to the sidebar; it is not pinned by default.
 Meeting notes are separate from agent chat history in **Sessions**.
 
-Meetings appear in a newest-first timeline grouped by their start date, with a
-saved summary preview for each meeting. Opening the library shows the timeline
-at full width; selecting a meeting opens its reader. The library and reader
-show loading indicators while fetching data, and stored notes render as Markdown
-even when a long meeting exceeds chat-message rendering limits.
+The full-width timeline groups meetings by start date, newest first, with saved
+summary previews. Select a meeting to open its reader. Both views show loading
+indicators. Saved notes render as Markdown even beyond chat-message limits.
 
 Search titles, session/source IDs, saved summary notes, and transcript text;
 meeting URLs are not searched. Filter by
@@ -92,6 +90,9 @@ choosing an agent filter does not grant archive access. Capture configuration
 requires `operator.admin`.
 
 ## Commands
+
+For `path`, choose at most one of `--dir`, `--metadata`, or `--transcript`.
+Combining them exits with status `1` without exporting files.
 
 ```bash
 openclaw transcripts list
@@ -151,6 +152,18 @@ summary path.
 ```
 
 The selector is the safest value to pass back to `show` or `path`.
+
+## Tool parameters
+
+The `transcripts` tool rejects unknown parameters. Only `action` is required.
+
+| Parameter                                                                | Used by                     | Notes                                        |
+| ------------------------------------------------------------------------ | --------------------------- | -------------------------------------------- |
+| `title`, `providerId`, `accountId`, `guildId`, `channelId`, `meetingUrl` | `start`, `import`           | `providerId` defaults to `manual-transcript` |
+| `sessionId`                                                              | `start`, `import`           | Optional fixed ID                            |
+| `transcript`, `speakerLabel`                                             | `import`                    | `transcript` is required                     |
+| `selector` or `sessionId`                                                | `stop`, `summarize`, `show` | Never both; prefer `selector`                |
+| `limit`, `offset`                                                        | `list`                      | `limit` 1-50, default 20                     |
 
 ## Tool selectors
 

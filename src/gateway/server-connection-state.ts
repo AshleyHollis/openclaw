@@ -4,9 +4,9 @@ import {
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
-// This state is transport-fed but can be constructed without HTTP or WebSocket servers.
 import { createChannelNotificationDestination } from "./channel-notification-destination.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { createIosCompletionDestination } from "./ios-completion-push.js";
 import { createMentionInbox } from "./mention-inbox.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
 import { createNotificationSummarizer } from "./notification-summary.js";
@@ -33,7 +33,6 @@ import type { SessionRowProjection } from "./session-row-projection.js";
 import { canReceiveSessionEvent } from "./session-sharing.js";
 import type { SessionViewerPresenceDeclarations } from "./session-viewer-presence.js";
 
-/** Creates transport-independent connection, subscription, and run state. */
 export function createGatewayConnectionState(params: {
   scheduler: GatewayScheduler;
   bootId: string;
@@ -73,8 +72,6 @@ export function createGatewayConnectionState(params: {
       connectionRows.get(client)?.forget(key, histories);
     }
   };
-  // RPCs survive ordinary disconnects, so connection-owned projections still
-  // validate the live transport before publishing into a retired connection.
   const isConnectionActive = (connId: string, expectedClient?: GatewayClient) => {
     const client = clients.getByConnectionId(connId);
     return Boolean(
@@ -109,7 +106,6 @@ export function createGatewayConnectionState(params: {
       }
     }
   });
-  // Lifecycle owns viewer declarations; agent-finished pushes fail open until it attaches them.
   let sessionViewers: SessionViewerPresenceDeclarations | undefined;
   const isSessionViewedByProfile = (profileId: string, sessionKey: string) =>
     sessionViewers?.isViewedByProfile(profileId, sessionKey) === true;
@@ -120,6 +116,10 @@ export function createGatewayConnectionState(params: {
         isViewedByProfile: isSessionViewedByProfile,
         getSessionRowProjection: () => sessionRowProjection,
       }),
+      createIosCompletionDestination(
+        loadRuntimeConfig,
+        (deviceId, sessionKey) => sessionViewers?.isViewedOnDevice(deviceId, sessionKey) === true,
+      ),
       createWebPushNotificationDestination(
         loadRuntimeConfig,
         {
@@ -134,6 +134,12 @@ export function createGatewayConnectionState(params: {
   const canReceiveProjectedSessionEvent: NonNullable<
     Parameters<typeof createGatewayBroadcaster>[0]["canReceiveSessionEvent"]
   > = (client, sessionKeys, agentId, event, payload) => {
+    if (
+      event === "chat.send_timing" &&
+      !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.CHAT_SEND_TIMING)
+    ) {
+      return false;
+    }
     try {
       const projection = sessionRowProjection;
       if (!projection) {
@@ -181,38 +187,36 @@ export function createGatewayConnectionState(params: {
       if (!projection) {
         return undefined;
       }
-      return (eventScope.prepareSessionProjection ?? prepareSessionEventProjection(projection))(
-        event,
-        payload,
-        eventScope,
-        {
-          isCurrentProjection: (owner) => owner === sessionRowProjection,
-          resolveAgentScope: (key, agentId) =>
-            resolveSessionEventAgentScope(loadRuntimeConfig(), key, agentId),
-          forgetAncestors: (key) => {
-            if (key !== undefined) {
-              forgetAncestor(key);
-            } else {
-              clearAncestors();
-            }
-          },
-          references: (client) => {
-            let references = connectionRows.get(client);
-            if (!references) {
-              references = new ConnectionSessionRows();
-              connectionRows.set(client, references);
-            }
-            return references;
-          },
-          createRunProjector: () =>
-            createVisibleActiveSessionRunProjector(
-              projection.state.rowContext.projectedAgentRuns,
-              undefined,
-              params.resolveGatewayContext,
-              projection.physicalPaths,
-            ),
+      return (
+        eventScope.prepareSessionProjection ??
+        prepareSessionEventProjection(projection, undefined, { reuseEnvelope: true })
+      )(event, payload, eventScope, {
+        isCurrentProjection: (owner) => owner === sessionRowProjection,
+        resolveAgentScope: (key, agentId) =>
+          resolveSessionEventAgentScope(loadRuntimeConfig(), key, agentId),
+        forgetAncestors: (key) => {
+          if (key !== undefined) {
+            forgetAncestor(key);
+          } else {
+            clearAncestors();
+          }
         },
-      );
+        references: (client) => {
+          let references = connectionRows.get(client);
+          if (!references) {
+            references = new ConnectionSessionRows();
+            connectionRows.set(client, references);
+          }
+          return references;
+        },
+        createRunProjector: () =>
+          createVisibleActiveSessionRunProjector(
+            projection.state.rowContext.projectedAgentRuns,
+            undefined,
+            params.resolveGatewayContext,
+            projection.physicalPaths,
+          ),
+      });
     },
     onBroadcast: (event, payload, opts) =>
       notifications.handleEvent(
@@ -224,6 +228,7 @@ export function createGatewayConnectionState(params: {
               sessionKeys: opts.sessionKeys,
               notificationRun: opts.notificationRun,
               questionPending: opts.questionPending,
+              ordinaryQuestionNotice: opts.ordinaryQuestionNotice,
             }
           : undefined,
       ),
@@ -233,7 +238,6 @@ export function createGatewayConnectionState(params: {
     gatewayInstanceId: params.bootId,
     getRuntimeConfig: loadRuntimeConfig,
     *getClients() {
-      // Draining connections remain registered, but no longer count as online recipients.
       for (const client of clients) {
         if (
           !client.invalidated &&
@@ -245,7 +249,6 @@ export function createGatewayConnectionState(params: {
       }
     },
     broadcastToConnIds: gatewayBroadcaster.broadcastToConnIds,
-    // Targeted websocket invalidations do not enter the global Web Push event hook.
     onMentionCreated: notifications.deliverMention,
   });
   const agentRunSeq = new Map<string, number>();
@@ -323,8 +326,8 @@ export function createGatewayConnectionState(params: {
       }
       return undefined;
     },
-    /** Hands an intent produced outside the broadcast path to every notification destination. */
     deliverNotification: notifications.deliver,
+    deliverConfirmedNotification: notifications.deliverConfirmed,
     isSessionViewedByProfile,
     forgetConnectionAncestors,
     connectionWork: new GatewayConnectionWork(),

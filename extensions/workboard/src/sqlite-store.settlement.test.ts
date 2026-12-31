@@ -7,7 +7,6 @@ import { createWorkboardSqliteKernel } from "./sqlite-store-kernel.js";
 import { createSqliteWorkerBackend } from "./sqlite-store.worker.js";
 
 const captured = vi.hoisted(() => ({ databases: [] as DatabaseSync[] }));
-// Keep real schema setup, queries, rollback, and close while retaining the native handle.
 vi.mock("openclaw/plugin-sdk/sqlite-worker-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/sqlite-worker-runtime")>();
   return {
@@ -57,6 +56,73 @@ it("checks native transaction settlement and closed state in the kernel", () => 
   expect(() => kernel.assertSettled()).toThrow("Workboard database is closed");
 });
 
+it("rolls back source links and the creation receipt together if commit authority is lost", () => {
+  const kernel = createWorkboardSqliteKernel(databasePath());
+  closers.push(kernel.close);
+  const parent = {
+    title: "Fictional parent",
+    status: "done" as const,
+    priority: "normal" as const,
+    labels: [],
+    position: 0,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const parents = ["first", "second"].map((id) => ({ id, updatedAt: parent.updatedAt }));
+  for (const { id } of parents) {
+    kernel.cards.register(id, { version: 1, card: { ...parent, id } });
+  }
+  const child = {
+    ...parent,
+    id: "child",
+    title: "Fictional child",
+    status: "todo" as const,
+    metadata: { automation: { idempotencyKey: "fictional-create" } },
+  };
+  const input = {
+    value: { version: 1 as const, card: child },
+    parents,
+    intent: "fictional intent",
+  };
+  const write = () => kernel.registerSource(input);
+  expect(() =>
+    kernel.withWriteTransaction(write, {
+      withCommit() {
+        expect(kernel.cards.lookup(child.id)?.card.metadata?.links).toHaveLength(2);
+        for (const { id } of parents) {
+          expect(kernel.cards.lookup(id)?.card.metadata?.links).toHaveLength(1);
+        }
+        throw new Error("Fictional authority retired");
+      },
+    }),
+  ).toThrow("Fictional authority retired");
+  kernel.assertSettled();
+  expect(kernel.cards.lookup(child.id)).toBeUndefined();
+  for (const { id } of parents) {
+    expect(kernel.cards.lookup(id)?.card).toMatchObject({ updatedAt: 2 });
+    expect(kernel.cards.lookup(id)?.card.metadata?.links ?? []).toEqual([]);
+  }
+  expect(() =>
+    kernel.registerSource({
+      ...input,
+      parents: [{ id: "second", updatedAt: 1 }],
+    }),
+  ).toThrow("Parent changed");
+  const created = write();
+  expect(created.inserted).toBe(true);
+  expect(created.card.status).toBe("ready");
+  expect(created.card.metadata?.links?.map((link) => link.targetCardId)).toEqual([
+    "first",
+    "second",
+  ]);
+  expect(write()).toMatchObject({ inserted: false, card: { id: child.id } });
+  for (const { id } of parents) {
+    expect(kernel.cards.lookup(id)?.card.metadata?.links).toEqual([
+      expect.objectContaining({ type: "child", targetCardId: child.id }),
+    ]);
+  }
+});
+
 it("keeps the owner usable after an operation failure rolls back", () => {
   const backend = openBackend();
   const register = (createdAt: number) =>
@@ -66,7 +132,6 @@ it("keeps the owner usable after an operation failure rolls back", () => {
         args: ["board", { version: 1, board: { id: "board", createdAt, updatedAt: 1 } }],
       },
     });
-  // STRICT integer storage rejects this value after the transaction has started.
   expect(register(0.5)).toMatchObject({ ok: false });
   expect(() => backend.assertSettled!()).not.toThrow();
   expect(register(1)).toEqual({ ok: true, value: undefined });

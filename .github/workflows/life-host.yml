@@ -1,0 +1,144 @@
+name: Life host comparison
+
+# Run alongside CI until coverage and timings have been verified.
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: life-host-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    if: github.repository == 'AshleyHollis/openclaw'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [contracts, authority, persistence, ui]
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ matrix.check == 'contracts' && github.event.pull_request.number == 113 && 2 || 1 }}
+      - name: Check Windows media proof inputs for Life releases
+        if: >-
+          matrix.check == 'contracts' && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          startsWith(github.head_ref, 'release/life-')
+        run: |
+          python3 -B downstream/scripts/test_media_case.py
+          python3 -B downstream/scripts/check_media_case.py
+      - uses: ./.github/actions/setup-node-env
+        id: setup
+        with:
+          cache-mode: "off"
+          install-bun: "false"
+      - name: Production types and plugin boundaries
+        if: matrix.check == 'contracts'
+        run: |
+          pnpm tsgo:prod
+          pnpm lint:kysely
+          pnpm lint:extensions:no-src-outside-plugin-sdk
+          pnpm lint:extensions:no-relative-outside-package
+          pnpm lint:extensions:no-normalization-core-bypass
+      - name: Check PR wrapper import closure
+        if: matrix.check == 'contracts'
+        run: node scripts/run-vitest.mjs --maxWorkers=1 test/scripts/eager-import-closure.test.ts
+      # Keep the merge checks above; only #113 has approval for this public build.
+      - name: Build and verify the Life PR head
+        if: >-
+          matrix.check == 'contracts' && github.event_name == 'pull_request' &&
+          github.event.pull_request.number == 113 && github.run_attempt == '1' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.repository.visibility == 'public' && runner.environment == 'github-hosted'
+        shell: bash
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          NODE_OPTIONS: --max-old-space-size=8192
+          OPENCLAW_BUILD_CACHE: "0"
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^2)" = "$PR_HEAD"
+          git diff --quiet HEAD "$PR_HEAD" --
+          git switch --detach "$PR_HEAD"
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+          git diff --quiet HEAD --
+          pnpm build:ci-artifacts
+          test "$(node -p 'require("./dist/build-info.json").commit')" = "$PR_HEAD"
+          echo "Verified Life build: $PR_HEAD"
+      - name: Session visibility and publication
+        if: matrix.check == 'authority'
+        run: |
+          node scripts/run-vitest.mjs --maxWorkers=2 \
+            src/gateway/session-access-authority.test.ts \
+            src/gateway/server.guest-session-access.test.ts \
+            src/gateway/server-plugin-rpc-authority.test.ts \
+            src/gateway/server-plugin-in-process-dispatch.scopes.test.ts \
+            src/gateway/server-methods/sessions-sharing.patch-worker.test.ts \
+            src/gateway/server-methods/sessions-public-share.test.ts \
+            src/gateway/server-methods.workboard-source-handoff.test.ts
+      - name: Storage, media custody and review rollback
+        if: matrix.check == 'persistence'
+        run: |
+          node scripts/run-vitest.mjs --maxWorkers=2 \
+            src/config/sessions/session-accessor.sqlite-archive.worker.test.ts \
+            src/infra/filesystem-identity.test.ts \
+            src/infra/sqlite-coordinator.test.ts \
+            src/media/store.read-scope.test.ts \
+            src/media/inbound-original-custody.test.ts \
+            extensions/workboard/src/result-review.test.ts \
+            extensions/workboard/src/sqlite-result-review.test.ts \
+            test/extension-test-boundary.test.ts
+      - name: Enforce release asset budgets
+        if: matrix.check == 'ui'
+        env:
+          OPENCLAW_CONTROL_UI_RELEASE_BUILD: "1"
+          OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS: "1"
+        run: pnpm ui:build
+      - name: Check Workboard card views
+        if: ${{ !cancelled() && matrix.check == 'ui' && steps.setup.outcome == 'success' }}
+        run: |
+          pnpm --filter @openclaw/gateway-protocol build
+          pnpm exec oxlint --type-aware --threads=1 --tsconfig extensions/tsconfig.json extensions/workboard/browser/pages/workboard/view-card-*.tsx
+
+  media-case-alias:
+    # Linux skips these three assertions on case-sensitive volumes.
+    if: github.repository == 'AshleyHollis/openclaw' && github.event_name == 'workflow_dispatch'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: "off"
+          install-bun: "false"
+      - name: Require real case-alias delete and collision checks
+        shell: bash
+        env:
+          OPENCLAW_VITEST_RUNTIME: node
+        run: |
+          set -euo pipefail
+          node scripts/run-vitest.mjs src/media/inbound-original-custody.test.ts \
+            -t case-alias --maxWorkers=1 --reporter=json --outputFile="$RUNNER_TEMP/custody.json"
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          import { join } from "node:path";
+          const report = JSON.parse(readFileSync(join(process.env.RUNNER_TEMP, "custody.json"), "utf8"));
+          const results = report.testResults.flatMap((suite) => suite.assertionResults);
+          for (const kind of ["delete", "buffer", "stream"]) {
+            const name = "case-alias " + kind;
+            assert(results.some((test) => test.title.includes(name + " ") && test.status === "passed"), name + " did not pass");
+            console.log(name + " passed");
+          }
+          NODE

@@ -13,6 +13,7 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { getGatewayRequestAuthorityV1 } from "../plugin-sdk/gateway-request-authority.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
@@ -34,9 +35,15 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createPluginGatewayMethodDescriptor } from "./methods/descriptor.js";
 import { createGatewayMethodRegistry } from "./methods/registry.js";
+import {
+  invalidateOperatorRolePolicy,
+  publishOperatorRoleConfigChange,
+} from "./operator-role-policy.js";
+import * as recovery from "./operator-run-recovery.js";
 import { runWithPluginSessionWorkAuthority } from "./plugin-session-work-authority.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { createRequestGate } from "./server-methods.request-gate.test-support.js";
+import { emitSessionsChanged } from "./server-methods/session-change-event.js";
 import type {
   GatewayClient,
   GatewayRequestContext,
@@ -66,7 +73,8 @@ vi.mock("../agents/tools/gateway-caller-context.js", async (original) => ({
   ...(await original<typeof import("../agents/tools/gateway-caller-context.js")>()),
   getGatewayToolCallerIdentity: () => mocks.ambient,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: () => {
     if (!mocks.toolAllowed) {
       throw new Error("tool denied");
@@ -536,7 +544,7 @@ describe("session resource admission", () => {
     await withPluginGatewayRequestAuthority(
       { client: test.client, context: test.context, isWebchatConnect: () => false },
       async () => {
-        const authority = expectDefined(getGatewayRequestAuthorityV1());
+        const authority = expectDefined(getGatewayRequestAuthorityV1(), "request authority");
         const target = { sessionKey: key, sessionId: "session-1" };
         const use = vi.fn();
         await expect(
@@ -551,7 +559,7 @@ describe("session resource admission", () => {
         await authority.withSessionManagement!(target, async (assertCurrent) => {
           assertCurrent();
           await Promise.resolve();
-          test.setVisibility("private");
+          test.setVisibility("draft");
           expect(assertCurrent).toThrow();
         });
       },
@@ -587,7 +595,6 @@ describe("session resource admission", () => {
           committed = structuredClone(loadSessionEntryReadOnly(scope));
           await projection.prepareMembership();
           using gate = createRequestGate();
-          // The canonical writer owns this awaited updater and checks authority before SQL commit.
           const pending = patchSessionEntryCore(
             scope,
             async () => {
@@ -648,8 +655,6 @@ describe("session resource admission", () => {
       await projection.ensureMaterialized();
       await projection.prepareMembership();
       expectCurrent(resource, viewer);
-      // Config publication invalidates topology synchronously, before its existing
-      // background drain can publish unchanged session facts.
       setRuntimeConfigSnapshot(test.context.getRuntimeConfig());
       expect(() => resource.assertCurrent()).toThrow("refreshing");
       expect(resource.signal.aborted).toBe(false);
@@ -714,8 +719,6 @@ describe("session resource admission", () => {
     expect(prepare).toHaveBeenCalledOnce();
     state.mockReturnValue(readyState);
     first.resolve();
-    // Publish a second change after preparation resolves but before its awaiting
-    // resource owner resumes. The successor has authoritative deletion facts.
     state.mockReturnValue({ status: "pending" });
     sessionChanges.emit({ all: true, scope: "stores" });
     await setImmediate();
@@ -777,4 +780,141 @@ describe("session resource admission", () => {
     mocks.ambient = { sessionKey: "agent:main:other", agentId: "main", assertToolAllowed: vi.fn() };
     await expect(test.prepare()).rejects.toThrow("Session access changed");
   });
+});
+
+async function prepareRead(test: Fixture) {
+  const { authority } = await prepareGatewaySessionAccessAuthority({
+    client: test.client,
+    context: test.context,
+    ownSessionOnly: false,
+    requestParams: { sessionKey: key },
+    policy: { mode: "read" },
+  });
+  return hold(authority);
+}
+
+function readerFixture() {
+  const test = fixture(["operator.sessions.read"]);
+  const viewerRole: GatewayOperatorRoleDefinition = {
+    agents: "*",
+    scopes: ["operator.sessions.read"],
+    sessions: { others: "view" },
+  };
+  const other: GatewayOperatorRoleDefinition = {
+    agents: "*",
+    scopes: ["operator.write"],
+    sessions: { others: "write" },
+  };
+  const roles = { default: "viewer", definitions: { viewer: viewerRole, other } };
+  test.context.getCommittedRuntimeConfig = () => ({ gateway: { roles } });
+  return { test, roles };
+}
+
+it.each(["create", "sharing", "other profile", "other role", "equivalent config"])(
+  "keeps a Session read grant through an unrelated %s change",
+  async (change) => {
+    const { test, roles } = readerFixture();
+    const authority = await prepareRead(test);
+    const viewer = hold(authority.retain());
+    if (change === "other profile") {
+      invalidateOperatorRolePolicy("bob");
+    } else if (change === "other role") {
+      roles.definitions.other.sessions.others = "none";
+      publishOperatorRoleConfigChange(test.context);
+    } else if (change === "equivalent config") {
+      const reloaded = structuredClone(roles);
+      test.context.getCommittedRuntimeConfig = () => ({ gateway: { roles: reloaded } });
+      publishOperatorRoleConfigChange(test.context);
+    } else {
+      emitSessionsChanged(
+        {
+          getRuntimeConfig: test.context.getRuntimeConfig,
+          getSessionEventSubscriberConnIds: () => new Set<string>(),
+          broadcastToConnIds: vi.fn(),
+        },
+        { agentId: "main", sessionKey: "agent:main:dashboard:other", reason: change },
+      );
+    }
+    authority.assertCurrent();
+    viewer.assertCurrent();
+    expect(viewer.signal.aborted).toBe(false);
+    test.setVisibility("draft");
+    sessionChanges.emit({ agentId: "main", sessionKey: key });
+    expect(viewer.signal.aborted).toBe(true);
+    test.setVisibility("shared");
+    expect(() => authority.assertCurrent()).toThrow();
+    expect(() => viewer.assertCurrent()).toThrow();
+  },
+);
+
+it.each(["sessions", "scopes", "agents"])(
+  "retires a Session reader after an in-place reduction of their committed role: %s",
+  async (change) => {
+    const { test, roles } = readerFixture();
+    const authority = await prepareRead(test);
+    const viewer = hold(authority.retain());
+    const role = roles.definitions.viewer;
+    const previous = structuredClone(role);
+    if (change === "sessions") {
+      role.sessions.others = "none";
+    } else if (change === "scopes") {
+      role.scopes.length = 0;
+    } else {
+      role.agents = ["other"];
+    }
+    publishOperatorRoleConfigChange(test.context);
+    expect(viewer.signal.aborted).toBe(true);
+    roles.definitions.viewer = previous;
+    expect(() => authority.assertCurrent()).toThrow();
+    expect(() => viewer.assertCurrent()).toThrow();
+  },
+);
+
+it("does not preserve admin visibility when the committed role loses admin", async () => {
+  const test = fixture(["operator.admin"]);
+  const role: GatewayOperatorRoleDefinition = {
+    agents: "*",
+    scopes: ["operator.admin"],
+    sessions: { others: "view" },
+  };
+  test.context.getCommittedRuntimeConfig = () => ({
+    gateway: { roles: { default: "reader", definitions: { reader: role } } },
+  });
+  test.setVisibility("draft");
+  const authority = await prepareRead(test);
+  const viewer = hold(authority.retain());
+  role.scopes = ["operator.sessions.read"];
+  publishOperatorRoleConfigChange(test.context);
+  expect(viewer.signal.aborted).toBe(true);
+  expect(() => authority.assertCurrent()).toThrow();
+});
+
+it("keeps the original Session read ceiling when a continuation gains admin", async () => {
+  const test = fixture(["operator.admin"]);
+  const source = new AbortController();
+  const inherited = createTestOperatorAuthority({
+    profileId: "alice",
+    scopes: ["operator.sessions.read"],
+    signal: source.signal,
+  });
+  test.client.internal = { ...test.client.internal, operatorRunAuthority: inherited };
+  const continuation = createTestOperatorAuthority({
+    profileId: "alice",
+    scopes: ["operator.admin"],
+  });
+  vi.spyOn(recovery, "captureGatewayOperatorContinuation").mockResolvedValue({
+    authority: continuation,
+    release: vi.fn(),
+  });
+  const read = () => prepareRead(test);
+  test.setVisibility("draft");
+  await expect(read()).rejects.toThrow();
+  test.setVisibility("shared");
+  const authority = await read();
+  const viewer = hold(authority.retain());
+  await setImmediate();
+  viewer.assertCurrent();
+  source.abort(new Error("original read revoked"));
+  expect(viewer.signal.aborted).toBe(true);
+  expect(() => viewer.assertCurrent()).toThrow();
 });

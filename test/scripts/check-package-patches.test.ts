@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { collectPackagePatchViolations } from "../../scripts/check-package-patches.mts";
@@ -33,6 +34,112 @@ function makeRepo() {
   return dir;
 }
 
+const historyDir = "downstream/patches/2026.7.1-2";
+
+function makeHistoryRepo() {
+  const dir = makeRepo();
+  const destination = path.join(dir, historyDir);
+  cpSync(path.resolve(import.meta.dirname, "../..", historyDir), destination, { recursive: true });
+  git(dir, ["add", historyDir]);
+  const patches = readdirSync(destination)
+    .filter((file) => file.endsWith(".patch"))
+    .toSorted()
+    .map((file) => `${historyDir}/${file}`);
+  expect(patches).toHaveLength(11);
+  return { dir, first: patches[0]!, second: patches[1]!, ...fixtureFiles(dir) };
+}
+
+it("accepts the exact downstream replay series, not new copies, edits or swapped files", () => {
+  const { dir, first, second, write, read } = makeHistoryRepo();
+  expect(collectPackagePatchViolations(dir)).toEqual([]);
+
+  const extra = `${historyDir}/0012-copy.patch`;
+  const original = read(first);
+  write(extra, original);
+  write(first, read(second));
+  write(second, `${original}\n`);
+  git(dir, ["add", historyDir]);
+  expect(collectPackagePatchViolations(dir).map((entry) => entry.file)).toEqual([
+    first,
+    second,
+    extra,
+  ]);
+});
+
+it.runIf(process.platform !== "win32")("rejects symlinks even when the bytes match", () => {
+  const { dir, first, file, write, read } = makeHistoryRepo();
+  const copy = write("copy.txt", read(first));
+  rmSync(file(first));
+  symlinkSync(copy, file(first));
+  const approved = "patches/acorn@8.19.0.patch";
+  rmSync(write(approved, ""));
+  symlinkSync(file(first), file(approved));
+  git(dir, ["add", first, approved]);
+  expect(collectPackagePatchViolations(dir).map((entry) => entry.file)).toEqual([first, approved]);
+});
+
+it("does not allow a replay patch copied over an approved dependency file", () => {
+  const { dir, first, read, write } = makeHistoryRepo();
+  const approved = "patches/acorn@8.19.0.patch";
+  write(approved, read(first));
+  writePatches(dir, "pnpm-workspace.yaml", [["acorn@8.19.0", approved]]);
+  git(dir, ["add", approved]);
+  expect(collectPackagePatchViolations(dir).map((entry) => entry.file)).toEqual([approved]);
+});
+
+it("distinguishes an approved lockfile record from a replay digest", () => {
+  const { dir, first, read, write } = makeHistoryRepo();
+  const hash = createHash("sha256").update(read(first)).digest("hex");
+  write(
+    "pnpm-lock.yaml",
+    `lockfileVersion: '9.0'
+patchedDependencies:
+  acorn@8.19.0:
+    hash: "${"a".repeat(64)}"
+    path: patches/acorn@8.19.0.patch
+  vitest@5.0.5: "${hash}"
+`,
+  );
+  expect(collectPackagePatchViolations(dir)).toEqual([
+    violation("pnpm-lock.yaml", "patchedDependency", `vitest@5.0.5 -> ${hash}`),
+  ]);
+});
+
+it("reports a missing tracked replay patch", () => {
+  const { dir, first, file } = makeHistoryRepo();
+  rmSync(file(first));
+  expect(collectPackagePatchViolations(dir).map((entry) => entry.file)).toEqual([first]);
+});
+
+it("rejects downstream files as pnpm patches even under an approved specifier", () => {
+  const { dir, first, write } = makeHistoryRepo();
+  const specifier = "acorn@8.19.0";
+  writePatches(dir, "pnpm-workspace.yaml", [[specifier, first]]);
+  writeJsonFile(path.join(dir, "package.json"), {
+    pnpm: { patchedDependencies: { [specifier]: first } },
+  });
+  write(
+    "pnpm-lock.yaml",
+    `---
+lockfileVersion: '9.0'
+patchedDependencies:
+  ${specifier}: ./${first}
+---
+lockfileVersion: '9.0'
+patchedDependencies:
+  ${specifier}:
+    hash: abc123
+    path: ${first}
+`,
+  );
+  expect(collectPackagePatchViolations(dir).map((entry) => entry.file)).toEqual([
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    "pnpm-lock.yaml",
+    "package.json",
+  ]);
+});
+
 it("allows approved pnpm patches together", () => {
   const approvedPatches = [
     ["acorn@8.19.0", "patches/acorn@8.19.0.patch"],
@@ -40,9 +147,7 @@ it("allows approved pnpm patches together", () => {
     ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
     ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
     ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
-    ["@openclaw/crabline@0.2.0", "patches/@openclaw__crabline@0.2.0.patch"],
-    ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
-    ["minizlib@3.1.0", "patches/minizlib@3.1.0.patch"],
+    ["playwright-core@1.66.0", "patches/playwright-core@1.66.0.patch"],
     ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
     ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
     ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],

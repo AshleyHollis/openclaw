@@ -380,7 +380,6 @@ describe("buildGatewayInstallPlan", () => {
     vi.clearAllMocks();
   });
 
-  // Isolate state-dir fallback from the developer's real ~/.openclaw/.env.
   let isolatedHome: string;
   beforeEach(() => {
     isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "oc-plan-test-"));
@@ -452,7 +451,6 @@ describe("buildGatewayInstallPlan", () => {
 
   it("adds the active openclaw command bin directory to the managed service PATH", async () => {
     const originalArgv = process.argv;
-    // Outside the temp dir: temp folders are disposable and stay off the service PATH.
     const openclawBinPath = path.resolve("/home/test/.npm-global/bin/openclaw");
     process.argv = ["node", openclawBinPath, "gateway", "install"];
     try {
@@ -1065,6 +1063,6 @@ it("returns platform-specific gateway install hints", () => {
   expect(gatewayInstallErrorHint("win32")).toContain("Startup-folder login item");
   expect(gatewayInstallErrorHint("win32")).toContain("elevated PowerShell");
   expect(gatewayInstallErrorHint("linux")).toMatch(
-    /(?:openclaw|openclaw)( --profile isolated)? gateway install/,
+    /openclaw( --profile isolated)? gateway install/,
   );
 });

@@ -1,5 +1,12 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
+// Match the exact public-origin exceptions, not every address in 127/8.
+const HTTP_LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+export function isGatewayHttpLoopback(url: URL): boolean {
+  return url.protocol === "http:" && HTTP_LOOPBACK_HOSTS.has(url.hostname);
+}
+
 export type GatewayBindUrlResult =
   | {
       url: string;
@@ -10,7 +17,6 @@ export type GatewayBindUrlResult =
     }
   | null;
 
-/** Resolves the externally advertised gateway URL for non-loopback bind modes. */
 export function resolveGatewayBindUrl(params: {
   bind?: string;
   customBindHost?: string;
@@ -44,6 +50,5 @@ export function resolveGatewayBindUrl(params: {
     return { error: "gateway.bind=lan set, but no private LAN IP was found." };
   }
 
-  // Loopback/default and unknown bind values do not need an advertised non-local URL.
   return null;
 }

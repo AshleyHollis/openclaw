@@ -57,6 +57,12 @@ it("refuses an independently injected legacy host before invoking its transport"
     gateway: {
       isAvailable: async () => true,
       request,
+      appendAgentMessage: async () => {
+        throw new Error("Legacy append must not be invoked");
+      },
+      notifyPage: async () => {
+        throw new Error("Legacy notification must not be invoked");
+      },
       openPluginPanel: async () => {
         throw new Error("Legacy panel broker must not be invoked");
       },
@@ -386,6 +392,50 @@ it("joins source cleanup after accepted response loss and reconciles a fresh nat
       },
     );
     expect(replay.card.id).toBe(listed.cards[0]?.id);
+  });
+});
+
+it("links one canonical parent and replays a source-bound create by full ID", async () => {
+  await withSourceGateway(async (f) => {
+    const { card: parent } = await f.invoke<{ card: { id: string } }>("workboard.cards.create", {
+      title: "Fictional parent",
+    });
+    const create = (parents: string[]) =>
+      f.publicInvoke<{ card: { id: string } }>(
+        "workboard.cards.create",
+        { ...f.input, parents },
+        { sessionTranscriptSource: f.source },
+      );
+
+    const { card } = await create([parent.id.slice(0, 8), parent.id]);
+    expect(card).toMatchObject({
+      metadata: {
+        automation: { createdByCardId: parent.id },
+        links: [expect.objectContaining({ type: "parent", targetCardId: parent.id })],
+      },
+    });
+    expect((await create([parent.id])).card.id).toBe(card.id);
+  });
+});
+
+it("rejects a terminal source-bound child without publishing a card, links or replay receipt", async () => {
+  await withSourceGateway(async (f) => {
+    const { card: parent } = await f.invoke<{ card: { id: string } }>("workboard.cards.create", {
+      title: "Fictional unfinished parent",
+    });
+    const input = { ...f.input, status: "done", parents: [parent.id.slice(0, 8)] };
+    const create = () =>
+      f.publicInvoke("workboard.cards.create", input, { sessionTranscriptSource: f.source });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(create()).rejects.toThrow(
+        "terminal child cards cannot gain incomplete parent dependencies",
+      );
+      const listed = await f.invoke<{
+        cards: Array<{ id: string; metadata?: { links?: unknown[] } }>;
+      }>("workboard.cards.list", {});
+      expect(listed.cards.map((card) => card.id)).toEqual([parent.id]);
+      expect(listed.cards[0]?.metadata?.links ?? []).toEqual([]);
+    }
   });
 });
 

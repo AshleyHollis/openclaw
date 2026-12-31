@@ -11,6 +11,7 @@ import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-store.js";
 import {
+  type CurrentTranscriptProjection,
   parseActiveTranscriptMessageRow,
   readCurrentProjectionSnapshot,
   selectMessageMetadata,
@@ -36,6 +37,44 @@ export type SessionTranscriptSourceLockFacts = Readonly<{
   generation: string;
   digest: string;
 }>;
+
+/** Read one bounded, visible entry inside the caller's already validated projection. */
+export function readVisibleSourceEntryInSnapshot(
+  projection: CurrentTranscriptProjection,
+  entryId: string,
+  source: "Transcript source" | "Accepted attachment",
+): SessionTranscriptMessageEntry | undefined {
+  const { database, resolved } = projection;
+  const identity = readActiveTranscriptEntryIdentityInSnapshot(projection, entryId);
+  const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
+  if (!identity || (fence && identity.seq >= fence.beforeRawSeq)) {
+    throw new Error(`${source} entry is no longer visible`);
+  }
+  const query = selectMessageRows(database, resolved.sessionId, {
+    start: 0,
+    endExclusive: Number.MAX_SAFE_INTEGER,
+  })
+    .where("active.event_seq", "=", identity.seq)
+    .limit(1);
+  const metadata = executeSqliteQueryTakeFirstSync(database.db, selectMessageMetadata(query));
+  if (!metadata || metadata.serialized_bytes > MAX_VISIBLE_MESSAGE_MAX_BYTES) {
+    throw new Error(`${source} message exceeds admission bounds`);
+  }
+  const visible = resolveVisibleMessagePositions(projection);
+  if (
+    metadata.message_position < visible.postStart &&
+    !visible.kept.includes(metadata.message_position)
+  ) {
+    throw new Error(`${source} entry is outside its visible reset window`);
+  }
+  const row = executeSqliteQueryTakeFirstSync(database.db, selectMessagePayload(query));
+  return row
+    ? projectVisibleMessageEntry({
+        ...parseActiveTranscriptMessageRow(row, projection),
+        parentId: identity.parentId,
+      })[0]
+    : undefined;
+}
 
 /** Source first, destination second: the native writer lock spans the synchronous destination effect. */
 export function withSessionTranscriptSourceLock<T>(
@@ -84,35 +123,11 @@ export function withSessionTranscriptSourceLock<T>(
         ) {
           throw new Error("Transcript source incarnation or generation changed");
         }
-        const identity = readActiveTranscriptEntryIdentityInSnapshot(projection, facts.entryId);
-        const fence = resolveSqliteSessionTranscriptReadFence({ database, ...facts.scope });
-        if (!identity || (fence && identity.seq >= fence.beforeRawSeq)) {
-          throw new Error("Transcript source entry is no longer visible");
-        }
-        const query = selectMessageRows(database, facts.scope.sessionId, {
-          start: 0,
-          endExclusive: Number.MAX_SAFE_INTEGER,
-        })
-          .where("active.event_seq", "=", identity.seq)
-          .limit(1);
-        const metadata = executeSqliteQueryTakeFirstSync(database.db, selectMessageMetadata(query));
-        if (!metadata || metadata.serialized_bytes > MAX_VISIBLE_MESSAGE_MAX_BYTES) {
-          throw new Error("Transcript source message exceeds admission bounds");
-        }
-        const visible = resolveVisibleMessagePositions(projection);
-        if (
-          metadata.message_position < visible.postStart &&
-          !visible.kept.includes(metadata.message_position)
-        ) {
-          throw new Error("Transcript source entry is outside its visible reset window");
-        }
-        const row = executeSqliteQueryTakeFirstSync(database.db, selectMessagePayload(query));
-        const entry = row
-          ? projectVisibleMessageEntry({
-              ...parseActiveTranscriptMessageRow(row, projection),
-              parentId: identity.parentId,
-            })[0]
-          : undefined;
+        const entry = readVisibleSourceEntryInSnapshot(
+          projection,
+          facts.entryId,
+          "Transcript source",
+        );
         if (
           !entry ||
           entry.entryId !== facts.entryId ||

@@ -15,6 +15,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import { findCanonicalStoreMatch } from "../session-utils-store-selection.js";
 import * as sessionStoreWorker from "../session-utils-store-worker.js";
@@ -109,7 +110,6 @@ vi.mock("../session-utils.js", async (importOriginal) => {
         }
         sessionTargets.set(target, storePath);
       }
-      // Workspace admission retains the real worker's publication and physical source.
       return actual.resolveGatewaySessionStoreTargetInWorker({
         ...params,
         cfg: { ...params.cfg, session: { ...params.cfg.session, store: storePath } },
@@ -175,7 +175,6 @@ type DispatchSessionEntry = Pick<
 >;
 
 export function makeSessionTarget(entry?: DispatchSessionEntry) {
-  // Avoid inheriting a Codex harness registered by a sibling test.
   const store: Record<string, DispatchSessionEntry> = {};
   if (entry) {
     store[dispatchTestSessionKey] = {
@@ -217,6 +216,7 @@ export function makeDispatchTestContext(
           capacity: { total: 2, available: 2 },
           capturedExecPolicy: true,
           promptContext: 1,
+          sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
         },
         commands: observed?.commands ?? ["system.run", "codex.exec-server.stdio.v1"],
       };
@@ -232,8 +232,6 @@ export function makeDispatchTestContext(
         },
       },
     }),
-    // Dispatch replies project runner state through the canonical fenced
-    // reader; the default stub mirrors the placement's bound device as live.
     workerPlacementRunnerAvailabilityReader: {
       read: (placement: { state?: string; environmentId?: string | null }) => {
         if (placement.state !== "active" && placement.state !== "draining") {

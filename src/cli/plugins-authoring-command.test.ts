@@ -121,13 +121,15 @@ describe("plugin authoring commands", () => {
       id: "old-id",
       name: "Old name",
       uiHints: { apiKey: { secret: true } },
+      mcpServers: { notebook: { command: "node", args: ["server.js"] } },
       contracts: {
         tools: ["stale_tool"],
         agentToolResultMiddleware: ["existing-middleware"],
       },
       toolMetadata: {
         demo_optional_echo: structuredClone(signals),
-        stale_tool: { optional: true },
+        stale_tool: { optional: true, loading: "always" },
+        search: { loading: "always" },
       },
     };
 
@@ -147,6 +149,7 @@ describe("plugin authoring commands", () => {
       },
       toolMetadata: {
         demo_optional_echo: { optional: true, ...signals },
+        search: { loading: "always" },
       },
     });
     expect((manifest.toolMetadata as Record<string, unknown>).stale_tool).toBeUndefined();
@@ -716,7 +719,10 @@ describe("plugin authoring commands", () => {
     await expect(runPluginsInitCommand("Invalid_ID", opts)).rejects.toThrow("Feature plugin ids");
     expect(fs.existsSync(projectDir)).toBe(false);
     await runPluginsInitCommand("valid-feature", opts);
-    expect(readJson(projectDir, "openclaw.plugin.json").id).toBe("valid-feature");
+    expect(readJson(projectDir, "openclaw.plugin.json")).toMatchObject({
+      id: "valid-feature",
+      reload: { turnHandover: true },
+    });
   });
 
   it("finishes init with an absolute directory after the launch directory is removed", async () => {
@@ -729,7 +735,17 @@ describe("plugin authoring commands", () => {
 
     await runPluginsInitCommand("@acme/demo", { directory: projectDir });
     expect(readJson(projectDir, "package.json").name).toBe("@acme/openclaw-plugin-demo");
+    expect(readJson(projectDir, "openclaw.plugin.json").reload).toEqual({ turnHandover: true });
     expect(log).toHaveBeenCalledWith(`Created ${projectDir}`);
+  });
+
+  it("refuses to include a directory in place of the provider icon under --force", async () => {
+    const projectDir = tempDirs.make("openclaw-provider-icon-");
+    fs.mkdirSync(path.join(projectDir, "assets/icon.png"), { recursive: true });
+    await expect(
+      runPluginsInitCommand("demo", { directory: projectDir, type: "provider", force: true }),
+    ).rejects.toMatchObject({ code: "not-file" });
+    expect(fs.existsSync(path.join(projectDir, "package.json"))).toBe(false);
   });
 
   it("scaffolds a provider plugin project with ClawHub validation and release metadata", async () => {
@@ -742,6 +758,9 @@ describe("plugin authoring commands", () => {
     });
 
     const packageManifest = readJson(projectDir, "package.json");
+    const icon = path.join(projectDir, "assets/icon.png");
+    expect(packageManifest.files).toContain("assets/icon.png");
+    expect(fs.readFileSync(icon).subarray(0, 8)).toEqual(Buffer.from("89504e470d0a1a0a", "hex"));
     expect(packageManifest).toMatchObject({
       name: "@acme/openclaw-plugin-plugin-init-test",
       scripts: {
@@ -777,6 +796,7 @@ describe("plugin authoring commands", () => {
       name: "Plugin Init Test",
       version: "0.1.0",
       providers: ["acme-plugin-init-test"],
+      reload: { turnHandover: true },
       setup: {
         providers: [{ id: "acme-plugin-init-test", envVars: ["ACME_PLUGIN_INIT_TEST_API_KEY"] }],
       },
@@ -808,6 +828,14 @@ describe("plugin authoring commands", () => {
     expect(workflow).toContain(
       "openclaw/clawhub/.github/workflows/package-publish.yml@9d49df109d4ad3dc8a6ecf05d26b39f46d294721",
     );
+
+    fs.writeFileSync(icon, "custom artwork");
+    await runPluginsInitCommand("@acme/plugin-init-test", {
+      directory: projectDir,
+      type: "provider",
+      force: true,
+    });
+    expect(fs.readFileSync(icon, "utf8")).toBe("custom artwork");
   });
 
   it.each([

@@ -47,7 +47,6 @@ function bindGuards(lease: RequestLease) {
   };
 }
 
-/** A retained projection must release its transport and original grant at handler settlement. */
 export async function withPluginGatewayRequestAuthority<T>(
   scope: PluginRuntimeGatewayRequestScope,
   run: () => T,
@@ -70,10 +69,10 @@ export async function withPluginGatewayRequestAuthority<T>(
   const lease: RequestLease = {
     current: {
       revalidate: scope.revalidate,
-      async withSessionManagement<T>(
+      async withSessionManagement<Result>(
         { sessionKey, sessionId }: Readonly<{ sessionKey: string; sessionId: string }>,
-        use: (assertSessionCurrent: () => void) => T,
-      ): Promise<Awaited<T>> {
+        use: (assertSessionCurrent: () => void) => Result,
+      ): Promise<Awaited<Result>> {
         if (!canManageSession || !context || !sessionKey || !sessionId) {
           throw new GatewayOperatorAccessDeniedError();
         }

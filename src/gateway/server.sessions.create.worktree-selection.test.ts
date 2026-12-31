@@ -70,7 +70,6 @@ function selection(provider: string, model: string, runtime: string, profile: st
       providerOverride: provider,
       modelOverride: model,
       agentRuntimeOverride: runtime,
-      agentRuntimeOverrideSource: "user" as const,
       authProfileOverride: profile,
     },
     expectedTitleSelection: {
@@ -117,6 +116,7 @@ test.for([
     catalogTarget: undefined,
     parentEntry: {
       ...parentSelection.expectedEntry,
+      agentRuntimeOverrideSource: "user" as const,
       modelOverrideSource: "user" as const,
       authProfileOverrideSource: "user" as const,
     },

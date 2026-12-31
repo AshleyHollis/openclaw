@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { types } from "node:util";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { settleWithCleanup, throwSettledAggregate } from "../../infra/error-graph-internal.js";
 import { runtimeProcessEntrypoints } from "../../infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
@@ -238,15 +239,7 @@ export async function prepareAcceptedSessionAttachmentAdmission(
     closing ??= (async () => {
       const outcomes = await Promise.allSettled([retainedSource.close(), custody.close()]);
       await pending?.catch(() => {});
-      const failures = outcomes.filter(
-        (outcome): outcome is PromiseRejectedResult => outcome.status === "rejected",
-      );
-      if (failures.length) {
-        throw new AggregateError(
-          failures.map((outcome) => outcome.reason),
-          "Accepted attachment cleanup failed",
-        );
-      }
+      throwSettledAggregate(outcomes, "Accepted attachment cleanup failed");
     })();
     return closing;
   };
@@ -267,57 +260,40 @@ export async function prepareAcceptedSessionAttachmentAdmission(
       }
       used = true;
       let effectState: AcceptedSessionAttachmentEffectState = "not-entered";
-      let failed = false;
-      let failure: unknown;
-      try {
+      const publish = async () => {
         assertActive();
         if (typeof effect !== "function" || types.isAsyncFunction(effect)) {
           throw new Error("Accepted attachment publication effect must be synchronous");
         }
         const publication = custody.withCustody(async (assertOriginalCurrent) => {
           assertActive();
-          await publishSessionTranscriptSourceAdmissionEffect(
-            retainedSource,
-            () => {
-              effectState = "entered";
-              const result: unknown = effect();
-              if (isPromiseLike(result)) {
-                void Promise.resolve(result).catch(() => {});
-                throw new Error("Accepted attachment publication effect must be synchronous");
-              }
-              effectState = "completed";
-            },
-            () => {
+          try {
+            await publishSessionTranscriptSourceAdmissionEffect(retainedSource, effect, () => {
               assertActive();
               assertOriginalCurrent();
-            },
-          );
-          if (effectState !== "completed") {
-            throw new AcceptedSessionAttachmentPublicationError(
-              "Accepted attachment effect did not complete",
-              effectState,
-              undefined,
-            );
+            });
+            effectState = "completed";
+          } catch (error) {
+            // Preserve the native receipt even when releasing custody also fails.
+            if (error instanceof AcceptedSessionAttachmentPublicationError) {
+              effectState = error.effectState;
+            }
+            throw error;
           }
         });
         pending = publication;
         await publication;
-      } catch (error) {
-        failed = true;
-        failure = error;
-        if (error instanceof AcceptedSessionAttachmentPublicationError) {
-          effectState = error.effectState;
-        }
-      } finally {
-        pending = undefined;
-        try {
-          await close();
-        } catch (error) {
-          failure = failed ? new AggregateError([failure, error]) : error;
-          failed = true;
-        }
-      }
-      if (failed) {
+      };
+      try {
+        await settleWithCleanup(
+          publish(),
+          () => {
+            pending = undefined;
+            return close();
+          },
+          "Accepted attachment publication and cleanup failed",
+        );
+      } catch (failure) {
         throw new AcceptedSessionAttachmentPublicationError(
           "Accepted attachment publication failed",
           effectState,

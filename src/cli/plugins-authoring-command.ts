@@ -5,6 +5,7 @@ import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema"
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { root } from "../infra/fs-safe.js";
 import { formatCwdRelativePathOrAbsolute as formatOutputPath } from "../infra/safe-cwd.js";
+import { encodePngRgb } from "../media/png-encode.js";
 import { getToolPluginMetadata } from "../plugin-sdk/tool-plugin.js";
 import { loadPluginControlUiDeclaration } from "../plugins/control-ui-build-manifest.js";
 import {
@@ -16,6 +17,7 @@ import { resolvePluginModuleExport, unwrapDefaultModuleExport } from "../plugins
 import { controlUiSource } from "../plugins/package-manifest.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
+import { PORTABLE_PLUGIN_ICON_PATH } from "../plugins/portable-icon-paths.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
 import { defaultRuntime } from "../runtime.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
@@ -58,6 +60,9 @@ type PluginsInitOptions = {
   name?: string;
   type?: string;
 };
+
+const SCAFFOLD_RELOAD_GUIDANCE =
+  "This starter lets running turns switch to a reloaded plugin at the next model step. Remove `reload.turnHandover` from `openclaw.plugin.json` before keeping in-memory state that later calls in the same turn need.";
 
 const SUPPORTED_PLUGIN_SCAFFOLD_TYPES = ["tool", "provider", "feature"] as const;
 const CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF = "9d49df109d4ad3dc8a6ecf05d26b39f46d294721";
@@ -115,7 +120,6 @@ function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): 
 }
 
 export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
-  // Tool and feature helpers publish the same static authoring metadata.
   const loaded = loadPluginEntryModule(params);
   const mod =
     loaded && typeof loaded === "object"
@@ -199,8 +203,6 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
     syncTempFile: true,
     syncParentDir: true,
   });
-  // Retire the derived pointer before publishing the authored declaration;
-  // failed retirement must leave the previous authored pointer and assets usable.
   if (browserSource) {
     await (
       await root(realRootDir, { symlinks: "reject" })
@@ -302,6 +304,24 @@ const createPluginPackageMetadata = (pluginApi: string) => ({
   build: { openclawVersion: VERSION },
 });
 
+function providerStarterIcon(): Buffer {
+  const size = 512;
+  const pixels = Buffer.alloc(size * size * 3, Buffer.from([19, 39, 61]));
+  const plug = Buffer.from([110, 231, 213]);
+  function bar(x: number, y: number, width: number, height: number) {
+    for (let row = y; row < y + height; row++) {
+      const start = (row * size + x) * 3;
+      pixels.fill(plug, start, start + width * 3);
+    }
+  }
+  bar(160, 80, 48, 112);
+  bar(304, 80, 48, 112);
+  bar(112, 192, 288, 64);
+  bar(144, 256, 224, 80);
+  bar(224, 336, 64, 96);
+  return encodePngRgb(pixels, size, size);
+}
+
 export async function runPluginsInitCommand(
   idInput: string,
   opts: PluginsInitOptions,
@@ -335,9 +355,8 @@ export async function runPluginsInitCommand(
   }
 
   if (type === "feature") {
-    writeFeaturePluginScaffold({ rootDir, id, name });
+    writeFeaturePluginScaffold({ rootDir, id, name, reloadGuidance: SCAFFOLD_RELOAD_GUIDANCE });
   } else if (type === "provider") {
-    // Model references reserve `/` as the provider/model separator.
     const providerId = id.startsWith("@") ? id.slice(1).replace("/", "-") : id;
     const envVar = `${providerId
       .replace(/[^a-z0-9]+/giu, "_")
@@ -363,7 +382,7 @@ export async function runPluginsInitCommand(
         test: "vitest run --config ./vitest.config.ts",
         validate: "npm run build && clawhub package validate . --out .clawhub-validation",
       },
-      files: ["dist", "openclaw.plugin.json", "README.md"],
+      files: ["dist", "openclaw.plugin.json", "README.md", PORTABLE_PLUGIN_ICON_PATH],
       peerDependencies: {
         openclaw: `>=${VERSION}`,
       },
@@ -547,6 +566,8 @@ describe(${idLiteral}, () => {
 
 OpenClaw provider plugin for ${name}.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Commands
 
 \`\`\`bash
@@ -557,6 +578,8 @@ npm run validate
 \`\`\`
 
 \`npm run validate\` builds the plugin and runs \`clawhub package validate . --out .clawhub-validation\`.
+
+Replace the starter icon at \`${PORTABLE_PLUGIN_ICON_PATH}\` with your own artwork before publishing.
 
 ## Provider Setup
 
@@ -609,6 +632,18 @@ jobs:
       dry_run: \${{ inputs.dry_run }}
 `;
 
+    const project = await root(rootDir, {
+      symlinks: "reject",
+      mutationSymlinks: "reject",
+      hardlinks: "reject",
+    });
+    if (await project.exists(PORTABLE_PLUGIN_ICON_PATH)) {
+      // A directory here would cause npm to pack its entire subtree under --force.
+      const { handle } = await project.open(PORTABLE_PLUGIN_ICON_PATH);
+      await handle.close();
+    } else {
+      await project.create(PORTABLE_PLUGIN_ICON_PATH, providerStarterIcon(), { mkdir: true });
+    }
     writeJsonFile(path.join(rootDir, "package.json"), packageManifest);
     fs.writeFileSync(path.join(rootDir, "src/index.ts"), indexSource);
     fs.writeFileSync(path.join(rootDir, "src/index.test.ts"), testSource);
@@ -630,6 +665,7 @@ jobs:
         ],
       },
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true, providers: [providerId], capabilities: ["provider"] },
     });
   } else {
@@ -693,6 +729,8 @@ describe(${idLiteral}, () => {
 
 Simple OpenClaw tool plugin.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Build
 
 \`\`\`bash
@@ -713,6 +751,7 @@ npm test
       description,
       version: packageManifest.version,
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true },
       contracts: { tools: ["echo"] },
     });

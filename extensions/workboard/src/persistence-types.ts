@@ -12,10 +12,6 @@ import type {
 import type { PreparedSessionTranscriptSourceAdmission } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { SessionReferenceEdits } from "./sessions-board-references.js";
 
-/**
- * Guard the first accepted write (including CAS retries), then allow its settlement.
- * Independently authorized effects need separate scopes; settled scopes cannot be reused.
- */
 export type WorkboardWriteAuthority = <T>(
   assertCurrent: () => void,
   run: () => Promise<T>,
@@ -29,7 +25,7 @@ export type PersistedWorkboardCard = {
 export type WorkboardSourceCardInput = {
   value: PersistedWorkboardCard;
   intent?: string;
-  parentIds: readonly string[];
+  parents: readonly Pick<WorkboardCard, "id" | "updatedAt">[];
 };
 
 export type WorkboardSourceCardResult = { card: WorkboardCard; inserted: boolean };
@@ -59,7 +55,6 @@ export type WorkboardKeyedStore<T = PersistedWorkboardCard> = {
 
 export type WorkboardSessionPlacementWrite = WorkboardSessionPlacement & {
   source: "operator";
-  /** Undefined requires an absent row; otherwise compare the last observed revision. */
   expectedUpdatedAt?: number;
 };
 
@@ -106,7 +101,6 @@ export type WorkboardCardStatsAggregate = {
   oldestReadyAt: number | undefined;
 };
 
-/** Claim succeeds only while `ownerId` holds fewer than `limit` running or claimed cards. */
 export type WorkboardOwnerSlot = { ownerId: string; now: number; limit: number };
 
 export type WorkboardOwnerClaimResult = "updated" | "conflict" | "owner_busy";

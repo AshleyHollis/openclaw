@@ -544,6 +544,7 @@ jobs:
       - name: Build private QA runtime
         env:
           NODE_OPTIONS: --max-old-space-size=12288
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
         run: pnpm build
 
       - name: Run Matrix live lane
@@ -676,6 +677,7 @@ jobs:
         if: steps.resolve_buzz.outputs.available == 'true'
         env:
           NODE_OPTIONS: --max-old-space-size=12288
+          OPENCLAW_RUN_NODE_SKIP_DTS_BUILD: "1"
         run: pnpm build
 
       - name: Run Buzz live lane
@@ -832,7 +834,7 @@ jobs:
   run_live_discord:
     name: Run Discord live QA lane with Convex leases
     needs: [authorize_actor, validate_selected_ref]
-    if: (inputs.expected_sha == '' || inputs.run_discord) && (github.event_name != 'workflow_dispatch' || (inputs.scenario == '' && inputs.matrix_scenario == ''))
+    if: ((inputs.expected_sha == '' && github.event_name != 'schedule') || inputs.run_discord) && (github.event_name != 'workflow_dispatch' || (inputs.scenario == '' && inputs.matrix_scenario == ''))
     runs-on: *linux_runner_large
     timeout-minutes: 60
     environment: qa-live-shared
@@ -918,7 +920,7 @@ jobs:
   run_live_whatsapp:
     name: Run WhatsApp live QA lane with Convex leases
     needs: [authorize_actor, validate_selected_ref]
-    if: (inputs.expected_sha == '' || inputs.run_whatsapp) && (github.event_name != 'workflow_dispatch' || (inputs.scenario == '' && inputs.matrix_scenario == ''))
+    if: ((inputs.expected_sha == '' && github.event_name != 'schedule') || inputs.run_whatsapp) && (github.event_name != 'workflow_dispatch' || (inputs.scenario == '' && inputs.matrix_scenario == ''))
     runs-on: *linux_runner_large
     timeout-minutes: 60
     concurrency:
