@@ -1070,7 +1070,8 @@ describe("worker turn launcher failure recovery", () => {
       process.env.OPENCLAW_CONFIG_PATH = gatewayConfigPath;
       delete process.env.OPENCLAW_AGENT_DIR;
       delete process.env.OPENCLAW_GATEWAY_TOKEN;
-      delete process.env.OPENCLAW_TEST_MINIMAL_GATEWAY;
+      // The probe owns the loopback worker. Gateway restart recovery must not reclaim its placement.
+      process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "1";
       process.env.OPENCLAW_SKIP_CHANNELS = "1";
       process.env.OPENCLAW_SKIP_GMAIL_WATCHER = "1";
       process.env.OPENCLAW_SKIP_CRON = "1";

@@ -620,7 +620,7 @@ describe("session resource admission", () => {
     const resource = hold(authority.retainSession());
     authority.release();
     const state = vi.spyOn(projection, "sharingTargetState").mockReturnValue({ status: "pending" });
-    const refresh = createDeferredCore<void>();
+    const refresh = createDeferredCore();
     const prepare = vi.spyOn(projection, "prepareMembership").mockReturnValue(refresh.promise);
     sessionChanges.emit({ all: true, scope: "config" });
     await setImmediate();
