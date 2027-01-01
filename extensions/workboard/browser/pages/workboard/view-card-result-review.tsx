@@ -6,7 +6,7 @@ import { workboardCardBoardId } from "../../lib/workboard/board-filter.ts";
 import { replaceCard } from "../../lib/workboard/card-state.ts";
 import { runWorkboardCardMutation } from "../../lib/workboard/mutations.ts";
 import { normalizeCardPayload } from "../../lib/workboard/normalization.ts";
-import type { WorkboardCard } from "../../lib/workboard/types.ts";
+import type { WorkboardCard, WorkboardUiState } from "../../lib/workboard/types.ts";
 import { workboardMutationContext, type WorkboardProps } from "./view-helpers.tsx";
 
 function reviewScope(owner: WorkboardProps, card: WorkboardCard) {
@@ -39,17 +39,24 @@ function sameRevision(a: ReviewScope, b: ReviewScope) {
   return sameExecution(a, b) && a.updatedAt === b.updatedAt && a.status === b.status;
 }
 
-function reviewReconciler(owner: WorkboardProps, target: ReviewScope): typeof replaceCard {
-  return (state, receipt) => {
+function reviewReconciler(owner: WorkboardProps, target: ReviewScope) {
+  const isCurrent = (state: WorkboardUiState) => {
     const current = state.cards.find((card) => card.id === target.cardId);
+    return current !== undefined && sameRevision(target, reviewScope(owner, current));
+  };
+  const applyCard: typeof replaceCard = (state, receipt) => {
     if (
-      current &&
       receipt.updatedAt >= target.updatedAt &&
-      sameRevision(target, reviewScope(owner, current)) &&
+      isCurrent(state) &&
       sameExecution(target, reviewScope(owner, receipt))
     ) {
       replaceCard(state, receipt);
     }
+  };
+  return {
+    applyCard,
+    isFailureCurrent: (state: WorkboardUiState) =>
+      state.detailCardId === target.cardId && isCurrent(state),
   };
 }
 
@@ -103,12 +110,13 @@ export function CardResultReview(props: {
     ) {
       return;
     }
-    const applyCard = reviewReconciler(props.owner, target);
+    const { applyCard, isFailureCurrent } = reviewReconciler(props.owner, target);
     await runWorkboardCardMutation(
       {
         ...workboardMutationContext(props.owner),
         cardId: target.cardId,
         reconcileConflict: applyCard,
+        isFailureCurrent,
       },
       async (state, client) => {
         const payload = await client.request<{ card: unknown }>("workboard.resultReviews.resolve", {

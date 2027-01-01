@@ -526,7 +526,7 @@ export const SCHEDULED_COVERAGE_EXCEPTIONS: Array<{
     pattern: "test/scripts/pr-darwin-process-identity.test.py",
     owner: ".github/workflows/pr-tooling-darwin.yml",
     reason:
-      "Darwin-only Python process identity proof runs in its path-triggered platform workflow, not the Linux Vitest runner.",
+      "Darwin-only Python process identity proof runs in the Darwin workflow (manual via Apple node native transport on Life, path-triggered upstream), not Linux Vitest.",
   },
   {
     pattern: "packages/ai/**/*.live.test.ts",

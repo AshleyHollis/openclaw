@@ -71,9 +71,18 @@ describe("WorkboardView", () => {
     expect(container.textContent).toContain("Report for second-run");
   });
 
-  it.each(["success", "conflict", "reconnected"])(
-    "does not replace a new execution or client view with a late review: %s",
-    async (outcome) => {
+  it.each([
+    ["run", "success"],
+    ["run", "conflict"],
+    ["client", "success"],
+    ["run", "error"],
+    ["revision", "error"],
+    ["client", "error"],
+    ["selection", "error"],
+    ["unchanged", "error"],
+  ] as const)(
+    "scopes late result review replies to the original view: %s / %s",
+    async (change, outcome) => {
       const card = createWorkboardCard({
         status: "review",
         sessionKey: "agent:main:fictional-review",
@@ -107,18 +116,38 @@ describe("WorkboardView", () => {
       renderView({ canWrite: true });
       (await waitForFast(() => requireButton(container, "Mark result reviewed"))).click();
       await waitForFast(() => expect(state.busyCardIds.has(card.id)).toBe(true));
-      const replaced = outcome === "reconnected";
-      const next = replaced ? card : { ...card, runId: "next-run" };
-      state.cards = [next];
+      const next = { ...card };
+      if (change === "run") {
+        next.runId = "next-run";
+      } else if (change === "revision") {
+        next.updatedAt += 1;
+      }
+      const expected = [next];
+      if (change === "selection") {
+        const other = createWorkboardCard({ id: "other-card" });
+        state.detailCardId = other.id;
+        expected.push(other);
+      }
+      state.cards = [...expected];
       renderView({
         canWrite: true,
         revision: 2,
-        client: replaced
-          ? createWorkboardTestClient({ "workboard.resultReviews.list": { requests: [] } })
-          : client,
+        client:
+          change === "client"
+            ? createWorkboardTestClient({ "workboard.resultReviews.list": { requests: [] } })
+            : client,
       });
       const receipt = { ...card, status: "done", updatedAt: 13 };
-      if (outcome === "conflict") {
+      const newerError = "Error from the new view";
+      const failure = "Could not resolve this review.";
+      if (change !== "unchanged") {
+        state.error = newerError;
+      }
+      if (outcome === "error") {
+        reply.reject(
+          new GatewayProtocolRequestError({ code: "workboard_error", message: failure }),
+        );
+      } else if (outcome === "conflict") {
         reply.reject(
           new GatewayProtocolRequestError({
             code: "workboard_conflict",
@@ -130,7 +159,8 @@ describe("WorkboardView", () => {
         reply.resolve({ card: receipt });
       }
       await waitForFast(() => expect(state.busyCardIds.size).toBe(0));
-      expect(state.cards).toEqual([next]);
+      expect(state.cards).toEqual(expected);
+      expect(state.error).toBe(change === "unchanged" ? failure : newerError);
     },
   );
 
