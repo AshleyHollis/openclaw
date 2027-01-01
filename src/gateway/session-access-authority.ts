@@ -127,11 +127,16 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   const client = params.client;
   const initialActor = resolveGatewayOperatorRoleActor(client);
   const actor = initialActor ? { ...initialActor } : undefined;
+  const reading = params.policy.mode === "read";
+  const originalCeiling = client?.internal?.scheduledRequesterCeiling;
+  // A scheduled read needs its requester's current sharing aliases, not a new actor.
+  const scheduledRead = reading && actor?.kind === "system" ? originalCeiling : undefined;
   const profileId =
-    actor?.kind === "operator" ? actor.profileId : client?.authenticatedUserProfile?.profileId;
+    actor?.kind === "operator"
+      ? actor.profileId
+      : (client?.authenticatedUserProfile?.profileId ?? scheduledRead?.profileId);
   const originalGrant = client?.internal?.operatorAccessAuthority;
   const originalRun = client?.internal?.operatorRunAuthority;
-  const originalCeiling = client?.internal?.scheduledRequesterCeiling;
   const originalScopes = [...(client?.connect.scopes ?? [])];
   const tool = client?.internal?.agentToolCaller;
   const runtime = client?.internal?.agentRuntimeIdentity;
@@ -224,7 +229,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
       denied();
     }
   };
-  const reading = params.policy.mode === "read";
   const admission = {
     agentId: parsed.agentId,
     client,
@@ -251,7 +255,11 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     assertIngress();
     const profile = profileId ? await prepareUserProfileRoleAuthority(profileId) : undefined;
     assertIngress();
-    if (actor?.kind !== "system" && (!profile || profile.profileId !== profileId)) {
+    if (
+      ((actor?.kind !== "system" || scheduledRead) &&
+        (!profile || profile.profileId !== profileId)) ||
+      (scheduledRead && scheduledRead.profileId !== profileId)
+    ) {
       denied("This operation requires a current authenticated profile.");
     }
     await projection.prepareMembership();
@@ -276,9 +284,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
     ) {
       denied();
     }
-    // Source-less scheduled work stays a system actor. Its requester's grant
-    // and role still restrict reads, even without an operator continuation.
-    const scheduledRead = reading && actor?.kind === "system" ? originalCeiling : undefined;
     const admittedScopes = reading && captured ? captured.authority.scopes : originalScopes;
     const policyClient: GatewayClient = {
       ...client,
@@ -377,6 +382,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         if (role && role.agents !== "*" && !role.agents.includes(target.agentId)) {
           denied();
         }
+        // A refresh is retryable; cancellation is final even while membership is pending.
+        if (reading) {
+          originalRun?.signal?.throwIfAborted();
+          captured?.authority.signal?.throwIfAborted();
+          continuation?.authority.signal?.throwIfAborted();
+        }
         const current = assertSession();
         const currentToolPolicy = resolveToolPolicy(current);
         if (
@@ -404,12 +415,13 @@ export async function prepareGatewaySessionAccessAuthority(request: {
           );
         const sharing = sharingFor(policyClient, role);
         if (reading) {
-          originalRun?.signal?.throwIfAborted();
-          captured?.authority.signal?.throwIfAborted();
-          continuation?.authority.signal?.throwIfAborted();
           const scope = "operator.sessions.read";
-          const checkReader = (subject: GatewayClient, cfg = params.context.getRuntimeConfig()) => {
-            const policy = currentRole(subject, cfg);
+          const checkReader = (
+            subject: GatewayClient,
+            cfg = params.context.getRuntimeConfig(),
+            roleSubject = subject,
+          ) => {
+            const policy = currentRole(roleSubject, cfg);
             const granted = subject.connect.scopes ?? [];
             const scopes = policy ? intersectOperatorScopes(granted, policy.scopes) : granted;
             const narrowed = { ...subject, connect: { ...subject.connect, scopes } };
@@ -435,9 +447,12 @@ export async function prepareGatewaySessionAccessAuthority(request: {
             checkReader(readClient);
           }
           if (committedReader) {
+            // Evaluate current role facts without the run's frozen policy. Sharing still
+            // requires the authenticated continuation, never just owner attribution.
             checkReader(
-              committedReader,
+              readClient ?? committedReader,
               params.context.getCommittedRuntimeConfig?.() ?? params.context.getRuntimeConfig(),
+              committedReader,
             );
           }
           return;

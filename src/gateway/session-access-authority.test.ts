@@ -2,6 +2,7 @@ import { renameSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { callInProcessGatewayTool } from "../agents/tools/in-process-gateway.js";
@@ -533,7 +534,127 @@ describe("session resource admission", () => {
   );
 
   it.each([
+    { name: "broad", scope: "operator.read", allowed: true },
+    { name: "session-only", scope: "operator.sessions.read", allowed: false },
+    { name: "absent", scope: undefined, allowed: false },
+  ])("keeps the $name owner grant on a registered session read", async ({ scope, allowed }) => {
+    const { context } = fixture();
+    context.getRuntimeConfig = () => ({
+      gateway: {
+        roles: {
+          default: "guest",
+          definitions: {
+            guest: { agents: ["main"], scopes: ["operator.read"], sessions: { others: "none" } },
+          },
+        },
+      },
+    });
+    mocks.prepare.mockResolvedValue({
+      profileId: GATEWAY_OWNER_PROFILE_ID,
+      aliases: [GATEWAY_OWNER_PROFILE_ID],
+      role: null,
+      isCurrent: () => true,
+    });
+    mocks.ambient = {
+      agentId: "main",
+      sessionKey: key,
+      operationalRunInstance: { runId: "owner", instanceId: "occurrence" },
+    };
+    const client = createSyntheticPluginRuntimeClient({
+      scopes: ["operator.read"],
+      operatorRoleActor: { kind: "operator", profileId: GATEWAY_OWNER_PROFILE_ID },
+      operatorRunAuthority: scope
+        ? createTestOperatorAuthority({
+            profileId: GATEWAY_OWNER_PROFILE_ID,
+            scopes: [scope],
+          })
+        : undefined,
+    });
+    const handler = vi.fn<GatewayRequestHandler>(({ sessionAccessAuthority, respond }) => {
+      expectDefined(sessionAccessAuthority, "registered read").assertCurrent();
+      respond(true, {});
+    });
+    const respond = vi.fn();
+    await handleGatewayRequest({
+      req: { type: "req", id: "session-read", method, params: { sessionKey: key } },
+      respond,
+      client,
+      context,
+      methodRegistry: createGatewayMethodRegistry([
+        createPluginGatewayMethodDescriptor({
+          pluginId: "fixture",
+          name: method,
+          handler,
+          scope: "operator.read",
+          sessionAccess: { mode: "read" },
+        }),
+      ]),
+      isWebchatConnect: () => false,
+    });
+    expect(handler).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect(respond.mock.calls[0]?.[0]).toBe(allowed);
+  });
+
+  it("retires a cancelled read while membership refresh is pending without retiring the session", async () => {
+    const { client, context, projection } = fixture(["operator.read"], "alice");
+    const source = new AbortController();
+    const released = vi.fn();
+    const retain = vi.fn(() => released);
+    client.internal = {
+      operatorRunAuthority: createTestOperatorAuthority({
+        profileId: "alice",
+        scopes: ["operator.read"],
+        signal: source.signal,
+        retain,
+      }),
+    };
+    const { authority } = await prepareGatewaySessionAccessAuthority({
+      client,
+      context,
+      policy: { mode: "read" },
+      requestParams: { sessionKey: key },
+      ownSessionOnly: false,
+    });
+    hold(authority);
+    const viewer = hold(authority.retain());
+    const resource = hold(authority.retainSession());
+    authority.release();
+    const state = vi.spyOn(projection, "sharingTargetState").mockReturnValue({ status: "pending" });
+    const refresh = createDeferredCore<void>();
+    const prepare = vi.spyOn(projection, "prepareMembership").mockReturnValue(refresh.promise);
+    sessionChanges.emit({ all: true, scope: "config" });
+    await setImmediate();
+    expect(prepare).toHaveBeenCalled();
+    expect(viewer.signal.aborted).toBe(false);
+    expect(retain.mock.calls.length).toBeGreaterThan(released.mock.calls.length);
+    source.abort(new Error("read source cancelled"));
+    expect(viewer.signal.aborted).toBe(true);
+    expect(released).toHaveBeenCalledTimes(retain.mock.calls.length);
+    expect(resource.signal.aborted).toBe(false);
+    refresh.reject(new Error("membership unavailable"));
+    await setImmediate();
+    state.mockRestore();
+    expectCurrent(resource);
+    expect(() => viewer.assertCurrent()).toThrow("read source cancelled");
+  });
+
+  it.each([
     { name: "own session", creator: "alice", others: "none", allowed: true },
+    { name: "merged creator", creator: "former-alice", others: "none", allowed: true },
+    {
+      name: "merged invite",
+      creator: "bob",
+      others: "invited",
+      member: "former-alice",
+      allowed: true,
+    },
+    {
+      name: "unrelated invite",
+      creator: "bob",
+      others: "invited",
+      member: "former-bob",
+      allowed: false,
+    },
     { name: "shared session", creator: "bob", others: "view", allowed: true },
     { name: "no other sessions", creator: "bob", others: "none", allowed: false },
     { name: "no invitation", creator: "bob", others: "invited", allowed: false },
@@ -547,7 +668,12 @@ describe("session resource admission", () => {
     { name: "role scope", creator: "alice", others: "view", allowed: false, denyRole: true },
     { name: "grant scope", creator: "alice", others: "view", allowed: false, denyGrant: true },
   ] as const)("keeps the scheduled requester's read ceiling: $name", async (scenario) => {
-    const { context } = fixture(["operator.read"], scenario.creator);
+    const { context, projection } = fixture(["operator.read"], scenario.creator);
+    if ("member" in scenario) {
+      vi.spyOn(projection, "hasMembership").mockImplementation(
+        (_store, _key, id) => id === scenario.member,
+      );
+    }
     mocks.ambient = {
       agentId: "main",
       sessionKey: key,

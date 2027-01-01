@@ -1,5 +1,7 @@
 import "../../test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
@@ -23,6 +25,115 @@ import {
 } from "./view.test-support.ts";
 
 describe("WorkboardView", () => {
+  it("discards a late result review when the card switches runs at the same revision", async () => {
+    const card = createWorkboardCard({
+      status: "review",
+      sessionKey: "agent:main:fictional-review",
+      runId: "first-run",
+    });
+    const listing = (runId: string) => ({
+      requests: [
+        {
+          id: runId,
+          cardId: card.id,
+          tenant: "",
+          boardId: "default",
+          sessionKey: card.sessionKey,
+          runId,
+          status: "pending",
+          revision: 1,
+          result: { summary: `Report for ${runId}`, proof: [], artifacts: [] },
+        },
+      ],
+    });
+    const first = createDeferred<ReturnType<typeof listing>>();
+    let reads = 0;
+    const client = createWorkboardTestClient((method) => {
+      if (method === "workboard.resultReviews.list") {
+        reads += 1;
+        return reads === 1 ? first.promise : listing("second-run");
+      }
+      return undefined;
+    });
+    const { state, container, renderView } = createWorkboardView({ client, connected: true });
+    state.cards = [card];
+    state.detailCardId = card.id;
+    renderView({ revision: 1 });
+    await waitForFast(() => expect(reads).toBe(1));
+    state.cards = [{ ...card, runId: "second-run" }];
+    renderView({ revision: 2 });
+    await waitForFast(() => expect(container.textContent).toContain("Report for second-run"));
+    first.resolve(listing("first-run"));
+    await first.promise;
+    await Promise.resolve();
+    flush();
+    expect(container.textContent).not.toContain("Report for first-run");
+    expect(container.textContent).toContain("Report for second-run");
+  });
+
+  it.each(["success", "conflict", "reconnected"])(
+    "does not replace a new execution or client view with a late review: %s",
+    async (outcome) => {
+      const card = createWorkboardCard({
+        status: "review",
+        sessionKey: "agent:main:fictional-review",
+        runId: "previous-run",
+        updatedAt: 12,
+      });
+      const reply = createDeferred<unknown>();
+      const client = createWorkboardTestClient((method) => {
+        if (method === "workboard.resultReviews.resolve") {
+          return reply.promise;
+        }
+        return {
+          requests: [
+            {
+              id: "old-review",
+              cardId: card.id,
+              tenant: "",
+              boardId: "default",
+              sessionKey: card.sessionKey,
+              runId: card.runId,
+              status: "pending",
+              revision: 1,
+              result: { summary: "Previous report", proof: [], artifacts: [] },
+            },
+          ],
+        };
+      });
+      const { state, container, renderView } = createWorkboardView({ client, connected: true });
+      state.cards = [card];
+      state.detailCardId = card.id;
+      renderView({ canWrite: true });
+      (await waitForFast(() => requireButton(container, "Mark result reviewed"))).click();
+      await waitForFast(() => expect(state.busyCardIds.has(card.id)).toBe(true));
+      const replaced = outcome === "reconnected";
+      const next = replaced ? card : { ...card, runId: "next-run" };
+      state.cards = [next];
+      renderView({
+        canWrite: true,
+        revision: 2,
+        client: replaced
+          ? createWorkboardTestClient({ "workboard.resultReviews.list": { requests: [] } })
+          : client,
+      });
+      const receipt = { ...card, status: "done", updatedAt: 13 };
+      if (outcome === "conflict") {
+        reply.reject(
+          new GatewayProtocolRequestError({
+            code: "workboard_conflict",
+            message: "Card changed. Review and retry.",
+            details: { type: "workboard_card_conflict", card: receipt },
+          }),
+        );
+      } else {
+        reply.resolve({ card: receipt });
+      }
+      await waitForFast(() => expect(state.busyCardIds.size).toBe(0));
+      expect(state.cards).toEqual([next]);
+    },
+  );
+
   it("resolves only the card's exact result review through the native owner", async () => {
     const card = createWorkboardCard({
       status: "review",
