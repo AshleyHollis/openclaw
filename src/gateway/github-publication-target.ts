@@ -210,7 +210,9 @@ export async function prepareGitHubPublicationTarget(params: {
   );
   assertCurrent();
   const value: unknown = JSON.parse(raw);
-  const target = resolveGitHubRepositoryTarget(value, remote);
+  const target = resolveGitHubRepositoryTarget(value, remote, {
+    publisherLogin: params.identity.account.login,
+  });
   if (!target) {
     throw new Error("GitHub repository response omitted its publication target.");
   }

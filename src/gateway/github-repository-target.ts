@@ -35,6 +35,7 @@ export function resolveGitHubForkParent(value: unknown): GitHubRepositoryRef | u
 export function resolveGitHubRepositoryTarget(
   value: unknown,
   push: GitHubRepositoryRef,
+  options: { publisherLogin?: string } = {},
 ): GitHubRepositoryTarget | undefined {
   if (!isRecord(value)) {
     return undefined;
@@ -43,6 +44,14 @@ export function resolveGitHubRepositoryTarget(
   if (value.fork !== true) {
     return defaultBranch
       ? { fork: false, push, pullRequest: { ...push, defaultBranch } }
+      : undefined;
+  }
+  const publisherLogin = normalizeOptionalString(options.publisherLogin);
+  if (publisherLogin && push.owner.toLowerCase() === publisherLogin.toLowerCase()) {
+    // A user's own fork is the normal delivery target. Keep the PR inside that
+    // fork; only third-party forks are proposed against their parent repository.
+    return defaultBranch
+      ? { fork: true, push, pullRequest: { ...push, defaultBranch } }
       : undefined;
   }
   const parent = resolveGitHubForkParent(value);
@@ -79,7 +88,9 @@ export async function prepareRepositoryGitHubPublicationTarget(
     ),
   );
   assertCurrent();
-  const target = resolveGitHubRepositoryTarget(value, remote);
+  const target = resolveGitHubRepositoryTarget(value, remote, {
+    publisherLogin: identity.account.login,
+  });
   if (!target) {
     throw new Error("GitHub repository response omitted its publication target.");
   }
