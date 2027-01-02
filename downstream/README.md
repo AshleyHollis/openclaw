@@ -33,6 +33,49 @@ For a headless or remote checkout, authenticate the CLI once with `codex login -
 
 ## Local validation
 
+Run the local preflight **before requesting expensive CI**, in a clean, trusted
+checkout with dependencies already installed. Use a verified local base commit.
+The original one-argument command checks a component, not the final integration:
+
+```bash
+bash downstream/scripts/check-early.sh "$base_sha"
+```
+
+For an integration, pin the **planned combined commit** independently of the
+checkout. List every required tip, not just the last PR. For a selective backport
+use `--require "$tip:path"` for each reviewed file instead of claiming the whole
+tip was merged. The example uses a second clean worktree prepared at the exact
+base and names one optional Node Vitest file:
+
+```bash
+bash downstream/scripts/check-early.sh "$base_sha" \
+  --candidate "$combined_sha" --require "$release_tip" --require "$fix_tip" \
+  --baseline "$base_worktree" --test test/scripts/ci-collect-checks.test.ts
+```
+
+- Use full commit IDs for the candidate and prerequisites. The base must be an
+  ancestor. A required tip must be in the combined history, distinct from the
+  candidate and not already in the base. An explicit file pin checks the blob
+  and mode instead. Ancestry alone cannot detect a later revert; pin critical
+  files too. The tool does not discover missing requirements, fetch, install,
+  build a merge or dispatch CI.
+- The four existing checks (provider branching, session identity, schema reader
+  floor and assertion safety) run first. With `--baseline`, only failures are
+  replayed on the base. Matching diagnostics are a triage hint, **not a waiver**
+  or proof of a common cause. A changed test file is not compared.
+- Repeat `--test` for distinct tracked files. Runs are serial, one worker per
+  file, stopping on a failed prerequisite, interruption or incomplete report.
+  The defaults are `--timeout-seconds 600` per command and `--min-free-mib 512`
+  of sampled memory headroom (not a hard cap). After a stop, reduce the selection
+  or use a larger worker. Never add partial attempts to a rerun.
+- Diagnostics go to stderr. Keep stdout outside both worktrees: its JSON records
+  the base, head, tree, scope, per-check outcomes and completed test count.
+  Only a zero exit with `local: "passed"` verifies the selected local checks.
+  Missing, skipped, interrupted or inconsistent test results and unhandled
+  errors cannot pass. **CI passed** requires independent CI evidence for the
+  intended integration; **release ready** also requires the release controls.
+  This command always reports both as `not-assessed`.
+
 ```bash
 node --test downstream/scripts/downstream-tools.node-test.mjs
 node downstream/scripts/validate-release.mjs downstream/releases/2026.7.1-2.json
