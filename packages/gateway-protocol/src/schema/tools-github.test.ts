@@ -61,6 +61,8 @@ describe("GitHub tools protocol", () => {
   });
 
   it("accepts only the pinned device authorization URI and secret-free start response", () => {
+    accepts(StartParams, { scope: "agent", agentId: "main", includeProjects: true });
+    rejects(StartParams, { scope: "agent", agentId: "main", includeProjects: "admin:org" });
     accepts(StartParams, { scope: "agent", agentId: "main" });
     const result = {
       requestId: "github-device-11111111111111111111111111111111",

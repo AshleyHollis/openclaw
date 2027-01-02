@@ -378,7 +378,7 @@ async function exchangeGitHubOAuthToken(
 }
 
 export async function requestGitHubOAuthDeviceCode(
-  options: GitHubOAuthRequestOptions = {},
+  options: GitHubOAuthRequestOptions & { includeProjects?: boolean } = {},
 ): Promise<{
   deviceCode: string;
   userCode: string;
@@ -390,7 +390,8 @@ export async function requestGitHubOAuthDeviceCode(
     GITHUB_OAUTH_DEVICE_CODE_URL,
     new URLSearchParams({
       client_id: GITHUB_OAUTH_CLIENT_ID,
-      scope: GITHUB_OAUTH_SCOPE,
+      scope:
+        options.includeProjects === true ? `${GITHUB_OAUTH_SCOPE} project` : GITHUB_OAUTH_SCOPE,
     }),
     "device authorization",
     options,

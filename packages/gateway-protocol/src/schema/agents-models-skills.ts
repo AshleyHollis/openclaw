@@ -629,6 +629,7 @@ const GitHubDeviceRequestIdSchema = Type.String({
 });
 
 export const ToolsGitHubAuthorizeStartParamsSchema = closedObject({
+  includeProjects: Type.Optional(Type.Boolean()),
   scope: GitHubIdentityScopeSchema,
   agentId: NonEmptyString,
 });
