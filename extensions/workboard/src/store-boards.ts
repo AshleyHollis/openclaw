@@ -16,7 +16,6 @@ import type {
   PersistedWorkboardBoard,
   WorkboardCardStore,
   WorkboardKeyedStore,
-  WorkboardResultReviewStore,
   WorkboardSessionPlacementWrite,
   WorkboardSessionsBoardStore,
   WorkboardSubscriptionStore,
@@ -34,12 +33,18 @@ function emptyBoardSummary(id: string): WorkboardBoardSummary {
   return { id, total: 0, active: 0, archived: 0, byStatus: {} };
 }
 
+export class WorkboardBoardNotEmptyError extends Error {
+  constructor() {
+    super("board still has cards; archive it or move/delete the cards first.");
+    this.name = "WorkboardBoardNotEmptyError";
+  }
+}
+
 export class WorkboardBoardStore extends WorkboardStoreRuntime {
   protected readonly store: WorkboardCardStore;
   protected readonly boardStore: WorkboardKeyedStore<PersistedWorkboardBoard>;
   protected readonly subscriptionStore: WorkboardSubscriptionStore;
   protected readonly attachmentStore: WorkboardKeyedStore<PersistedWorkboardAttachment>;
-  private readonly reviews?: WorkboardResultReviewStore;
   private readonly sessionsBoardStore: WorkboardSessionsBoardStore;
 
   constructor(
@@ -49,7 +54,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
       sessionsBoard: WorkboardSessionsBoardStore;
       subscriptions: WorkboardSubscriptionStore;
       attachments: WorkboardKeyedStore<PersistedWorkboardAttachment>;
-      resultReviews?: WorkboardResultReviewStore;
       ready?: Promise<void>;
       close?: () => void | Promise<void>;
       runWithWriteAuthority?: WorkboardWriteAuthority;
@@ -58,19 +62,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
   ) {
     super(stores.close, stores.ready, stores.runWithWriteAuthority, stores.readWriteToken);
     this.store = this.trackCardStore(store);
-    const reviews = stores.resultReviews;
-    if (reviews) {
-      this.reviews = {
-        get: (id) => this.runOperation(() => reviews.get(id)),
-        list: (scope) => this.runOperation(() => reviews.list(scope)),
-        register: (...args) =>
-          this.trackMutation(
-            () => reviews.register(...args),
-            (result) => result !== false && result.inserted,
-          ),
-        resolve: (...args) => this.trackMutation(() => reviews.resolve(...args)),
-      };
-    }
     this.boardStore = this.track(stores.boards, { sessions: true });
     this.sessionsBoardStore = stores.sessionsBoard;
     this.subscriptionStore = {
@@ -79,20 +70,32 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     };
     this.attachmentStore = {
       ...this.track(stores.attachments, { notifyChanges: false }),
-      // Deletion also removes the card's metadata row, unlike blob-only registration.
       delete: (key) => this.trackMutation(() => stores.attachments.delete(key)),
     };
   }
 
-  protected resultReviewStore(): WorkboardResultReviewStore {
-    if (!this.reviews) {
-      throw new Error("Workboard result review persistence is unavailable.");
-    }
-    return this.reviews;
-  }
-
   async list(options: WorkboardListOptions = {}): Promise<WorkboardCard[]> {
     const boardId = normalizeBoardId(options.boardId);
+    if (options.lifecycle === true) {
+      return readCards(this.store, {
+        kind: "lifecycle",
+        ...(boardId === undefined ? {} : { boardId }),
+      });
+    }
+    const sessionKey =
+      typeof options.sessionKey === "string" && options.sessionKey.trim()
+        ? options.sessionKey.trim()
+        : undefined;
+    const runId =
+      typeof options.runId === "string" && options.runId.trim() ? options.runId.trim() : undefined;
+    if (sessionKey !== undefined || runId !== undefined) {
+      return readCards(this.store, {
+        kind: "lifecycle-event",
+        ...(sessionKey === undefined ? {} : { sessionKey }),
+        ...(runId === undefined ? {} : { runId }),
+        ...(boardId === undefined ? {} : { boardId }),
+      });
+    }
     return readCards(this.store, boardId === undefined ? undefined : { kind: "board", boardId });
   }
 
@@ -135,8 +138,6 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
               ...(sessionKey === undefined ? {} : { sessionKey }),
             },
           };
-          // A concurrent update may finish this read with older facts; the writer
-          // receipt invalidates them on the next request.
           return result;
         })
         .catch((error: unknown) => {
@@ -301,7 +302,7 @@ export class WorkboardBoardStore extends WorkboardStoreRuntime {
     return await this.enqueueMutation(async () => {
       const boardId = normalizeBoardIdRequired(id);
       if (await this.store.hasCards(boardId)) {
-        throw new Error("board still has cards; archive it or move/delete the cards first.");
+        throw new WorkboardBoardNotEmptyError();
       }
       for (const entry of await this.subscriptionStore.entries({ boardId })) {
         await this.subscriptionStore.delete(entry.key);

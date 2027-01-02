@@ -1,22 +1,25 @@
-/** Transactional LaunchAgent installation, staging, rollback, and removal. */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { NODE_SERVICE_KIND } from "./constants.js";
 import { isCurrentProcessInsideLaunchdService } from "./launchd-current-service.js";
+import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
 import {
   execLaunchctl,
   formatLaunchctlResultDetail,
   isLaunchctlNotLoaded,
 } from "./launchd-exec.js";
+import { readLaunchAgentGatewayForRemoval } from "./launchd-gateway-ownership.js";
 import { assertValidLaunchAgentLabel, resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { decodeLaunchdPlistMetadata, launchAgentStartupPolicyKeys } from "./launchd-plist.js";
 import {
+  assertNotMacAppLoginItem,
   bootstrapLaunchAgentOrThrow,
   compareLaunchAgentDefinitionSync,
   isLaunchAgentEnabled,
   probeLaunchAgentState,
+  readLoadedLaunchAgentState,
   resolveLaunchAgentGuiDomain,
   waitForLaunchAgentStart,
 } from "./launchd-runtime.js";
@@ -31,6 +34,8 @@ import { waitForLaunchAgentUnloaded } from "./launchd-stop.js";
 import { assertNoSystemLaunchDaemonOwnership } from "./launchd-system.js";
 import { formatLine, normalizeWindowsPathSeparators, writeFormattedLines } from "./output.js";
 import { resolveDaemonHomeDir } from "./paths.js";
+import { resolveGatewaySupervisorLogPaths } from "./restart-logs.js";
+import { removeReconcileBackups } from "./service-stage.js";
 import type { GatewayServiceInstallArgs, GatewayServiceManageArgs } from "./service-types.js";
 import {
   assertGatewayServiceUpdateCurrent,
@@ -38,16 +43,46 @@ import {
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
 
-async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Promise<void> {
+export async function uninstallLaunchAgent(
+  args: GatewayServiceManageArgs,
+  kind: "gateway" | "node" = "gateway",
+): Promise<void> {
+  const { env } = args;
   await assertExternalLaunchAgentMutation(env, "uninstall");
   const domain = resolveLaunchAgentGuiDomain();
   const label = resolveLaunchAgentLabel(env);
-  const plistPath = resolveLaunchAgentPlistPath(env);
-  const probe = await probeLaunchAgentState(`${domain}/${label}`);
-  if (probe.state !== "not-loaded") {
+  const { loaded, environmentFiles } =
+    kind === "gateway"
+      ? await readLaunchAgentGatewayForRemoval(env)
+      : { loaded: await readLoadedLaunchAgentState(env), environmentFiles: undefined };
+  if (environmentFiles) {
+    await fs.access(path.dirname(environmentFiles.envFile), fs.constants.W_OK);
+  }
+  if (loaded.loadState.status === "loaded") {
     await bootoutLaunchAgent(`${domain}/${label}`);
+    await waitForLaunchAgentUnloaded(
+      `${domain}/${label}`,
+      loaded.runtime?.pid === undefined ? [] : [loaded.runtime.pid],
+    );
   }
 
+  await removeLaunchAgentPlist(args, label);
+  if (environmentFiles) {
+    const contents = await fs.readFile(environmentFiles.envFile, "utf8");
+    if (contents.startsWith(`${LAUNCH_AGENT_ENV_FILE_HEADER}\n`)) {
+      await fs.unlink(environmentFiles.envFile);
+    }
+    await fs.unlink(environmentFiles.wrapper);
+    await fs.rmdir(path.dirname(environmentFiles.envFile)).catch(() => undefined);
+  }
+  await clearLaunchAgentOperatorDisable(env);
+  await removeReconcileBackups(resolveLaunchAgentPlistPath(env));
+  const { stdoutPath } = resolveGatewaySupervisorLogPaths(env);
+  args.stdout.write(`${formatLine("Service log is not removed", stdoutPath)}\n`);
+}
+
+async function removeLaunchAgentPlist({ env, stdout }: GatewayServiceManageArgs, label: string) {
+  const plistPath = resolveLaunchAgentPlistPath(env);
   try {
     await fs.lstat(plistPath);
   } catch (error) {
@@ -60,8 +95,6 @@ async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Pro
 
   const home = normalizeWindowsPathSeparators(resolveDaemonHomeDir(env));
   const trashDir = path.posix.join(home, ".Trash");
-  // A fixed name would replace an earlier Trash item, which macOS refuses without Full Disk
-  // Access unless this helper put that item there; a new name only adds to the Trash.
   const dest = path.join(trashDir, `${label}-${Date.now()}.plist`);
   try {
     const { trashed } = await removeBootedOutLaunchAgentPlist(plistPath, dest);
@@ -82,11 +115,6 @@ async function removeLaunchAgent({ env, stdout }: GatewayServiceManageArgs): Pro
     }
     throw createLaunchAgentRemovalError(error);
   }
-}
-
-export async function uninstallLaunchAgent(args: GatewayServiceManageArgs): Promise<void> {
-  await removeLaunchAgent(args);
-  await clearLaunchAgentOperatorDisable(args.env);
 }
 
 function createLaunchAgentRemovalError(error: unknown): Error {
@@ -145,6 +173,7 @@ export async function installLaunchAgent(
   const label = resolveLaunchAgentLabel(args.env);
   const domain = resolveLaunchAgentGuiDomain();
   const serviceTarget = `${domain}/${label}`;
+  await assertNotMacAppLoginItem(args.env);
   const { publication, previousJob, restoreLoaded, enabled, startAfterBootstrap, keepIdle } =
     await withGatewayServiceInstallationRecovery(
       async () => {
@@ -182,7 +211,6 @@ export async function installLaunchAgent(
           captured.kind === "local" &&
           args.env.OPENCLAW_SERVICE_KIND !== NODE_SERVICE_KIND
         ) {
-          // A forced install can also repair an unparseable plist with the install defaults.
           const plist = await decodeLaunchdPlistMetadata(previous.contents).catch(
             ignoreNonCleanupCommandError,
           );
@@ -257,7 +285,6 @@ export async function installLaunchAgent(
     await (publication.kind === "local"
       ? publication.files.assertCurrent()
       : publication.hooks.beforeWrite());
-    // Recheck immediately before activation; another supervisor can appear during publication.
     await assertNoSystemLaunchDaemonOwnership(label);
     assertGatewayServiceUpdateCurrent();
     if (previousJob) {
@@ -288,8 +315,6 @@ export async function installLaunchAgent(
         install,
         async () => {
           const files = publication.files;
-          // A booted-out process that never exits, or a failing hook, never skips restoring the
-          // previous agent; its error is thrown once that recovery is done.
           let failure: { error: unknown } | undefined;
           if (activation !== "untouched") {
             await files.assertCurrent();
@@ -306,9 +331,6 @@ export async function installLaunchAgent(
               await files.assertCurrent();
               await bootoutLaunchAgent(serviceTarget);
             }
-            // bootout can return while a booted-out job's processes, the replacement's or the
-            // previous agent's, are still exiting, and the hook may change files they run from,
-            // so it runs only once they are gone.
             const pids = [
               previousJob?.runtime.pid,
               current.state === "running" ? current.runtime.pid : 0,

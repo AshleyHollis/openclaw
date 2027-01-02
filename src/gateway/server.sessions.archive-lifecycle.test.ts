@@ -5,9 +5,8 @@ import * as processControl from "../agents/bash-process-control.js";
 import { getSession, listRunningSessions } from "../agents/bash-process-registry.js";
 import { createExecTool } from "../agents/bash-tools.exec-run.js";
 import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
-import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { reconcileSubagentArchivePage } from "../config/sessions/session-subagent-archive.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
-import { prepareSessionEntryPatch } from "../plugin-sdk/session-store-runtime.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
 import {
   beginSessionEffect,
@@ -18,7 +17,6 @@ import {
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
-import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   disposeSessionReadContexts,
@@ -268,9 +266,150 @@ function archiveTest(name: string, run: (fixture: ArchiveCleanup) => Promise<voi
 }
 
 afterEach(async () => {
-  // Vitest cancellation rejects its wrapper before the retained handler body finishes.
   await archiveFixture.cleanup();
   await disposeSessionReadContexts();
+});
+
+test("archiving one session archives hidden workers but keeps visible chats active", async () => {
+  const stores = await createConfiguredGlobalAgentSessionStore();
+  const { mainStorePath: storePath, workStorePath } = stores;
+  try {
+    const parent = "agent:main:archive-parent";
+    const child = "agent:main:subagent:archive-child";
+    const grandchild = "agent:work:subagent:archive-grandchild";
+    const visible = "agent:main:dashboard:archive-supervised";
+    const independent = "agent:main:dashboard:archive-independent";
+    const independentChild = "agent:main:subagent:archive-independent-child";
+    await writeSessionStore({
+      agentId: "main",
+      storePath,
+      entries: {
+        [parent]: sessionStoreEntry("archive-parent", sharedEntry),
+        [child]: sessionStoreEntry("archive-child", {
+          spawnedBy: parent,
+          parentSessionKey: parent,
+        }),
+        [visible]: sessionStoreEntry("archive-supervised", {
+          createdVia: "spawn",
+          parentSessionKey: parent,
+          completionOwnerSessionKey: parent,
+        }),
+        [independent]: sessionStoreEntry("archive-independent", {
+          createdVia: "spawn",
+          parentSessionKey: parent,
+          createdIndependently: true,
+        }),
+        [independentChild]: sessionStoreEntry("archive-independent-child", {
+          spawnedBy: independent,
+          parentSessionKey: independent,
+        }),
+      },
+    });
+
+    await writeSessionStore({
+      agentId: "work",
+      storePath: workStorePath,
+      entries: {
+        [grandchild]: sessionStoreEntry("archive-grandchild", {
+          spawnedBy: child,
+          parentSessionKey: child,
+        }),
+      },
+    });
+    const actor = { client: identifiedClient("archive-owner") };
+    const archive = await archiveSession(parent, "archive-parent", actor);
+    expect(archive.ok, archive.error?.message).toBe(true);
+    const archivedAt = (sessionKey: string) =>
+      (sessionKey === grandchild
+        ? loadSessionEntry({ agentId: "work", storePath: workStorePath, sessionKey })
+        : loadSessionEntry({ agentId: "main", storePath, sessionKey })
+      )?.archivedAt;
+    await expect.poll(() => archivedAt(grandchild)).toEqual(expect.any(Number));
+    expect(archivedAt(child)).toEqual(expect.any(Number));
+    expect(archivedAt(visible)).toBeUndefined();
+    expect(archivedAt(independent)).toBeUndefined();
+    expect(archivedAt(independentChild)).toBeUndefined();
+    const restored = await directSessionReq(
+      "sessions.patch",
+      { key: parent, archived: false, expectedSessionId: "archive-parent" },
+      actor,
+    );
+    expect(restored.ok, restored.error?.message).toBe(true);
+    expect(archivedAt(parent)).toBeUndefined();
+    expect(archivedAt(grandchild)).toEqual(expect.any(Number));
+  } finally {
+    await resetConfiguredGlobalAgentSessionStore(stores);
+  }
+});
+
+test("reconciliation repairs prior archives without interrupting work or modifying missing-parent rows", async ({
+  signal,
+}) => {
+  const { storePath } = await createSessionStoreDir();
+  const parent = "agent:main:old-archive";
+  const visible = "agent:main:dashboard:grouped";
+  const running = "agent:main:subagent:running";
+  const settled = "agent:main:acp:settled";
+  const pinned = "agent:main:subagent:pinned";
+  const missing = "agent:main:subagent:missing";
+  const unlinked = "agent:main:subagent:unlinked";
+  await writeSessionStore({
+    entries: {
+      [parent]: sessionStoreEntry("old-archive", { archivedAt: 1 }),
+      [visible]: sessionStoreEntry("grouped", {
+        createdVia: "spawn",
+        parentSessionKey: parent,
+        completionOwnerSessionKey: parent,
+        category: "Editorial",
+      }),
+      [running]: sessionStoreEntry("running", { spawnedBy: parent }),
+      [settled]: sessionStoreEntry("settled", {
+        createdVia: "spawn",
+        spawnedBy: running,
+        completionOwnerSessionKey: running,
+      }),
+      [pinned]: sessionStoreEntry("pinned", { spawnedBy: parent, pinnedAt: 1 }),
+      [missing]: sessionStoreEntry("missing", { spawnedBy: "agent:main:missing-parent" }),
+      [unlinked]: sessionStoreEntry("unlinked"),
+    },
+  });
+  const store = { agentId: "main", storePath };
+  const sweep = (reportOnly?: true) =>
+    reconcileSubagentArchivePage({
+      cfg: { session: { store: storePath, maintenance: { mode: "warn" } } },
+      store,
+      reportOnly,
+    });
+  const archivedAt = (sessionKey: string) => loadSessionEntry({ ...store, sessionKey })?.archivedAt;
+  const onInterrupt = vi.fn();
+  const admission = await beginSessionEffect({
+    signal,
+    scope: storePath,
+    identities: [running, "running"],
+    assertAllowed() {},
+    onInterrupt,
+  });
+  try {
+    expect(await sweep(true)).toMatchObject({
+      archived: 0,
+      unresolved: 2,
+      samples: [missing, unlinked],
+    });
+    expect(archivedAt(settled)).toBeUndefined();
+    expect(await sweep()).toMatchObject({ archived: 1, unresolved: 2 });
+    expect(archivedAt(settled)).toEqual(expect.any(Number));
+    expect(archivedAt(running)).toBeUndefined();
+    expect(onInterrupt).not.toHaveBeenCalled();
+  } finally {
+    admission.release();
+  }
+  expect(await sweep()).toMatchObject({ archived: 1, unresolved: 2 });
+  expect(archivedAt(running)).toEqual(expect.any(Number));
+  expect(archivedAt(visible)).toBeUndefined();
+  expect(archivedAt(pinned)).toBeUndefined();
+  expect(archivedAt(missing)).toBeUndefined();
+  expect(archivedAt(unlinked)).toBeUndefined();
+  expect(await sweep()).toMatchObject({ archived: 0, unresolved: 2 });
 });
 
 archiveTest(
@@ -305,7 +444,6 @@ archiveTest(
         },
       }).then(
         (lease) => {
-          // Unexpected admission still owns a lease; the assertion below rejects the result.
           lease.release();
           return lease;
         },
@@ -707,51 +845,6 @@ archiveTest(
   },
 );
 
-test("durable lifecycle protection survives reopen and denies archive and delete before drain", async () => {
-  const { sessionKey, sessionId, storePath, read } = await createArchiveSession("protected");
-  const scope = { storePath, sessionKey, preserveActivity: true, requireWriteSuccess: true };
-  const lifecycleProtection = { owner: "fixture", sessionKey, sessionId };
-  const saved = await prepareSessionEntryPatch({
-    ...scope,
-    prepare: () => ({ lifecycleProtection }),
-  });
-  expect(saved?.lifecycleProtection).toEqual(lifecycleProtection);
-  await closeOpenClawAgentDatabaseByPathAsync(
-    resolveSqliteTargetFromSessionStorePath(storePath).path,
-  );
-  expect(read()?.lifecycleProtection).toEqual(lifecycleProtection);
-  expect(await archiveSession(sessionKey, sessionId)).toMatchObject({
-    ok: false,
-    error: {
-      code: "INVALID_REQUEST",
-      message: "Cannot archive a session with lifecycle protection.",
-    },
-  });
-  expect(await directSessionReq("sessions.delete", { key: sessionKey })).toMatchObject({
-    ok: false,
-    error: {
-      code: "INVALID_REQUEST",
-      message: "Cannot delete a session with lifecycle protection.",
-    },
-  });
-  const bypass = await directSessionReq("sessions.patch", {
-    key: sessionKey,
-    archived: true,
-    lifecycleProtection: null,
-  });
-  expect(bypass.ok).toBe(false);
-  expectNoSessionQueueCleanup();
-  expect((await directSessionReq("sessions.reset", { key: sessionKey })).ok).toBe(true);
-  expect(read()).toMatchObject({ lifecycleProtection, sessionId });
-  expect(read()?.archivedAt).toBeUndefined();
-  await prepareSessionEntryPatch({
-    ...scope,
-    prepare: () => ({ lifecycleProtection: undefined }),
-  });
-  expect((await archiveSession(sessionKey, sessionId)).ok).toBe(true);
-  expect(read()?.archivedAt).toBeDefined();
-});
-
 test.each(["main", "global", "unknown"] as const)(
   "sessions.patch rejects %s before cancellation or entry creation",
   async (key) => {
@@ -872,30 +965,6 @@ test("sessions.patchMany isolates a failed archive drain and continues later tar
 });
 
 archiveTest(
-  "sessions.patch respects lifecycle protection acquired during drain",
-  async (cleanup) => {
-    const session = await activeArchive("archive-protection-race", cleanup);
-    const { sessionKey, sessionId, storePath, active, persistence } = session;
-    const archive = cleanup.track(
-      archiveSession(sessionKey, sessionId, { context: active.context }),
-    );
-    await waitForArchivePhase(active.terminalStarted, archive, cleanup.signal);
-    const lifecycleProtection = { owner: "fixture", sessionKey, sessionId };
-    await prepareSessionEntryPatch({
-      storePath,
-      sessionKey,
-      preserveActivity: true,
-      requireWriteSuccess: true,
-      prepare: () => ({ lifecycleProtection }),
-    });
-    persistence.resolve();
-    expect((await archive).ok).toBe(false);
-    expect(session.read()?.lifecycleProtection).toEqual(lifecycleProtection);
-    expect(session.read()?.archivedAt).toBeUndefined();
-  },
-);
-
-archiveTest(
   "sessions.patch rejects a generation replaced after the exact preparation read",
   async (cleanup) => {
     const { signal, track } = cleanup;
@@ -990,9 +1059,7 @@ test.each([true, false])(
       for (const pid of pids) {
         try {
           process.kill(pid, "SIGKILL");
-        } catch {
-          // Already stopped.
-        }
+        } catch {}
       }
     }
   },

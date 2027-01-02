@@ -10,7 +10,6 @@ import {
 import { modelRequestBodyState } from "../transports/model-request-body.js";
 import { responsesServiceTierObserver } from "../transports/openai-responses-contracts.js";
 import { copyProviderAcceptanceObserver } from "../transports/transport-stream-shared.js";
-// Simple provider option helpers normalize lightweight provider configuration.
 import type { Model, SimpleStreamOptions, ThinkingBudgets, ThinkingLevel } from "../types.js";
 
 type FirstEventStreamOptions = {
@@ -40,6 +39,9 @@ export function buildBaseOptions(
     apiKey: apiKey || options?.apiKey,
     transport: options?.transport,
     cacheRetention: options?.cacheRetention,
+    ...(options?.cacheRetentionDefault !== undefined
+      ? { cacheRetentionDefault: options.cacheRetentionDefault }
+      : {}),
     ...(options?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     promptCacheTtl: options?.promptCacheTtl,
     sessionId: options?.sessionId,
@@ -61,6 +63,12 @@ export function buildBaseOptions(
   return copyProviderAcceptanceObserver(options, baseOptions);
 }
 
+export function resolvePositiveModelMaxTokens(maxTokens: number | undefined): number | undefined {
+  return typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
+    ? maxTokens
+    : undefined;
+}
+
 export function clampMaxTokensToModel(model: Model, requestedMaxTokens: number): number;
 export function clampMaxTokensToModel(
   model: Model,
@@ -70,9 +78,12 @@ export function clampMaxTokensToModel(
   model: Model,
   requestedMaxTokens: number | undefined,
 ): number | undefined {
-  return requestedMaxTokens === undefined
-    ? undefined
-    : Math.max(1, Math.min(requestedMaxTokens, model.maxTokens ?? requestedMaxTokens));
+  if (requestedMaxTokens === undefined) {
+    return undefined;
+  }
+  const effectiveModelMaxTokens =
+    resolvePositiveModelMaxTokens(model.maxTokens) ?? requestedMaxTokens;
+  return Math.max(1, Math.min(requestedMaxTokens, effectiveModelMaxTokens));
 }
 
 export function clampReasoning(effort: ThinkingLevel): Exclude<ThinkingLevel, "xhigh">;
@@ -86,7 +97,6 @@ export function clampReasoning(
 }
 
 export function adjustMaxTokensForThinking(
-  // Undefined means no explicit caller cap. Use the model cap and fit thinking inside it.
   baseMaxTokens: number | undefined,
   modelMaxTokens: number,
   reasoningLevel: ThinkingLevel,

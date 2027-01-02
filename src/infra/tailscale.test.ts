@@ -53,8 +53,10 @@ describe("tailscale helpers", () => {
       "OPENCLAW_TEST_TAILSCALE_FIXTURE_COMMAND_LOG",
       "NODE_ENV",
       "PATH",
+      "TAILSCALE_BE_CLI",
       "VITEST",
     ]);
+    delete process.env.TAILSCALE_BE_CLI;
     process.env.OPENCLAW_TEST_TAILSCALE_BINARY = "tailscale";
     process.env.VITEST ??= "true";
   });
@@ -174,8 +176,6 @@ describe("tailscale helpers", () => {
   describe("waitForTailscaleBackendReady", () => {
     const status = (BackendState: string) => ({ ...jsonReply({ BackendState }), stderr: "" });
 
-    // Connect-failure wording as emitted by the tailscale CLI (cmd/tailscale/cli/diag.go),
-    // which differs by platform and by whether a tailscaled process was found.
     it("waits while the daemon is not accepting connections yet", async () => {
       const stderr =
         "failed to connect to local tailscaled process; is the Tailscale service running?";
@@ -530,9 +530,29 @@ describe("tailscale helpers", () => {
         await expect(claim).rejects.toThrow("Funnel is not enabled on your tailnet.");
         expect(fires).toBe(1);
       } finally {
-        // Leave the native deadline armed if fixture readiness fails; await real worker cleanup.
         await completion;
         timerSpy.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "runs the macOS app executable as a CLI when no terminal is attached",
+    async () => {
+      const fixture = fileURLToPath(
+        new URL("../../test/fixtures/tailscale-macos-app-fixture.mjs", import.meta.url),
+      );
+      process.env.OPENCLAW_TEST_TAILSCALE_BINARY = fixture;
+
+      const claim = await claimTailscaleRoute("serve", 18791, 18791, vi.fn());
+      try {
+        expect(claim.isActive()).toBe(true);
+        await expect(getTailnetHostnameAfterServe()).resolves.toBe("mac.tailnet.ts.net");
+        await expect(getTailnetHostname(undefined, fixture)).resolves.toBe("mac.tailnet.ts.net");
+        await expect(hasTailscaleFunnelRouteForPort(18789)).resolves.toBe(true);
+        await expect(readWhois("100.64.0.99")).resolves.toMatchObject({ login: "mac@example.com" });
+      } finally {
+        await claim.stop();
       }
     },
   );

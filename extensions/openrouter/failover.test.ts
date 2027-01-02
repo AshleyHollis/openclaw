@@ -1,4 +1,3 @@
-// OpenRouter failover tests keep vendor error policy at its owning plugin boundary.
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeAll, describe, expect, it } from "vitest";
 import openrouterPlugin from "./index.js";
@@ -25,12 +24,28 @@ describe("OpenRouter failover classification", () => {
     ["API key budget limit reached", "billing"],
     ["API key budget limit hit", "billing"],
     ["Provider returned error", "timeout"],
+    [
+      "404 No endpoints found matching your data policy (Free model publication). Configure: https://openrouter.ai/settings/privacy",
+      "route_unavailable",
+    ],
+    ["404 No endpoints found for example/missing.", undefined],
   ] as const)("maps %s to %s", (errorMessage, expected) => {
     expect(classifyOpenRouterFailure(errorMessage, "openrouter")).toBe(expected);
   });
 
+  it("limits data policy refusals to OpenRouter without overriding auth or billing", () => {
+    const message = "No endpoints found matching your data policy";
+    expect(classifyOpenRouterFailure(message, "openrouter", 404)).toBe("route_unavailable");
+    expect(classifyOpenRouterFailure(message, "custom-openrouter", 404)).toBeUndefined();
+    for (const status of [401, 402, 403, 429]) {
+      expect(classifyOpenRouterFailure(message, "openrouter", status)).toBeUndefined();
+    }
+    expect(classifyOpenRouterFailure(`Key limit hit. ${message}`, "openrouter", 403)).toBe(
+      "billing",
+    );
+  });
+
   it("recognizes documented spending budgets without treating other 403s as billing", () => {
-    // https://openrouter.ai/docs/api_reference/errors-and-debugging#budget-errors
     for (const limitSource of [
       "openrouter_guardrail_budget",
       "openrouter_workspace_budget",
@@ -41,7 +56,6 @@ describe("OpenRouter failover classification", () => {
         message: "Request rejected",
         metadata: { limit_source: limitSource },
       };
-      // The transport preserves both a full response and its inner error as body details.
       for (const body of [error, { error }]) {
         const text = JSON.stringify(body);
         expect(classifyOpenRouterFailure(text, "openrouter", 403)).toBe("billing");

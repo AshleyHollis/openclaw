@@ -62,6 +62,36 @@ async function executeAndApply(
 }
 
 describe("resolveTransientCronRetryDecision", () => {
+  it.each(["at", "every"] as const)(
+    "keeps the overload cause and emits a plain warning after possible writes for %s jobs",
+    async (scheduleKind) => {
+      const job = makeJob(scheduleKind);
+      job.owner = { sessionKey: "agent:main:owner" };
+      job.failureAlert = { after: 1 };
+      job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
+      const notices = await executeAndApply(job, {
+        runIsolatedAgentJob: async () => ({
+          status: "error",
+          error: "Request failed",
+          errorClassification: { kind: "reason", reason: "overloaded" },
+          hadPotentialSideEffects: true,
+        }),
+      });
+      expect(job.state.lastErrorReason).toBe("overloaded");
+      expect(job.enabled).toBe(scheduleKind === "every");
+      expect(job.state.nextRunAtMs).toBe(
+        scheduleKind === "every" ? startedAt + 60 * 60_000 : undefined,
+      );
+      expect(notices).toMatchObject([
+        {
+          kind: "failure-alert",
+          plainOnly: true,
+          payload: { text: expect.stringContaining("This run may have made changes") },
+        },
+      ]);
+    },
+  );
+
   it("emits only a plain alert when the automation's human owner is missing", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const job = makeJob("at");
@@ -78,7 +108,7 @@ describe("resolveTransientCronRetryDecision", () => {
         {
           kind: "failure-alert",
           plainOnly: true,
-          payload: { text: expect.stringContaining("Ask an administrator to review the owner") },
+          payload: { text: expect.stringContaining("Cause: automation-owner-removed") },
         },
       ]);
     });
@@ -94,7 +124,6 @@ describe("resolveTransientCronRetryDecision", () => {
       using _ = vi
         .spyOn(profileReads, "prepareCurrentUserProfileIdentity")
         .mockImplementationOnce(async (...args) => {
-          // Maintenance starts after queue preparation and releases the store before the retry.
           const maintenance = acquireStateDatabaseSchemaLease(resolveOpenClawStateSqlitePath());
           try {
             return await readProfile(...args);
@@ -184,6 +213,15 @@ describe("resolveTransientCronRetryDecision", () => {
       expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
     },
   );
+
+  it("retries a one-shot whose unattributed failure is a versioned HTTP 5xx (#197710)", async () => {
+    const job = makeJob("at");
+    await executeAndApply(job, {
+      runIsolatedAgentJob: vi.fn(async () => ({ status: "error" as const, error: "HTTP/2 502" })),
+    });
+    expect(job.enabled).toBe(true);
+    expect(job.state.nextRunAtMs).toBe(endedAt + 30_000);
+  });
 
   it.each([
     { reason: "auth_permanent", consecutiveErrors: 1, expected: "permanent error" },

@@ -1,4 +1,5 @@
 import { Portal, render } from "@solidjs/web";
+import { createSignal } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { t } from "../../../i18n/index.ts";
 import type { ChatSelectionSource } from "../../../lib/chat/chat-types.ts";
@@ -26,8 +27,9 @@ export function showChatAnnotationEditor(options: {
   selectionAnchor?: { selection: ChatSelectionSource; bubbles?: Iterable<HTMLElement> };
   comment: string;
   expanded?: boolean;
+  sideChat?: boolean;
   readSignal?: AbortSignal;
-  onSave: (comment: string) => boolean | void;
+  onSave: (comment: string) => boolean | void | Promise<boolean>;
   onDelete?: () => void;
   onCancel?: () => void;
 }) {
@@ -35,6 +37,13 @@ export function showChatAnnotationEditor(options: {
     return undefined;
   }
   removeChatSelectionPopup();
+  const [sending, setSending] = createSignal(false);
+  const actionLabel = () =>
+    !options.sideChat
+      ? t("chat.messages.saveAnnotation")
+      : sending()
+        ? t("chat.runControls.sendMessage")
+        : t("chat.rail.show");
   let popup!: HTMLDivElement;
   let input!: HTMLTextAreaElement;
   let confirm!: HTMLButtonElement;
@@ -45,12 +54,28 @@ export function showChatAnnotationEditor(options: {
     removeChatSelectionPopup();
     options.onCancel?.();
   };
-  const save = () => {
+  const save = async () => {
+    if (saveButton.disabled) {
+      return;
+    }
     if (options.readSignal?.aborted) {
       removeChatSelectionPopup();
       return;
     }
-    if (options.onSave(input.value) !== false) {
+    const result = options.onSave(input.value);
+    if (result instanceof Promise) {
+      saveButton.disabled = true;
+      input.readOnly = true;
+      try {
+        if (!(await result) || signal.aborted) {
+          return;
+        }
+      } finally {
+        saveButton.disabled = false;
+        input.readOnly = false;
+      }
+    }
+    if (result !== false) {
       removeChatSelectionPopup();
     }
   };
@@ -74,7 +99,7 @@ export function showChatAnnotationEditor(options: {
         matchesShortcutCombo(KEYBOARD_SHORTCUT_COMBOS.modifiedEnter, event))
     ) {
       event.preventDefault();
-      save();
+      void save();
     }
     if (event.key === "Tab") {
       const focusable = [input, confirm, remove, cancelButton, saveButton].filter(
@@ -110,11 +135,16 @@ export function showChatAnnotationEditor(options: {
             ref={(element) => {
               input = element;
             }}
-            value={options.comment}
+            defaultValue={options.comment}
             rows={1}
             placeholder={t("chat.messages.annotationComment")}
             aria-label={t("chat.messages.annotationComment")}
-            onInput={resizeInput}
+            onInput={() => {
+              if (options.sideChat) {
+                setSending(Boolean(input.value.trim()));
+              }
+              resizeInput();
+            }}
             onCompositionEnd={recordCompositionEnd}
             onKeyUp={clearCompositionEnd}
             onBlur={clearCompositionEnd}
@@ -125,10 +155,11 @@ export function showChatAnnotationEditor(options: {
             }}
             type="button"
             class="btn primary chat-annotation-editor__confirm"
-            aria-label={t("chat.messages.saveAnnotation")}
-            onClick={save}
+            aria-label={actionLabel()}
+            title={options.sideChat ? actionLabel() : undefined}
+            onClick={() => void save()}
           >
-            <Icon name="cornerDownLeft" />
+            <Icon name={sending() ? "arrowUp" : "cornerDownLeft"} />
           </button>
           <div class="chat-annotation-editor__controls">
             <button
@@ -166,7 +197,7 @@ export function showChatAnnotationEditor(options: {
               type="button"
               class="btn primary"
               aria-label={t("common.save")}
-              onClick={save}
+              onClick={() => void save()}
             >
               {t("common.save")}
             </button>
@@ -176,10 +207,6 @@ export function showChatAnnotationEditor(options: {
     ),
     document.createElement("div"),
   );
-  // A width or height change repositions the editor and makes the transcript
-  // follow its end by scrolling. That layout compensation must not discard a
-  // comment the user is still writing, so an edited comment survives the
-  // scroll; an untouched editor still closes, keeping its existing behavior.
   const originalComment = options.comment;
   const signal = mountChatSelectionPopup(
     popup,
@@ -194,13 +221,11 @@ export function showChatAnnotationEditor(options: {
     observer.observe(options.anchorElement, { attributes: true });
     listen(signal, "abort", () => observer.disconnect(), { once: true });
   }
-  // Resolve text only when this lazy editor opens, not on the chat boot path.
   const anchor = options.selectionAnchor;
   const sourceRange = anchor?.bubbles
     ? resolveChatCommentAnchor(anchor.bubbles, anchor.selection)?.range
     : undefined;
   if (sourceRange && typeof Highlight !== "undefined") {
-    // Keep the passage visible as a selection after focus moves into the textarea.
     CSS.highlights.set("openclaw-comment", new Highlight(sourceRange));
     listen(signal, "abort", () => CSS.highlights.delete("openclaw-comment"), {
       once: true,

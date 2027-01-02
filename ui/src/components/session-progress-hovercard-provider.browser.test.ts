@@ -1,18 +1,11 @@
 import type { ProgressCard } from "@openclaw/gateway-protocol";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { userEvent } from "vitest/browser";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createHovercard } from "./session-progress-hovercard.test-support.ts";
 
 const key = "agent:research:provider-probe";
 const mountedProviders: HTMLElement[] = [];
-
-async function focusTrigger(trigger: HTMLElement) {
-  trigger.blur();
-  trigger.focus();
-  expect(document.activeElement).toBe(trigger);
-  vi.advanceTimersByTime(0);
-  await drainTurn();
-}
 
 function fixture(markdown: string) {
   const card: ProgressCard = { sessionKey: key, revision: 1, updatedAt: 1, markdown };
@@ -23,7 +16,13 @@ function fixture(markdown: string) {
       mountedProviders.push(h.provider);
       await h.mount();
     },
-    focus: () => focusTrigger(h.trigger),
+    async focus() {
+      h.trigger.blur();
+      h.trigger.focus();
+      expect(document.activeElement).toBe(h.trigger);
+      vi.advanceTimersByTime(0);
+      await drainTurn();
+    },
   };
 }
 
@@ -38,6 +37,10 @@ function portal() {
 
 const expectText = (text: string) =>
   waitForSolid(() => expect(portal()?.textContent).toContain(text));
+
+beforeEach(async () => {
+  await userEvent.hover(document.documentElement, { position: { x: 0, y: 0 } });
+});
 
 afterEach(async () => {
   for (const provider of mountedProviders.splice(0)) {
@@ -114,8 +117,8 @@ it("shows late progress for a focused session outside the sidebar list", async (
   h.provider.lookupSidebarRow = null;
   mountedProviders.push(h.provider);
   await h.mount();
-  await focusTrigger(h.trigger);
-  await waitForSolid(() => expect(h.getReads()).toBe(1));
+  h.trigger.focus();
+  await drainTurn();
   expect(portal()).toBeNull();
   await h.releaseProgress();
   await expectText("research progress");

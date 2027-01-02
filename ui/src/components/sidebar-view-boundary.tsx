@@ -31,7 +31,6 @@ function SidebarViewError(props: { error: unknown; reset: () => void }) {
   );
 }
 
-/** The fixed sidebar shell stays mounted while an optional view loads. */
 export function SidebarViewBoundary(
   props: ParentProps<{ fallback?: import("@solidjs/web").JSX.Element }>,
 ) {
@@ -39,7 +38,7 @@ export function SidebarViewBoundary(
     <Errored fallback={(error, reset) => <SidebarViewError error={error()} reset={reset} />}>
       <Loading
         fallback={
-          props.fallback === undefined ? (
+          props.fallback ?? (
             <div
               class="sidebar-view-loading sidebar-view-loading__rows"
               role="status"
@@ -59,8 +58,6 @@ export function SidebarViewBoundary(
                 )}
               </Repeat>
             </div>
-          ) : (
-            props.fallback
           )
         }
       >

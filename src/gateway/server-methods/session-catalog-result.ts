@@ -1,16 +1,52 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
-import type {
-  SessionCatalog,
-  SessionCatalogShareRoute,
+import {
+  ErrorCodes,
+  type SessionCatalog,
+  type SessionCatalogShareRoute,
 } from "../../../packages/gateway-protocol/src/index.js";
-import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
+import {
+  GATEWAY_STARTUP_RETRY_AFTER_MS,
+  gatewayStartupUnavailableDetails,
+} from "../../../packages/gateway-protocol/src/startup-unavailable.js";
+import type {
+  SessionCatalogCreateTarget,
+  SessionCatalogProvider,
+} from "../../plugins/session-catalog.js";
+import { respondError } from "./response.js";
+import type { GatewayRequestContext, RespondFn } from "./types.js";
+
+export function respondMissingSessionCatalog(params: {
+  method: string;
+  catalogId: string;
+  respond: RespondFn;
+  context: Pick<GatewayRequestContext, "unavailableGatewayMethods">;
+}): void {
+  if (params.context.unavailableGatewayMethods?.size) {
+    respondError(
+      params.respond,
+      ErrorCodes.UNAVAILABLE,
+      `session catalog not published yet: ${params.catalogId}; gateway startup is still completing, retry`,
+      {
+        retryable: true,
+        retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
+        details: { ...gatewayStartupUnavailableDetails(), method: params.method },
+      },
+    );
+    return;
+  }
+  respondError(
+    params.respond,
+    ErrorCodes.INVALID_REQUEST,
+    `unknown session catalog: ${params.catalogId}`,
+  );
+}
 
 export function catalogResult(
   provider: SessionCatalogProvider,
   shareRoute: SessionCatalogShareRoute | undefined,
   hosts: SessionCatalog["hosts"],
   error?: SessionCatalog["error"],
-  createModel?: string,
+  createTarget?: SessionCatalogCreateTarget,
 ): SessionCatalog {
   return {
     id: provider.id,
@@ -21,10 +57,10 @@ export function catalogResult(
       continueSession: Boolean(provider.continueSession || provider.copyToGatewaySession),
       archive: Boolean(provider.archive),
       ...(provider.openTerminal ? { openTerminal: true } : {}),
-      ...(createModel
+      ...(createTarget
         ? {
             createSession: {
-              model: createModel,
+              model: createTarget.model,
               ...(provider.startTerminalSession ? { startTerminal: true } : {}),
             },
           }

@@ -53,6 +53,7 @@ import {
 import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
 import type { AnyAgentTool } from "../tools/common.js";
+import { resolveHostedSessionsSendOptions } from "../tools/conversation-tools.js";
 import {
   getGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -124,6 +125,39 @@ describe("agent harness host capability", () => {
       host.closeAdmission();
     }
   });
+
+  it.each([
+    ["explicit selection", "session-1", "full", "session-1"],
+    ["default or legacy full access", undefined, "full", undefined],
+    ["previous session", "retired", "full", undefined],
+    ["narrower runtime", "session-1", "guarded", undefined],
+  ] as const)(
+    "binds only the current turn's consent to session sends: %s",
+    async (_label, fullAccessConsentSessionId, mode, expected) => {
+      const { attempt } = await admittedAttempt("send", { permissionMode: "full" });
+      const host = createAgentHarnessHostCapabilities({
+        attempt: { ...attempt, fullAccessConsentSessionId },
+        pluginId: "codex",
+      });
+      using construct = vi
+        .spyOn(agentTools, "createOpenClawCodingToolsInternalAsync")
+        .mockResolvedValue([]);
+      try {
+        const policy = { mode, root: "/workspace" };
+        await host.capabilities.createToolSurfaceAsync!({
+          sessionId: "session-1",
+          sessionPermissionPolicy: policy,
+        });
+        const options = expectDefined(construct.mock.calls[0]?.[0], "host tool options");
+        const send = resolveHostedSessionsSendOptions({ ...options }, "main", undefined);
+        expect(send.sessionPermissionPolicy?.mode).toBe(mode);
+        expect(send.sessionPermissionPolicy?.fullAccessConsentSessionId).toBe(expected);
+        expect(options.sessionPermissionPolicy).toStrictEqual({ mode, root: "/workspace" });
+      } finally {
+        host.close();
+      }
+    },
+  );
 
   it.each([
     ["direct input", true, false, undefined, "external_user"],
@@ -219,6 +253,7 @@ describe("agent harness host capability", () => {
       expect(readNativeGitHubConfiguration("github.com")).toBe("unconfigured");
       expect(await render("event")).toEqual(initial);
       native.mockResolvedValue(commandResult("", 1));
+      clearNativeGitHubTokenCache();
       await refreshNativeGitHubConfiguration();
       expect(readNativeGitHubConfiguration("github.com")).toBe("unknown");
       expect(await render("user")).toEqual(initial);
@@ -447,7 +482,6 @@ describe("agent harness host capability", () => {
       approvalMode: "deny" as const,
       ctx: { agentId: "forged" },
     };
-    // Plain-JavaScript plugins can still supply removed policy fields at runtime.
     await host.capabilities.runBeforeToolCall(
       forgedRequest as unknown as Parameters<typeof host.capabilities.runBeforeToolCall>[0],
     );

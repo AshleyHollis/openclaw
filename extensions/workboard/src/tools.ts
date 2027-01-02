@@ -8,7 +8,6 @@ import { resolveIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { Type } from "typebox";
 import { redactClaimToken } from "./card-redaction.js";
-import { synchronousResultReviewAuthority } from "./result-review.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
 import type { WorkboardStore } from "./store.js";
 import {
@@ -71,7 +70,6 @@ const CardIdSchema = strictObject({
   token: claimTokenField(),
 });
 
-// Schemas are module-owned; each factory call binds fresh execution and claim authority.
 const toolSchemas = {
   list: strictObject({
     status: Type.Optional(Type.String({ description: "Optional card status filter." })),
@@ -177,22 +175,6 @@ const toolSchemas = {
     ),
     createdCardIds: Type.Optional(
       Type.Array(Type.String(), { description: "Cards created during this run." }),
-    ),
-    expectedUpdatedAt: Type.Optional(
-      Type.Integer({
-        minimum: 1,
-        description: "Exact original card revision, required for an explicit result review.",
-      }),
-    ),
-    resultReview: Type.Optional(
-      strictObject({
-        logicalOperationId: Type.String({
-          minLength: 1,
-          maxLength: 120,
-          description:
-            "Stable caller operation id for one explicitly requested completed-result review.",
-        }),
-      }),
     ),
   }),
   verify: strictObject({
@@ -411,37 +393,7 @@ export function createWorkboardTools(params: {
       description:
         "Complete a claimed Workboard card with a structured summary, proof, artifacts, and created-card manifest.",
       parameters: toolSchemas.complete,
-      execute: async (toolCallId, rawParams) => {
-        if (
-          !rawParams ||
-          typeof rawParams !== "object" ||
-          Reflect.get(rawParams, "resultReview") === undefined
-        ) {
-          return claimedCardMutation((id, record, scope) => store.complete(id, record, scope))(
-            toolCallId,
-            rawParams,
-          );
-        }
-        const context = params.context;
-        if (!context?.sessionKey || !context.runId || !context.assertInvocationCurrent) {
-          throw new Error("Explicit result review requires a current native session invocation.");
-        }
-        const assertCurrent = synchronousResultReviewAuthority(context.assertInvocationCurrent);
-        assertCurrent();
-        const { id, record, scope } = await readScopedCardToolParams(rawParams);
-        const card = await store.get(id);
-        if (
-          !card ||
-          (card.execution?.sessionKey ?? card.sessionKey) !== context.sessionKey ||
-          (card.execution?.runId ?? card.runId) !== context.runId
-        ) {
-          throw new Error("Result review must come from the exact producing card session and run.");
-        }
-        assertCurrent();
-        return jsonResult({
-          card: redactClaimToken(await store.complete(id, record, scope, assertCurrent)),
-        });
-      },
+      execute: claimedCardMutation((id, record, scope) => store.complete(id, record, scope)),
     },
     {
       name: "workboard_verify",

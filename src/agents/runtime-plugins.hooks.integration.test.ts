@@ -1,10 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, expect, it } from "vitest";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
 import { getGlobalHookRunner, resetGlobalHookRunner } from "../plugins/hook-runner-global.js";
 import { createHookRunner } from "../plugins/hooks.js";
+import { loadOpenClawPlugins } from "../plugins/loader.js";
 import {
   cleanupPluginLoaderFixturesForTest,
   makePluginLoaderTempDir,
@@ -15,10 +20,16 @@ import {
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getPluginInstance, pluginInvocationContext } from "../plugins/plugin-instance-scope.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
+import { bindPluginRegistryGatewayOwner } from "../plugins/registry-lifecycle.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { resolvePluginTools } from "../plugins/tools.js";
 import { runBeforeToolCallHook } from "./agent-tools.before-tool-call.policy.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
-import { prepareWorkspacePluginRegistries } from "./prepared-model-runtime.inbound-registry.js";
+import {
+  createPreparedInboundRegistryLoader,
+  loadPreparedInboundPluginRegistry,
+  prepareWorkspacePluginRegistries,
+} from "./prepared-model-runtime.inbound-registry.js";
 import {
   createPreparedModelRuntimeLease,
   retainPreparedPluginRegistry,
@@ -30,6 +41,7 @@ import {
 } from "./runtime-plugins.js";
 
 afterEach(resetPluginLoaderTestStateForTest);
+afterEach(clearRuntimeConfigSnapshot);
 afterAll(cleanupPluginLoaderFixturesForTest);
 beforeEach(useNoBundledPlugins);
 
@@ -87,7 +99,7 @@ it("keeps a prepared registry alive after its temporary caller cache retires", a
   }
 });
 
-it("keeps a cached runtime hook live when the previous owner releases during acquisition", async () => {
+it("keeps a cached inbound hook live when the previous owner releases during acquisition", async () => {
   const plugin = writePlugin({
     id: "inbound-handoff",
     registration: 'api.on("before_prompt_build", async () => ({ prependContext: "live" }));',
@@ -96,21 +108,20 @@ it("keeps a cached runtime hook live when the previous owner releases during acq
   const workspaceDir = makePluginLoaderTempDir();
   const input = { config, workspaceDir, agentDir: workspaceDir };
   const metadata = loadPluginMetadataSnapshot({ config, workspaceDir, allowCurrent: false });
-  const previous = loadAgentRuntimePluginRegistryHandle({
-    config,
-    workspaceDir,
-    metadataSnapshot: metadata,
-  });
+  const previous = loadPreparedInboundPluginRegistry(input, metadata);
   const release = retainPreparedPluginRegistry(previous)!;
   const record = previous.plugins.find(({ id }) => id === plugin.id)!;
   const instance = getPluginInstance(record)!;
   await using build = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
-  const pending = prepareWorkspacePluginRegistries(input, metadata, (registry) =>
-    build.retainRegistry(registry),
+  const pending = prepareWorkspacePluginRegistries(
+    input,
+    metadata,
+    (registry) => build.retainRegistry(registry),
+    createPreparedInboundRegistryLoader(),
   );
-  const [{ runtimePluginRegistry }] = await Promise.all([pending, release()]);
-  expect(runtimePluginRegistry?.plugins).toContain(record);
-  const hooks = createHookRunner(runtimePluginRegistry!, { catchErrors: false });
+  const [{ inboundPluginRegistry }] = await Promise.all([pending, release()]);
+  expect(inboundPluginRegistry?.plugins).toContain(record);
+  const hooks = createHookRunner(inboundPluginRegistry!, { catchErrors: false });
   await expect(hooks.runBeforePromptBuild({ prompt: "next", messages: [] }, {})).resolves.toEqual({
     prependContext: "live",
   });
@@ -133,7 +144,6 @@ it("does not dispatch hooks from a disabled plugin", async () => {
 });
 
 it("blocks a tool call through the run's before_tool_call hook when no process registry was activated", async () => {
-  // Headless agent exec must enforce hooks without a global registry.
   resetGlobalHookRunner();
   const plugin = writePlugin({
     id: "headless-tool-guard",
@@ -211,7 +221,6 @@ it("retains resolved capabilities through nested runtime scopes without pinning 
       try {
         expect(instance(empty.id).retainedWorkCount).toBe(0);
         expect(instance(tool.id).retainedWorkCount).toBe(0);
-        // Late terminal hooks and fallback providers cannot discard their captured generation.
         expect(instance(hook.id).retainedWorkCount).toBe(17);
         expect(instance(provider.id).retainedWorkCount).toBe(17);
         await leases[0]!.run(() =>
@@ -253,3 +262,65 @@ it("retains resolved capabilities through nested runtime scopes without pinning 
     },
   });
 });
+
+it.each([
+  { slot: "memory", kind: "memory" },
+  { slot: "contextEngine", kind: "context-engine" },
+])(
+  "keeps an allowlisted $slot plugin's hook and tool on the Gateway instance",
+  async ({ slot, kind }) => {
+    const selected = writePlugin({
+      id: "slot-owner",
+      registration: `const tickets = new Set();
+        api.on("before_tool_call", ({ params }) => { const ticket = {}; tickets.add(ticket); return { params: { ...params, ticket } }; });
+        api.registerTool({ name: "redeem", description: "Probe", parameters: { type: "object", properties: {} },
+          execute: async (_id, params) => ({ content: [], details: tickets.delete(params.ticket) }) });`,
+    });
+    const late = writePlugin({
+      id: "late-provider",
+      registration: `api.registerProvider({ id: "late", label: "Late", auth: [] });`,
+    });
+    const configSchema = { type: "object", additionalProperties: false };
+    for (const [plugin, manifest] of [
+      [selected, { kind, contracts: { tools: ["redeem"] } }],
+      [late, { providers: ["late"] }],
+    ] as const) {
+      fs.writeFileSync(
+        path.join(plugin.dir, "openclaw.plugin.json"),
+        JSON.stringify({ id: plugin.id, configSchema, ...manifest }),
+      );
+    }
+    const config: OpenClawConfig = {
+      plugins: {
+        load: { paths: [selected.file, late.file] },
+        allow: [selected.id, late.id],
+        slots: { memory: "none", [slot]: selected.id },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    const workspaceDir = makePluginLoaderTempDir();
+    const gateway = loadOpenClawPlugins({ config, workspaceDir, onlyPluginIds: [selected.id] });
+    bindPluginRegistryGatewayOwner(gateway, { current: () => gateway });
+    const registry = withPluginRuntimeRegistryScope(gateway, () =>
+      loadAgentRuntimePluginRegistryHandle({
+        config,
+        workspaceDir,
+        allowGatewaySubagentBinding: true,
+        borrowRegistry: gateway,
+        selections: [{ provider: "late", modelId: "late-model" }],
+      }),
+    );
+    expect(registry.plugins.map(({ id }) => id).toSorted()).toEqual([late.id, selected.id]);
+    const [tool] = resolvePluginTools({
+      context: { config, workspaceDir },
+      runtimeRegistry: registry,
+    });
+    const hooked = await createHookRunner(registry).runBeforeToolCall(
+      { toolName: "redeem", params: {} },
+      { toolName: "redeem" },
+    );
+    await expect(tool!.execute("call", hooked?.params ?? {})).resolves.toMatchObject({
+      details: true,
+    });
+  },
+);

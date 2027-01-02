@@ -2,7 +2,10 @@ import {
   assertExistingDatabaseIdentity,
   type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
-import { captureOpenClawAgentDatabaseReadValidation } from "../../state/openclaw-agent-db-validation-cache.js";
+import {
+  captureOpenClawAgentDatabaseReadValidation,
+  hasRevokedOpenClawAgentDatabaseValidation,
+} from "../../state/openclaw-agent-db-validation-cache.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
@@ -16,7 +19,6 @@ import {
 } from "./session-store-read-candidates.js";
 import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-worker-resources.js";
 
-/** Prepare the original candidate identities before binding the selected physical database. */
 export async function captureSessionStoreReadTarget(
   scope: SessionAccessScope,
   changedMessage: string,
@@ -69,10 +71,35 @@ export async function captureSessionStoreReadTarget(
       if (!identity) {
         throw new Error(changedMessage);
       }
+      let current = prepared;
+      const renew = async (prepare?: () => Promise<void>) => {
+        let next = await captureOpenClawAgentDatabaseReadValidation(options, "admission");
+        if (!next && prepare) {
+          await prepare();
+          next = await captureOpenClawAgentDatabaseReadValidation(options, "admission");
+        }
+        if (!next) {
+          current?.assertCurrent();
+          throw new Error(changedMessage);
+        }
+        if (
+          next.canonicalPath !== identity.canonicalPath ||
+          next.validation.birthtime !== identity.birthtime ||
+          `file:${next.validation.identity}` !== identity.key
+        ) {
+          throw new Error(changedMessage);
+        }
+        next.assertCurrent();
+        return next;
+      };
+      const replacement = (prepare?: () => Promise<void>) =>
+        current && hasRevokedOpenClawAgentDatabaseValidation(current, current.validation)
+          ? renew(prepare)
+          : undefined;
       const assertReadCurrent = () => {
-        if (prepared) {
-          prepared.assertCurrent();
-          if (options.path !== prepared.canonicalPath) {
+        if (current) {
+          current.assertCurrent();
+          if (options.path !== current.canonicalPath) {
             throw new Error(changedMessage);
           }
         } else {
@@ -83,6 +110,16 @@ export async function captureSessionStoreReadTarget(
       return {
         options,
         identity,
+        preparePendingClaim: (prepare: () => Promise<void>) =>
+          replacement(prepare)?.then((next) => {
+            next.assertCurrent();
+            current = next;
+          }),
+        preparePendingSettlement: (prepare?: () => Promise<void>) =>
+          replacement(prepare)?.then((next) => () => {
+            next.assertCurrent();
+            assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
+          }),
         source: {
           agentId: options.agentId,
           path: options.path,
@@ -108,7 +145,6 @@ export async function captureSessionStoreReadTarget(
         },
         assertCurrent: () => {
           assertReadCurrent();
-          // Privileged consumers retain direct identity checks before write admission.
           if (prepared) {
             assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
           }

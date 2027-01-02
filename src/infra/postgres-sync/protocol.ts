@@ -7,7 +7,6 @@ export type PostgresBridge = {
   service: Int32Array;
   nextStep?: string;
   requestId: number;
-  /** Last completed server status; unknown while a request is unsettled or failed. */
   inTransaction?: boolean;
 };
 
@@ -23,7 +22,6 @@ export type PostgresErrorData = {
   name: string;
   message: string;
   stack?: string;
-  /** Server SQLSTATE; connection setup can also report a socket error code. */
   code?: string;
   detail?: string;
   constraint?: string;
@@ -51,8 +49,8 @@ export type BridgeCommand =
     };
 export type BridgeRequest = BridgeCommand & {
   id: number;
-  /** Time left before the host resets this connection's I/O service. */
   deadlineMs: number;
+  busyServerGraceMs?: number;
 };
 export type BridgeReply = { id: number } & (
   | { result: PostgresResult }
@@ -71,7 +69,6 @@ export type BridgeWorkerData = {
   readOnly?: boolean;
 };
 
-/** Prepare bindings and mutation hints without interpreting quoted text as SQL. */
 export function preparePostgresQuery(sql: string): {
   sql: string;
   mutation?: PostgresResult["mutation"];
@@ -133,7 +130,6 @@ export function preparePostgresQuery(sql: string): {
       const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
-        // SELECT tags can hide modifying CTEs or SELECT INTO; qualified names do not write.
         if (previousToken !== "AS" && previousToken !== ".") {
           if (keyword === "INTO" && previousToken !== "INSERT" && previousToken !== "MERGE") {
             mutation = "unscoped";
@@ -248,8 +244,6 @@ export function decodePostgresError(data: PostgresErrorData): Error {
   if (data.code === "57014") {
     cause.name = POSTGRES_QUERY_CANCELED_ERROR_NAME;
   }
-  // Expose transient transaction failures to the existing BUSY handlers. Keep
-  // the server SQLSTATE as the cause, as with constraint errors below.
   if (data.code === "55P03" || data.code === "40P01" || data.code === "40001") {
     return Object.assign(new Error(data.message, { cause }), {
       code: "ERR_SQLITE_ERROR",

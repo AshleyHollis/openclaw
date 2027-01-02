@@ -1,9 +1,6 @@
-import {
-  CronJobConfigRevisionConflictError,
-  resolveCronJobConfigRevision,
-} from "../cron/config-revision.js";
-import { cronJobReadView } from "../cron/job-read-view.js";
 import { normalizeCronJobCreate, normalizeCronJobPatch } from "../cron/normalize.js";
+import { readCronOwnerApprovedAccount } from "../cron/owner-transfer-account.js";
+import { refuseCronOwnerAccountRun } from "../gateway/operator-refusal.js";
 import { createScheduledGatewayRunner } from "../gateway/scheduled-run-gateway-context.js";
 import type { GatewayCronServiceContract } from "../gateway/server-cron-contract.js";
 import type { GatewayContextResolver } from "../gateway/server-methods/types.js";
@@ -24,7 +21,6 @@ export type PluginServiceCronHost = Pick<
   | "runEvent"
   | "getJob"
   | "readJob"
-  | "updateWithPrecondition"
 >;
 
 export function createPluginServiceCronGetter(params: {
@@ -57,8 +53,6 @@ export function createPluginServiceCronGetter(params: {
         throw new Error("Plugin service cron scheduler was replaced");
       }
     };
-    // A retained handle owns one scheduler. Recheck at the store lock, not only
-    // before awaiting it, so replacement cannot admit an old queued write.
     const service: PluginServiceCron = {
       readEventSources: async () => {
         commitGuard();
@@ -95,6 +89,12 @@ export function createPluginServiceCronGetter(params: {
       },
       enqueueRun: async (id, mode) => {
         commitGuard();
+        const job = await cron.readJob(id);
+        commitGuard();
+        if (job && (await readCronOwnerApprovedAccount(job))) {
+          throw refuseCronOwnerAccountRun();
+        }
+        commitGuard();
         return await runScheduled(() => cron.enqueueRun(id, mode, { commitGuard }));
       },
       isEnabled: async () => {
@@ -109,23 +109,11 @@ export function createPluginServiceCronGetter(params: {
         commitGuard();
         return jobs;
       },
-      getWithRevision: async (id) => {
-        commitGuard();
-        const job = await cron.readJob(id);
-        commitGuard();
-        // The read view keeps nested fields from the scheduler's resident job.
-        return job && structuredClone(cronJobReadView(job));
-      },
       add: async (input) => {
         commitGuard();
         const normalized = normalizeCronJobCreate(input);
         if (!normalized) {
           throw new Error("Plugin service cron create input is invalid");
-        }
-        if (normalized.id !== undefined && normalized.declarationKey !== undefined) {
-          throw new Error(
-            "Plugin service cron create cannot combine an exact id with a declaration key",
-          );
         }
         return await cron.add(normalized, { commitGuard });
       },
@@ -136,29 +124,6 @@ export function createPluginServiceCronGetter(params: {
           throw new Error("Plugin service cron update input is invalid");
         }
         return await cron.update(id, normalized, { commitGuard });
-      },
-      updateWithRevision: async (id, patch, expectedConfigRevision) => {
-        commitGuard();
-        const normalized = normalizeCronJobPatch(patch);
-        if (!normalized) {
-          throw new Error("Plugin service cron update input is invalid");
-        }
-        const job = await cron.updateWithPrecondition(
-          id,
-          normalized,
-          (currentJob) => {
-            commitGuard();
-            const actualConfigRevision = resolveCronJobConfigRevision(currentJob);
-            if (actualConfigRevision !== expectedConfigRevision) {
-              throw new CronJobConfigRevisionConflictError(
-                expectedConfigRevision,
-                actualConfigRevision,
-              );
-            }
-          },
-          { commitGuard },
-        );
-        return structuredClone(cronJobReadView(job));
       },
       remove: async (id) => {
         commitGuard();

@@ -84,8 +84,8 @@ export function mountPage(
     focus: () => mounted?.focus?.(),
     cards: (next: typeof cards) => void (cards = next),
     agents: (next: typeof agents) => void (agents = next),
-    navigate(boardId: string, card?: { cardId: string; tenant: string }) {
-      context = { ...context, props: { boardId, ...card } };
+    navigate(boardId: string) {
+      context = { ...context, props: { boardId } };
       mounted?.update?.(context);
     },
     present(presented: boolean) {

@@ -106,11 +106,9 @@ function collectMissingChannelMetaFields(meta?: Partial<ChannelMeta> | null): st
 function adaptPluginGatewayMethodHandler(
   handler: Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1],
   mayDispatch: boolean,
-  mayForkSession: boolean,
   captureCurrent: () => (() => boolean) | undefined,
 ): GatewayRequestHandler {
   return async (opts) => {
-    // Preserve the real context identity; these accessors expose no mutable state.
     Object.defineProperties(opts.context, REMOVED_SESSION_CONTEXT_CAPABILITIES);
     let responded = false;
     const respond: RespondFn = (ok, payload, error, meta) => {
@@ -131,8 +129,6 @@ function adaptPluginGatewayMethodHandler(
         ? opts.client
         : undefined;
     const invoke = () => handler({ ...opts, respond, assertHandlerCurrent });
-    // A declared authenticated-request contract composes RPCs with the exact
-    // admitted client, never a synthetic identity or inherited unrelated grant.
     try {
       const result = scope
         ? await withPluginGatewayRequestAuthority(
@@ -140,7 +136,7 @@ function adaptPluginGatewayMethodHandler(
               ...scope,
               revalidate: parent ? () => parent.revalidate() : scope.revalidate,
               gatewayMethodDispatchAllowed: mayDispatch && scope.client != null,
-              sessionResourceForFork: mayForkSession ? opts.sessionAccessAuthority : undefined,
+              sessionResourceForFork: opts.sessionAccessAuthority,
             },
             invoke,
             parent || operator
@@ -212,7 +208,6 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
     const wrappedHandler = adaptPluginGatewayMethodHandler(
       handler,
       canDispatchGatewayMethods(record),
-      opts?.sessionAccess?.mode === "write",
       () =>
         capturePluginLifecycleAuthority(getPluginRecordRegistry(registry, record), record, {
           scopedRuntime: true,
@@ -381,9 +376,6 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
     });
     if (existingIndex >= 0) {
       const existing = registry.mcpServerConnectionResolvers[existingIndex];
-      // Resolver ownership is an authorization boundary: connection identity
-      // must not depend on plugin load order. First registration wins; a
-      // duplicate from another plugin is rejected, not silently replaced.
       if (existing && existing.pluginId !== record.id) {
         reportRegistrationError(
           record,
@@ -481,14 +473,14 @@ export function createNetworkRegistrars(state: PluginRegistryState) {
       getPluginInstance(record)?.admitFactory(plugin.agentTools, "tool");
     }
     const metadata = {
-      // Normalization copied the input; teardown must retain its registration owner.
+      channelId: id,
+      channelAliases: Object.freeze([...(plugin.meta.aliases ?? [])]),
       plugin: wrapCurrentPluginInstance(plugin),
       pluginName: record.name,
       origin: record.origin,
       source: record.source,
       rootDir: record.rootDir,
     };
-    // Bind the selected registration; unchanged instances can move to a new registry.
     const captureReadAuthority = () => {
       const currentRegistry = getPluginRecordRegistry(registry, record);
       const entry = currentRegistry.channels.find((candidate) => candidate.plugin.id === id);

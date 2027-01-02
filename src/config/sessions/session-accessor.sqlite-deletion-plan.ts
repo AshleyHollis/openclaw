@@ -1,6 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import {
   isAgentHarnessSessionKey,
   MODEL_SELECTION_LOCK_REMOVAL_MESSAGE,
@@ -11,10 +10,7 @@ import {
 } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { DeleteSessionEntryLifecycleParams } from "./session-accessor.sqlite-contract.js";
-import {
-  planSessionStateDeleteIfUnreferenced,
-  readSessionStateDeleteSnapshot,
-} from "./session-accessor.sqlite-delete-snapshot.js";
+import { planSessionStateDeleteIfUnreferenced } from "./session-accessor.sqlite-delete-snapshot.js";
 import { sqliteLifecycleTargetSnapshotsEqual } from "./session-accessor.sqlite-entry-equality.js";
 import { readLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-store.js";
 import {
@@ -43,10 +39,7 @@ import {
   readSessionGenerationIdsForKeys,
   readReferencedSessionIdsAfterTargetMutation,
 } from "./session-accessor.sqlite-references.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
-import { readSessionColdTranscript } from "./session-cold-storage-state.js";
 import { collectSessionAdmissionReferences } from "./session-history-eviction-candidates.js";
-import { hasSessionLifecycleProtection } from "./session-lifecycle-protection.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
 export function prepareSessionDeletionInDatabase(
@@ -86,7 +79,6 @@ export function prepareSessionDeletionInDatabase(
   throw new Error("Unknown SQLite session deletion planning operation");
 }
 
-/** Native identity is checked locally; it is never serialized into the planning input. */
 function prepareSessionEntryDeletionInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionEntryDeletionPlanInput,
@@ -99,10 +91,7 @@ function prepareSessionEntryDeletionInDatabase(
   if (!current) {
     return { kind: "missing" };
   }
-  if (
-    targetSnapshot.some((row) => hasSessionLifecycleProtection(row.sessionKey, row.entry)) ||
-    !shouldDeleteSqliteSessionEntryLifecycle(database, current.entry, params)
-  ) {
+  if (!shouldDeleteSqliteSessionEntryLifecycle(database, current.entry, params)) {
     return { kind: "expected-entry-mismatch" };
   }
   if (current.entry.modelSelectionLocked === true && !allowLockedEntryRemoval) {
@@ -121,7 +110,9 @@ function prepareSessionEntryDeletionInDatabase(
     throw new Error(MODEL_SELECTION_LOCK_REMOVAL_MESSAGE);
   }
   const deleteTranscriptState =
-    params.archiveTranscript || params.deleteTranscriptWithoutArchive === true;
+    params.archiveTranscript ||
+    params.deleteTranscriptWithoutArchive === true ||
+    params.reclaimColdWithoutArchive === true;
   const ownedGenerationIds = deleteTranscriptState
     ? readSessionGenerationIdsForKeys(database, [
         params.target.canonicalKey,
@@ -141,14 +132,12 @@ function prepareSessionEntryDeletionInDatabase(
         ]
       : [],
   );
-  // SQLite transcript state is keyed by session id; sessionFile is only its
-  // marker. Materialization dedupes aliases that share the same state owner.
   const entryPlans = deleteTranscriptState
     ? targetSnapshot.flatMap(({ entry }) =>
         planSessionStateAfterEntryRemoval({
           archiveDirectory,
           archiveTranscript: params.archiveTranscript,
-          archiveCold: params.archiveTranscript,
+          reclaimCold: params.archiveTranscript || params.reclaimColdWithoutArchive,
           database,
           entry,
           referencedSessionIds: referencedAfterDelete,
@@ -156,27 +145,35 @@ function prepareSessionEntryDeletionInDatabase(
       )
     : [];
   const entryPlanIds = new Set(entryPlans.map((plan) => plan.sessionId));
-  // Ids only — archive extraction happens lazily one generation at a time
-  // outside the SQLite write transaction.
-  const historicalGenerationIds = deleteTranscriptState
-    ? ownedGenerationIds.filter((sessionId) => !entryPlanIds.has(sessionId))
-    : [];
-  // Historical generations are reclaimed BEFORE the entry-removing
-  // transaction, one generation per transaction: an archive or delete
-  // failure aborts the whole deletion while the live entry still exists,
-  // so a retry rediscovers the remaining history. Acknowledging deletion
-  // first would let surviving generations become unreachable via delete.
-  // Preflight the admission fence over every generation BEFORE deleting
-  // anything, so an in-flight run rejects the whole deletion instead of
-  // aborting it midway through committed removals.
+  const remainingGenerationIds = ownedGenerationIds.filter(
+    (sessionId) => !entryPlanIds.has(sessionId),
+  );
+  const historicalGenerationIds = params.reclaimColdWithoutArchive ? [] : remainingGenerationIds;
+  if (params.reclaimColdWithoutArchive) {
+    const noPreliminaryReferences = new Set<string>();
+    for (const sessionId of remainingGenerationIds) {
+      const plan = planSessionStateDeleteIfUnreferenced({
+        archiveDirectory,
+        archiveTranscript: false,
+        reclaimCold: true,
+        database,
+        reason: "deleted",
+        referencedSessionIds: noPreliminaryReferences,
+        sessionId,
+      });
+      if (plan) {
+        entryPlans.push(plan);
+      }
+    }
+  }
   const preflightFence = collectSessionAdmissionReferences({
     database,
     admissionIdentities: input.admissionIdentities,
   });
-  // Cold windows were already covered by this fence. Keep them admitted even when
-  // their archive now commits atomically with the entry instead of as history.
   const admissionSessionIds = historicalGenerationIds.concat(
-    entryPlans.filter((plan) => plan.snapshot.coldArchiveSha256).map((plan) => plan.sessionId),
+    entryPlans
+      .filter((plan) => params.reclaimColdWithoutArchive || plan.snapshot.coldArchiveSha256)
+      .map((plan) => plan.sessionId),
   );
   for (const sessionId of admissionSessionIds) {
     if (preflightFence.has(sessionId) && !referencedAfterDelete.has(sessionId)) {
@@ -190,6 +187,7 @@ function prepareSessionEntryDeletionInDatabase(
     value: {
       admissionSessionIds,
       archiveDirectory,
+      ...(params.reclaimColdWithoutArchive && { purgeOwnedGenerationIds: ownedGenerationIds }),
       current,
       entryPlans,
       historicalGenerationIds,
@@ -198,7 +196,6 @@ function prepareSessionEntryDeletionInDatabase(
   };
 }
 
-/** Preserve reference and live-admission protection before materializing one historical generation. */
 function prepareSessionHistoricalDeletionInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionHistoricalDeletionPlanInput,
@@ -232,7 +229,7 @@ function prepareSessionHistoricalDeletionInDatabase(
   const plan = planSessionStateDeleteIfUnreferenced({
     archiveDirectory: input.archiveDirectory,
     archiveTranscript: input.archiveTranscript,
-    archiveCold: input.archiveTranscript,
+    reclaimCold: input.archiveTranscript,
     database,
     reason: "deleted",
     referencedSessionIds: referencedAfterDelete,
@@ -241,7 +238,6 @@ function prepareSessionHistoricalDeletionInDatabase(
   return plan ? { kind: "ready", plan } : { kind: "skip" };
 }
 
-/** Recheck the same generation after archive materialization; this snapshot grants no authority. */
 function prepareSessionHistoricalReclamationInDatabase(
   database: OpenClawAgentDatabase,
   input: SessionHistoricalDeletionCheckInput,
@@ -289,12 +285,6 @@ function shouldDeleteSqliteSessionEntryLifecycle(
     return false;
   }
   if (
-    params.requireEmptyHistory &&
-    !hasOnlyEmptyCurrentGeneration(database, entry, params.target)
-  ) {
-    return false;
-  }
-  if (
     scope.kind === "entry" &&
     params.expectedNodeArtifactFingerprint !== undefined &&
     params.expectedNodeArtifactFingerprint !==
@@ -311,7 +301,6 @@ function shouldDeleteSqliteSessionEntryLifecycle(
       scope.kind === "entry" ? [params.target.canonicalKey, ...params.target.storeKeys] : [],
       scope.kind === "entry" ? collectSessionStateIdsForEntry(entry) : [scope.sessionId],
     );
-    // Historical cleanup commits one generation at a time; already-copied removals are allowed.
     if (
       windows.some((window) => {
         const generation = expected.get(window.session_id);
@@ -338,7 +327,6 @@ export function readValidatedSessionDeletionTarget(
   const entry = snapshot[0]?.entry;
   if (
     !sqliteLifecycleTargetSnapshotsEqual(validation.preparedTargetSnapshot, snapshot) ||
-    snapshot.some((row) => hasSessionLifecycleProtection(row.sessionKey, row.entry)) ||
     !shouldDeleteSqliteSessionEntryLifecycle(
       database,
       entry,
@@ -349,42 +337,4 @@ export function readValidatedSessionDeletionTarget(
     return undefined;
   }
   return { snapshot, entry };
-}
-
-export function hasOnlyEmptyCurrentGeneration(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  entry: SessionEntry,
-  target: DeleteSessionEntryLifecycleParams["target"],
-): boolean {
-  const { sessionId } = entry;
-  if (!sessionId || collectSessionStateIdsForEntry(entry).some((id) => id !== sessionId)) {
-    return false;
-  }
-  const keys = [target.canonicalKey, ...target.storeKeys];
-  if (readSessionGenerationIdsForKeys(database, keys).some((id) => id !== sessionId)) {
-    return false;
-  }
-  const db = getSessionKysely(database.db);
-  const archives = executeSqliteQuerySync(
-    database.db,
-    db
-      .selectFrom("session_transcript_archives")
-      .select("session_id")
-      .where("session_key", "in", keys)
-      .limit(1),
-  ).rows;
-  if (archives.length > 0) {
-    return false;
-  }
-  const cold = readSessionColdTranscript(database.db, sessionId);
-  const snapshot = readSessionStateDeleteSnapshot(database.db, sessionId, cold ?? null);
-  return (
-    (snapshot.sessionKey === null || keys.includes(snapshot.sessionKey)) &&
-    snapshot.coldArchiveSha256 === null &&
-    snapshot.generation === null &&
-    snapshot.lastSeq === null &&
-    snapshot.transcriptUpdatedAt === null &&
-    snapshot.trajectoryLastSeq === null &&
-    snapshot.acpParentStreamEventCount === 0
-  );
 }

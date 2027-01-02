@@ -223,6 +223,7 @@ describe("gateway-cli coverage", () => {
     await runGatewayCommand(["usage-cost", "--agent", "alpha", "--days", "7"]);
 
     expectGatewayCall({ method: "usage.cost", params: { days: 7, agentId: "alpha" } });
+    expect(runtimeLogs.join("\n")).toContain("Total: Unpriced · 12 tokens");
     expect(runtimeLogs.join("\n")).toContain(
       "Missing cost: 12 (openai/gpt-5.6-sol 10, openai-codex/gpt-5.5 2)",
     );
@@ -400,7 +401,7 @@ describe("gateway-cli coverage", () => {
           },
         ],
         summary: {
-          byType: {}, // Selection rebuilds the summary from events.
+          byType: {},
         },
       },
     };
@@ -438,12 +439,16 @@ describe("gateway-cli coverage", () => {
     ["diagnostics export", 3000, true],
     ["--port 19097 stability --bundle latest --export", 10_000, true],
     ["diagnostics export", 3000, false],
+    ["--port 19097 stability --bundle latest --export", 10_000, false],
   ] as const)(
     "writes %s export with service-owned snapshots (timeout=%i, JSON=%s)",
     async (command, timeoutMs, json) => {
       callGateway.mockResolvedValue({ ok: true, source: "serving-gateway" });
       const tempDir = tempDirs.make("openclaw-gateway-cli-support-");
-      const outputPath = path.join(tempDir, "diagnostics.zip");
+      const windows = process.platform === "win32";
+      const directory = windows ? "Café\u202e-safe" : "Café\u202e\nline\rreturn\ttab";
+      const outputPath = path.join(tempDir, directory, "diagnostics.zip");
+      fs.mkdirSync(path.dirname(outputPath));
       await withEnvAsync(
         { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
         async () => {
@@ -478,12 +483,19 @@ describe("gateway-cli coverage", () => {
       const output = runtimeLogs.join("\n");
       expect(output).toContain("diagnostics.zip");
       if (json) {
-        expect(output).toContain('"path"');
-        expect(output).toContain('"payloadFree": true');
+        expect(JSON.parse(output)).toMatchObject({
+          path: outputPath,
+          manifest: { privacy: { payloadFree: true } },
+        });
       } else {
+        const displayedPath = path.join(
+          tempDir,
+          windows ? "Café-safe" : "Café\\nline\\rreturn\\ttab",
+          "diagnostics.zip",
+        );
         expect(runtimeLogs).toEqual([
           "Diagnostics export",
-          `Path: ${outputPath}`,
+          `Path: ${displayedPath}`,
           expect.stringMatching(/^Size: /),
           expect.stringMatching(/^Files: \d+$/),
           "Privacy: payload-free stability, sanitized logs/status/health/config",
@@ -535,7 +547,6 @@ describe("gateway-cli coverage", () => {
       },
       async () => {
         resetLogger();
-        // A relative namespace suffix must not acquire the current home prefix.
         const cwd = vi.spyOn(process, "cwd").mockReturnValue(userProfile);
         try {
           for (const filename of ["first.zip", "second.zip"]) {
@@ -602,6 +613,32 @@ describe("gateway-cli coverage", () => {
 
     expect(fs.existsSync(outputPath)).toBe(false);
   });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects gateway diagnostics export --output with a directory suffix on an existing file",
+    async () => {
+      const tempDir = tempDirs.make("openclaw-gateway-cli-suffix-");
+      const outputPath = path.join(tempDir, "diagnostics.zip");
+      fs.writeFileSync(outputPath, "marker");
+      await withEnvAsync(
+        { OPENCLAW_STATE_DIR: tempDir, OPENCLAW_TEST_FILE_LOG: undefined },
+        async () => {
+          for (const suffix of ["/", "/."]) {
+            gatewayProgram = createGatewayProgram();
+            await expectGatewayExit([
+              "diagnostics",
+              "export",
+              "--output",
+              `${outputPath}${suffix}`,
+            ]);
+          }
+        },
+      );
+
+      expect(runtimeErrors.join("\n")).toContain("ENOTDIR");
+      expect(fs.readFileSync(outputPath, "utf8")).toBe("marker");
+    },
+  );
 
   it.each<[DiscoveredBeacon, string | null]>([
     [

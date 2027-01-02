@@ -25,7 +25,6 @@ import {
 } from "./view-card-detail-records.tsx";
 import { CardDiscardDialog } from "./view-card-modal.tsx";
 import { cardReadingPosition } from "./view-card-reading.ts";
-import { CardResultReview } from "./view-card-result-review.tsx";
 import { CardSessionHeading } from "./view-card-session-heading.tsx";
 import {
   formatEventLabel,
@@ -187,7 +186,6 @@ function CardDetailsContent(
     }
     let requesting = true;
     const proceed = requestTransition(() => {
-      // Clean clicks retain native navigation. Replay a deferred click only after discard.
       if (!requesting && link.isConnected) {
         link.click();
       }
@@ -544,12 +542,6 @@ function CardDetailsContent(
                         </details>
                       ) : undefined}
                     </section>
-                    <CardResultReview
-                      owner={props}
-                      card={card()}
-                      writable={action().writable && !action().archived}
-                      busy={action().busy}
-                    />
                     <BoardAutomation
                       automation={props.detailBoardAutomation}
                       onNavigate={navigateAutomation}

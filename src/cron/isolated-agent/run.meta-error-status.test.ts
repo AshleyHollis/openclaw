@@ -8,18 +8,20 @@ import {
   expectComplete,
   resolveTerminal,
 } from "../../agents/embedded-agent-runner/run/terminal-resolution.test-support.js";
+import { FailoverError } from "../../agents/failover-error.js";
 import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { persistRegistryFixture } from "../../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { createAgentsWaitTool } from "../../agents/tools/agents-wait-tool.js";
 import { collectorRun } from "../../agents/tools/agents-wait-tool.test-support.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { toPluginCronChangedEvent } from "../../gateway/server-cron-plugin-job.js";
 import { onAgentEvent } from "../../infra/agent-events.js";
 import { expectObjectFields } from "../../test-utils/mock-call-assertions.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { resolveCronRunErrorReason } from "../run-error-reason.js";
+import { resolveTransientCronRetryDecision } from "../service/timer-trigger.js";
 import { makeIsolatedAgentJobFixture, makeIsolatedAgentParamsFixture } from "./job-fixtures.js";
 import { setupRunCronIsolatedAgentTurnSuite } from "./run.suite-helpers.js";
 import * as harness from "./run.test-harness.js";
@@ -197,6 +199,84 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     );
   });
 
+  it("preserves the selected fallback without a lifecycle callback", async () => {
+    harness.mockRunCronFallbackPassthrough();
+    await useRealOutcome();
+    const text = "No tool ran for that call. Check the request and try again.";
+    const refusal =
+      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text, isError: true }],
+      meta: {
+        error: { kind: "incomplete_turn", message: refusal, fallbackSafe: false },
+        stopReason: "error",
+      },
+    });
+    const terminals: Record<string, unknown>[] = [];
+    const stop = onAgentEvent(
+      (event) => event.data.phase === "error" && terminals.push(event.data),
+    );
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn().finally(stop);
+    expect(terminals).toEqual([expect.objectContaining({ error: text })]);
+    expect(result.status).toBe("error");
+    expect(result.error).toContain(text);
+  });
+
+  it.each([
+    {
+      name: "blank",
+      payloads: [{ text: "", isError: true }],
+      terminalError: "Agent run failed",
+      finalError: "cron isolated run returned an error payload",
+    },
+    {
+      name: "whitespace",
+      payloads: [{ text: "  \n  ", isError: true }],
+      terminalError: "Agent run failed",
+      finalError: "cron isolated run returned an error payload",
+    },
+    {
+      name: "multiple with reasoning",
+      payloads: [
+        { text: "Earlier warning", isError: true },
+        { text: " Final failure ", isError: true },
+        { text: "Private reasoning error", isError: true, isReasoning: true },
+      ],
+      terminalError: "Final failure",
+      finalError: "Final failure",
+    },
+  ])(
+    "uses the last nonblank error without a lifecycle callback ($name)",
+    async ({ payloads, terminalError, finalError }) => {
+      harness.mockRunCronFallbackPassthrough();
+      await useRealOutcome();
+      harness.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads,
+        meta: {
+          error: { kind: "incomplete_turn", message: "The agent did not complete the task." },
+          stopReason: "error",
+        },
+      });
+      const terminals: Record<string, unknown>[] = [];
+      const stop = onAgentEvent((event) => {
+        if (
+          event.stream === "lifecycle" &&
+          (event.data.phase === "error" || event.data.phase === "end")
+        ) {
+          terminals.push(event.data);
+        }
+      });
+      mockDelivery({ disposition: { kind: "pending" } });
+      const result = await runTurn().finally(stop);
+      expect(terminals).toEqual([
+        expect.objectContaining({ phase: "error", error: terminalError }),
+      ]);
+      expect(result.status).toBe("error");
+      expect(result.error).toBe(finalError);
+    },
+  );
+
   it.each([false, true])(
     "preserves tool-error status for silent replies (error: %s)",
     async (failed) => {
@@ -251,7 +331,6 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
               ],
             ]),
           );
-          // The parent spawns a collector, optionally collects it with the real tool, then ends NO_REPLY.
           harness.runWithModelFallbackMock.mockImplementationOnce(async () => {
             const run = createOperationalRunInstanceRef("cron-parent");
             mergeAcceptedSessionSpawnsForRun(run, [
@@ -370,9 +449,13 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
     });
   });
 
-  it.each(["codex-prompt", "assistant-payload"] as const)(
-    "preserves finalized %s rate_limit classification and notice cause",
-    async (kind) => {
+  it.each([
+    { kind: "codex-prompt", hadPotentialSideEffects: true },
+    { kind: "codex-prompt", hadPotentialSideEffects: false },
+    { kind: "assistant-payload", hadPotentialSideEffects: true },
+  ])(
+    "preserves $kind rate limit and replay evidence (effects: $hadPotentialSideEffects)",
+    async ({ kind, hadPotentialSideEffects }) => {
       await useRealOutcome();
       const ctx = { provider: "openai", model: "gpt-5.4" };
       const codexErr =
@@ -405,16 +488,142 @@ describe("runCronIsolatedAgentTurn - meta.error status propagation", () => {
         ...(payloads && { payloadsWithToolMedia: payloads }),
         attemptOverrides: {
           ...(codexErr && { terminal: { kind: "failed", source: "prompt", error: codexErr } }),
-          replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+          replayMetadata: { hadPotentialSideEffects, replaySafe: false },
         },
       });
       expectComplete(resolved);
+      expect(resolved.result.meta.error?.fallbackSafe).toBe(false);
       mockAgentRun(resolved.result);
-      const res = await runTurn();
+      const onPotentialSideEffects = vi.fn();
+      const res = await runTurn({ onPotentialSideEffects });
+      expect(onPotentialSideEffects).toHaveBeenCalledTimes(hadPotentialSideEffects ? 1 : 0);
+      expect(res.hadPotentialSideEffects === true).toBe(hadPotentialSideEffects);
       expect(res.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
       expect(res.rateLimitResetAt !== undefined).toBe(!codexErr);
-      const reason = resolveCronRunErrorReason(res.error, "openai", res.errorClassification);
-      expect(cronFailureDetailLines(reason)).toEqual(["Cause: rate_limit"]);
+      expect(resolveCronRunErrorReason(res.error, "openai", res.errorClassification)).toBe(
+        "rate_limit",
+      );
+    },
+  );
+
+  function overloadedAssistant() {
+    return emptyAssistant({
+      stopReason: "error",
+      errorMessage: "Codex error: Our servers are currently overloaded. Please try again later.",
+      errorCode: "server_is_overloaded",
+      errorType: "service_unavailable_error",
+    });
+  }
+
+  it.each(["", 0, false, new FailoverError("provider overloaded", { reason: "auth_permanent" })])(
+    "does not replace a prompt failure (%j) with assistant overload",
+    async (error) => {
+      const resolved = await resolveTerminal({
+        assistant: overloadedAssistant(),
+        attemptOverrides: { terminal: { kind: "failed", source: "prompt", error } },
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta.error).toBeDefined();
+      expect(resolved.result.meta.error?.reason).toBe(
+        error instanceof FailoverError ? "auth_permanent" : undefined,
+      );
+    },
+  );
+
+  it.each(["auth_permanent", "format", null] as const)(
+    "does not replace provider metadata (%s) with assistant overload",
+    async (reason) => {
+      const resolved = await resolveTerminal({
+        assistant: overloadedAssistant(),
+        payloadsWithToolMedia: [
+          setReplyPayloadMetadata(
+            { isError: true, text: "provider failed" },
+            { providerFailure: { reason } },
+          ),
+        ],
+      });
+      expectComplete(resolved);
+      expect(resolved.result.meta.error).toBeDefined();
+      expect(resolved.result.meta.error?.reason).toBe(reason ?? undefined);
+    },
+  );
+
+  it("keeps a typed execution denial ahead of assistant overload", async () => {
+    await useRealOutcome();
+    const resolved = await resolveTerminal({
+      assistant: overloadedAssistant(),
+      failureSignal: {
+        kind: "execution_denied",
+        source: "tool",
+        toolName: "exec",
+        code: "SYSTEM_RUN_DENIED",
+        message: "allowlist miss",
+        fatalForCron: true,
+      },
+    });
+    expectComplete(resolved);
+    expect(resolved.result.meta.error?.reason).toBeUndefined();
+    mockAgentRun(resolved.result);
+    mockDelivery({ disposition: { kind: "pending" } });
+    const result = await runTurn();
+    expect(result.status).toBe("error");
+    expect(result.error).toContain("allowlist miss");
+    expect(
+      resolveTransientCronRetryDecision({
+        error: result.error,
+        errorClassification: result.errorClassification,
+        executionStarted: true,
+        consecutiveErrors: 1,
+      }).retryable,
+    ).toBe(false);
+  });
+
+  it.each([false, true])(
+    "classifies a failed assistant without payload metadata and respects replay evidence (effects: %s)",
+    async (hadPotentialSideEffects) => {
+      await useRealOutcome();
+      const resolved = await resolveTerminal({
+        assistant: overloadedAssistant(),
+        attemptOverrides: { replayMetadata: { hadPotentialSideEffects, replaySafe: false } },
+      });
+      expectComplete(resolved);
+      mockAgentRun(resolved.result);
+      mockDelivery({ disposition: { kind: "pending" } });
+      const result = await runTurn();
+      expect(result.status).toBe("error");
+      const decision = resolveTransientCronRetryDecision({
+        error: result.error,
+        errorClassification: result.errorClassification,
+        executionStarted: true,
+        hadPotentialSideEffects: result.hadPotentialSideEffects,
+        consecutiveErrors: 1,
+      });
+      expect(decision).toMatchObject(
+        hadPotentialSideEffects
+          ? { retryable: false, reason: "possible side effects" }
+          : { retryable: true, retryCategory: "overloaded", backoffMs: 30_000 },
+      );
+      expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });
+    },
+  );
+
+  it.each(["overloaded", "auth_permanent", "format"] as const)(
+    "keeps a thrown %s classification authoritative over incidental overload text",
+    async (reason) => {
+      await useRealOutcome();
+      harness.runWithModelFallbackMock.mockRejectedValueOnce(
+        new FailoverError("provider overloaded", { reason }),
+      );
+      const result = await runTurn();
+      expect(result.errorClassification).toEqual({ kind: "reason", reason });
+      expect(
+        resolveTransientCronRetryDecision({
+          error: result.error,
+          errorClassification: result.errorClassification,
+          executionStarted: true,
+          consecutiveErrors: 1,
+        }).retryable,
+      ).toBe(reason === "overloaded");
     },
   );
 

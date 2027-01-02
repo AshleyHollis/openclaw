@@ -83,7 +83,8 @@ async function writePackage(root: string, version: string, body: string, schema 
       version,
       openclaw: {
         nodeLauncherTransport: "byte-pipe-v1",
-        schemaVersions: { state: schema, agent: schema },
+        // Every release changes the agent schema; only the state schema may block activation.
+        schemaVersions: { state: schema, agent: Number(version.split(".")[2]) },
       },
     }),
   );
@@ -95,6 +96,7 @@ import {
   getManagedNodeHostStatePath,
   isNodeHostLauncherChild,
   notifyNodeHostLauncherReady,
+  onNodeHostLauncherUpdateOutcome,
   requestNodeHostLauncherBootstrap,
   requestNodeHostLauncherRestart,
   setNodeHostLauncherRestartArguments,
@@ -102,7 +104,7 @@ import {
 const version = ${JSON.stringify(version)};
 const report = (value) => process.stdout.write(JSON.stringify(value) + '\\n');
 const ready = () => notifyNodeHostLauncherReady(version);
-const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION });
+const restart = () => requestNodeHostLauncherRestart({ runtimeRoot: process.env.TEST_RUNTIME_ROOT, version: process.env.TEST_VERSION, requestId: process.env.TEST_REQUEST_ID });
 async function restartAndExit(failureLabel, successCode = 0, failureCode = 2) {
   try {
     await restart();
@@ -253,7 +255,6 @@ it.each(["commit", "disconnect"])(
     child.stdout.on("data", (chunk: Buffer) => {
       output += chunk.toString();
     });
-    // Locally disconnecting IPC need not emit the aggregate child "close" event.
     const exited = once(child, "exit");
     const joined = Promise.all([exited, finished(child.stdout), finished(child.stderr)]);
     try {
@@ -351,7 +352,6 @@ fs.renameSync = (source, destination) => {
 
 describe("managed node launcher", () => {
   it("acknowledges large bootstrap data using the supported transport", async () => {
-    // Windows keeps legacy IPC and has a smaller per-variable environment limit.
     const payloadSize = process.platform === "win32" ? 8000 : 80000;
     const f = await fixture(`
 if (!process.env.TEST_BOOTSTRAPPED) {
@@ -448,7 +448,6 @@ setTimeout(async () => {
   }, 30);
 }, 30);
 `);
-      // An installed runtime can still use the legacy Node IPC channel.
       const manifestPath = path.join(candidate.packageRoot, "package.json");
       const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
       delete manifest.openclaw.nodeLauncherTransport;
@@ -480,16 +479,25 @@ setTimeout(async () => {
     const candidate = await f.release(`
 fs.mkdirSync(process.env.TEST_CURRENT + '.' + process.ppid + '.next');
 report('candidate-work-started');
+const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
 await ready();
-setTimeout(() => {
+setTimeout(async () => {
+  report({ outcome: await outcome });
   report('candidate-work-complete');
   process.exit(0);
 }, 100);
 `);
     await f.select(previous.prefix, { stale: true });
     const before = await fs.lstat(f.current);
-    const result = await completed(f.update(candidate));
+    const result = await completed(f.update(candidate, { TEST_REQUEST_ID: "request-1" }));
     expect(result.stdout).toContain('"candidate-work-started"');
+    expect(jsonLines(result.stdout)).toContainEqual({
+      outcome: {
+        requestId: "request-1",
+        version: "2026.9.2",
+        error: expect.stringContaining("is running now, but it could not be saved"),
+      },
+    });
     expect(result.stdout).toContain('"candidate-work-complete"');
     expect(result.stdout).not.toContain("fallback-started");
     expect(result.stderr).toContain("could not remove the staged node selector");
@@ -539,7 +547,6 @@ if (process.env.TEST_SELECT_ONLY || version === process.env.TEST_VERSION) {
       });
       if (interrupted) {
         if (failure === "crash") {
-          // Crash recovery keeps the existing operator-owned stale-lock policy.
           await fs.unlink(f.lock);
         }
         await completed(
@@ -642,12 +649,64 @@ ${requestUpdate}
     await expectSelection(selectedPath, current.prefix);
   });
 
-  it("rejects automatic activation across database schema versions", async () => {
+  it.each([
+    ["success", "await reportOutcome();", undefined],
+    ["rollback", "process.exit(42);", expect.stringContaining("exited with code 42")],
+  ])(
+    "skips the restart interval for a requested update and tells the next process about %s",
+    async (_label, candidateBody, error) => {
+      const reportOutcome = `
+async function reportOutcome() {
+  const outcome = new Promise((resolve) => onNodeHostLauncherUpdateOutcome(resolve));
+  const keepAlive = setInterval(() => {}, 1_000);
+  await ready();
+  report({ outcome: await outcome });
+  clearInterval(keepAlive);
+  process.exit(0);
+}
+`;
+      const body = `${reportOutcome}
+if (fs.existsSync(process.env.TEST_ATTEMPT)) {
+  await reportOutcome();
+} else {
+  fs.writeFileSync(process.env.TEST_ATTEMPT, 'started');
+  await ready();
+  await requestNodeHostLauncherRestart({
+    runtimeRoot: process.env.TEST_RUNTIME_ROOT,
+    version: process.env.TEST_VERSION,
+    requestId: 'request-1',
+  });
+  process.exit(0);
+}
+`;
+      const f = await fixture(body);
+      const previous = await f.release(body, "2026.9.1");
+      await f.select(previous.prefix);
+      const candidate = await f.release(`${reportOutcome}\n${candidateBody}`);
+      const result = await completed(f.update(candidate));
+      expect(jsonLines(result.stdout)).toEqual([
+        {
+          outcome: { requestId: "request-1", version: "2026.9.2", ...(error ? { error } : {}) },
+        },
+      ]);
+    },
+  );
+
+  it("rejects automatic activation across state database schema versions", async () => {
     const f = await fixture(requestUpdate);
     const candidate = await f.release("throw new Error('must not launch');", undefined, 2);
     const result = await completed(f.update(candidate), 2);
     expect(jsonLines(result.stdout)).toEqual([expect.objectContaining({ ok: false })]);
     expect(result.stdout).toContain("schema");
+  });
+
+  it("updates a node that never connected, past a lock its crashed owner left behind", async () => {
+    const f = await fixture("await restartAndExit();");
+    const candidate = await f.release("await ready(); process.exit(0);");
+    await fs.writeFile(f.lock, "999999999:crashed-owner");
+    await completed(f.update(candidate));
+    await expectSelection(f.current, candidate.prefix);
+    await expectMissing(f.lock);
   });
 
   it("serializes competing parents until the candidate reconnects", async () => {

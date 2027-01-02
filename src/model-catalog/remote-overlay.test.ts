@@ -17,6 +17,7 @@ import {
   withRemoteModelCatalogSnapshot as withSnapshot,
   getActiveRemoteModelCatalog as activeCatalog,
   getRemoteModelCatalogProviderOverlay,
+  getRemoteModelCatalogProviderRecommendations,
 } from "./remote-overlay.js";
 import { setRemoteModelCatalogOverlaySourcesForTest } from "./remote-overlay.test-support.js";
 
@@ -204,10 +205,10 @@ describe("remote model catalog overlay", () => {
     const reading = createDeferredCore<undefined>();
     read.mockReturnValue(reading.promise);
     const preparing = prepareStartup({ env });
-    await Promise.all([
-      expect(preparing).rejects.toThrow(),
-      closeOpenClawStateDatabaseAsync().finally(() => reading.resolve(undefined)),
-    ]);
+    const rejected = expect(preparing).rejects.toThrow();
+    await closeOpenClawStateDatabaseAsync();
+    reading.resolve(undefined);
+    await rejected;
     stageBundle();
     await prepareStartup();
     expectPrice();
@@ -230,7 +231,6 @@ describe("remote model catalog overlay", () => {
     expectPrice({ input: 5, output: 20 });
   });
 
-  // 2026.11.3 stores v2 bytes (2026.11.5-beta.1 in the `.v3` slot); readers dispatch on schemaVersion.
   const v2Bundle = {
     ...bundle,
     schemaVersion: 2,
@@ -274,6 +274,19 @@ describe("remote model catalog overlay", () => {
     expect(overlay()).toBeUndefined();
     expect(activeCatalog({})?.pricing).toBeUndefined();
   });
+
+  it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+    "ignores inherited provider entries for %s",
+    async (provider) => {
+      await prepareStartup();
+      expect(overlay()?.models).toEqual([{ id: "new" }]);
+      expect(getRemoteModelCatalogProviderOverlay({}, provider)).toBeUndefined();
+      expect(getRemoteModelCatalogProviderRecommendations({}, provider)).toBeUndefined();
+      expect(await readRecommendations({}, provider)).toBeUndefined();
+      const rank = createModelPickerRecommendationRank({});
+      expect(rank({ provider, id: "new" })).toBeUndefined();
+    },
+  );
 
   it("passes the same startup rows and prices to later workers", async () => {
     const model = { id: "new", name: "日本語 🦊" };

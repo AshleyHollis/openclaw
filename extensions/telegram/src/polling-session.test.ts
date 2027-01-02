@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import os from "node:os";
@@ -701,8 +702,6 @@ describe("TelegramPollingSession", () => {
       settled = true;
     });
     try {
-      // grammY retries HttpError once immediately, then waits 100 ms. Keep
-      // that real dependency delay pending while the account is canceled.
       await vi.advanceTimersByTimeAsync(0);
       expect(fetch).toHaveBeenCalledTimes(2);
       expect(vi.getTimerCount()).toBe(1);
@@ -720,8 +719,6 @@ describe("TelegramPollingSession", () => {
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       abort.abort();
-      // Also settle the broken-base negative control without leaving a retry
-      // timer or an unobserved session behind after its assertion fails.
       vi.spyOn(bot.api, "getMe").mockRejectedValue(new Error("test cleanup"));
       await vi.advanceTimersByTimeAsync(100);
       await runPromise;
@@ -940,6 +937,42 @@ describe("TelegramPollingSession", () => {
       }
     });
   });
+
+  it.for([
+    { outcome: "admitted", update: directUpdate(41, 324, "private"), code: 9 },
+    { outcome: "invalid", update: { text: "private" }, code: 8 },
+    { outcome: "rejected", update: { ...directUpdate(41, 324, "private"), invalid: 1n }, code: 10 },
+  ])(
+    "reports fixed QA codes through $outcome batch shutdown",
+    async ({ update, code }, context) => {
+      await withTempSpool(async (stateDir) => {
+        const events: unknown[] = [];
+        const diagnostics = channel("openclaw.qa.telegram.v1");
+        const collect = (value: unknown) => events.push(value);
+        diagnostics.subscribe(collect);
+        try {
+          const { worker, lifetime } = startIntake(context, { stateDir });
+          try {
+            await lifetime.wait(worker.listening);
+            worker.emit({ type: "poll-start", offset: 4321, startedAt: 1234 });
+            worker.emit({ type: "poll-success", count: 0, finishedAt: 1235 });
+            worker.emit({ type: "poll-error", message: "private", finishedAt: 1236 });
+            worker.emit({ type: "updates", requestId: "private", updates: [update], queued: 1 });
+            await lifetime.wait(worker.firstAck);
+            expect(worker.ackSpooledUpdate).toHaveBeenCalledWith(
+              "private",
+              expect.objectContaining({ ok: code === 9 }),
+            );
+          } finally {
+            await lifetime.close();
+          }
+          expect(events).toEqual([2, 3, 4, 6, 7, code, 13, 14]);
+        } finally {
+          diagnostics.unsubscribe(collect);
+        }
+      });
+    },
+  );
 
   it("rejects a malformed response before admitting any updates or advancing the offset", async (context) => {
     await withTempSpool(async (tempDir) => {
@@ -1360,7 +1393,6 @@ describe("TelegramPollingSession", () => {
 
       try {
         await lifetime.wait(Promise.all([regularTurnStarted.promise, worker.listening]));
-        // Live intake owns both the durable append and the wakeup for newly received controls.
         worker.emit({
           type: "updates",
           requestId: "controls",
@@ -1566,7 +1598,6 @@ describe("TelegramPollingSession", () => {
           await writeSpooledTestUpdates(stateDir, [update]);
           expect(await pendingUpdateIds(stateDir, "all")).toEqual([]);
 
-          // The adopted handler may outlive the old ingress monitor's stop grace.
           await vi.advanceTimersByTimeAsync(20_000);
           await waitForTelegramTestState(() => expect(createWorker).toHaveBeenCalledTimes(2));
           expect(transport.close).not.toHaveBeenCalled();
@@ -1686,19 +1717,15 @@ describe("TelegramPollingSession", () => {
         topicUpdate(43, 11, "wait for the fresh bot"),
       ]);
       await vi.advanceTimersByTimeAsync(50);
-      // Topic 42 starts on the first bot; topic 43 is a different lane and may
-      // also start before the worker crash fully stops the cycle.
       await waitForTelegramTestState(() =>
         expect(firstHandleUpdate.mock.calls.length).toBeGreaterThanOrEqual(1),
       );
       await waitForTelegramTestState(() => expect(sleepWithAbortMock).toHaveBeenCalledTimes(1));
-      // While restart backoff is held, the fresh bot must not process updates.
       await vi.advanceTimersByTimeAsync(5_000);
       expect(secondHandleUpdate).toHaveBeenCalledTimes(0);
 
       backoff.resolve();
       await vi.advanceTimersByTimeAsync(2_000);
-      // Fresh bot drains remaining work (both lanes if still pending).
       await waitForTelegramTestState(() =>
         expect(secondHandleUpdate.mock.calls.length).toBeGreaterThanOrEqual(1),
       );
@@ -1827,8 +1854,6 @@ describe("TelegramPollingSession", () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-telegram-spool-"));
     const log = vi.fn();
     const setStatus = vi.fn();
-    // 409 conflicts are not "recoverable network errors"; the conflict branch
-    // must restart the cycle before that classifier is consulted.
     isRecoverableTelegramNetworkErrorMock.mockReturnValue(false);
     const deleteWebhook = vi.fn(async () => true);
     createTelegramBotMock.mockImplementation(() => makeIsolatedBot({ deleteWebhook }));
@@ -1872,9 +1897,7 @@ describe("TelegramPollingSession", () => {
       await session.runUntilAbort();
 
       expect(createWorker).toHaveBeenCalledTimes(2);
-      // The conflict resets webhook cleanup so the next cycle re-runs deleteWebhook.
       expect(deleteWebhook).toHaveBeenCalledTimes(2);
-      // The conflict marks the transport dirty so the next cycle gets a fresh socket.
       expect(createTelegramTransport).toHaveBeenCalledTimes(1);
       expect(transport1.close).toHaveBeenCalledOnce();
       expect(transport2.close).toHaveBeenCalledOnce();
@@ -1894,7 +1917,6 @@ describe("TelegramPollingSession", () => {
   });
 
   it("retries a timed-out spooled handler before later same-lane updates without restart", async () => {
-    // Core drain releases 42 for retry before 43 on the same bot.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const abort = new AbortController();
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-telegram-spool-"));
@@ -1909,7 +1931,6 @@ describe("TelegramPollingSession", () => {
       handleUpdate: vi.fn(async (update: { update_id?: number }) => {
         events.push(`bot:${update.update_id}`);
         if (update.update_id === 42 && events.filter((event) => event === "bot:42").length === 1) {
-          // Hang until the core watchdog aborts the drain lifecycle.
           await new Promise<void>(() => {});
         }
         if (update.update_id === 43) {
@@ -1945,7 +1966,6 @@ describe("TelegramPollingSession", () => {
       await vi.advanceTimersByTimeAsync(15_000);
       await runPromise;
 
-      // No private-drain session restart for handler timeout.
       expect(worker.createWorker).toHaveBeenCalledTimes(1);
       expect(createTelegramBotMock).toHaveBeenCalledTimes(1);
       expect(await pendingUpdateIds(tempDir, "all")).toEqual([]);

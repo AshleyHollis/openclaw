@@ -18,7 +18,6 @@ describe("google gemini cli backend auth bridge", () => {
   let env: ReturnType<typeof captureEnv>;
 
   beforeEach(() => {
-    // Preparation can fail before a test obtains its per-run cleanup callback.
     env = captureEnv([
       "GEMINI_API_KEY",
       "GEMINI_CLI_HOME",
@@ -34,6 +33,10 @@ describe("google gemini cli backend auth bridge", () => {
 
   afterEach(() => {
     env.restore();
+  });
+
+  it("replaces a saved session only when it is gone", () => {
+    expect(buildGoogleGeminiCliBackend().config.freshSessionRecovery).toBe("invalidated-only");
   });
 
   it("rejects a selected OAuth profile for isolated completion", async () => {
@@ -194,7 +197,6 @@ describe("google gemini cli backend auth bridge", () => {
       );
 
       process.env.GEMINI_CLI_HOME = ambientHome;
-      // Process credentials override dotenv; this fixture exercises the file-only path.
       delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
       let prepared: GeminiPreparedExecution | null | undefined;
       try {
@@ -316,6 +318,7 @@ describe("google gemini cli backend auth bridge", () => {
         const preparedHome = prepared?.env?.GEMINI_CLI_HOME ?? "";
         try {
           expect(prepared?.toolAvailabilityEnforced).toBe(true);
+          expect(prepared?.singleUseSession).toBe(true);
           await stageGeminiPreparedExecution(prepared);
           const systemSettingsPath = prepared?.env?.GEMINI_CLI_SYSTEM_SETTINGS_PATH;
           expect(systemSettingsPath).toBeTruthy();
@@ -443,7 +446,6 @@ describe("google gemini cli backend auth bridge", () => {
         if (!context.authCredential) {
           throw new Error("expected Gemini OAuth test credentials");
         }
-        // Expired credentials are staged for Gemini CLI to refresh, not rejected here.
         context.authCredential.expires = 1_600_000_000_000;
         const inheritedSettingsPath = path.join(workspaceDir, "generated-mcp-settings.json");
         await fs.writeFile(

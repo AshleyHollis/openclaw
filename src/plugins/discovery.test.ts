@@ -12,12 +12,9 @@ import { resolvePluginManifestInstallOwner } from "./manifest-install-owner.js";
 import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import type { PackageManifest } from "./manifest.js";
 import { resolvePackageSetupSource } from "./package-entry-resolution.js";
+import * as pluginCacheFiles from "./plugin-cache-files.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir,
-} from "./test-helpers/fs-fixtures.js";
+import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { mockLinuxMountInfo } from "./test-helpers/linux-mountinfo.js";
 
 vi.mock("./bundled-dir.js", async (importOriginal) => {
@@ -45,7 +42,10 @@ vi.mock("./hardlink-policy.js", async (importOriginal) => {
   };
 });
 
-const tempDirs: string[] = [];
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-plugins", () => {
+  vi.restoreAllMocks();
+  clearPluginMetadataLifecycleCaches();
+});
 let testRoot: string;
 
 const mkdirSafe = mkdirSafeDir;
@@ -227,12 +227,7 @@ function expectCandidateOrder(
 }
 
 beforeEach(() => {
-  testRoot = makeTrackedTempDir("openclaw-plugins", tempDirs);
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-  clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
+  testRoot = makePluginDir();
 });
 
 describe("discoverOpenClawPlugins", () => {
@@ -259,7 +254,6 @@ describe("discoverOpenClawPlugins", () => {
       "a.backup-20260222",
       "b.disabled.20260222",
       "c.bak",
-      // A killed install leaves its staged copy beside installed plugins.
       ".openclaw-install-stage-AbC123",
       ".openclaw-install-rollback-AbC123",
     ]) {
@@ -309,7 +303,6 @@ describe("discoverOpenClawPlugins", () => {
     );
 
     const discovery = discover();
-    // Neither colliding entry may silently win the shared id.
     expect(discovery.candidates.filter((c) => c.idHint === "pack/index")).toHaveLength(0);
     const collision = discovery.diagnostics.find((diag) =>
       diag.message.includes('collide on derived id "pack/index"'),
@@ -706,6 +699,60 @@ describe("discoverOpenClawPlugins", () => {
         expect.objectContaining({ level: "warn", pluginId: expectedOwner }),
       );
       expect(result.diagnostics).not.toContainEqual(matchDiagnostic("openclaw.extensions"));
+    },
+  );
+
+  it.each([
+    ["@openclaw/openshell-sandbox", "2026.12.20", "published", false, true],
+    ["@openclaw/openshell-sandbox", "2026.12.20", "local", false, false],
+    ["@openclaw/openshell-sandbox", "2026.12.20", "source", false, false],
+    ["@openclaw/openshell-sandbox", "2026.12.20", "published", true, false],
+    ["@openclaw/openshell-sandbox", "2026.12.21", "published", false, false],
+    ["@example/openshell", "2026.12.20", "published", false, false],
+  ] as const)(
+    "checks workspace SDK compatibility for %s@%s (%s, inspecting=%s)",
+    (name, version, artifact, inspectingPreviousArtifact, skip) => {
+      const packed = artifact !== "source";
+      if (artifact === "published") {
+        const read = pluginCacheFiles.readPluginCacheFile;
+        vi.spyOn(pluginCacheFiles, "readPluginCacheFile").mockImplementation((params) => {
+          const file = read(params);
+          return file.ok && params.relativePath === "dist/index.js"
+            ? { ...file, hash: "23ee8250fc7384a4dfcff89bdc026aefb75407d8add21e344d4429d9b526098e" }
+            : file;
+        });
+      }
+      const dir = path.join(testRoot, "configured", "openshell");
+      writeJson(path.join(dir, "package.json"), {
+        name,
+        version,
+        openclaw: {
+          extensions: ["./index.ts"],
+          compat: { pluginApi: ">=2026.12.20" },
+          ...(packed ? { runtimeExtensions: ["./dist/index.js"] } : {}),
+        },
+      });
+      writeManifest(dir, "openshell");
+      writeEntry(path.join(dir, packed ? "dist/index.js" : "index.ts"));
+      const result = discoverConfiguredPluginLoadPaths({
+        loadPaths: [dir],
+        inspectingPreviousArtifact,
+        env: discoveryEnv(testRoot, { OPENCLAW_COMPATIBILITY_HOST_VERSION: "2026.12.20" }),
+      });
+      if (skip) {
+        expect(result.candidates).toHaveLength(0);
+        expect(result.diagnostics).toContainEqual(
+          expect.objectContaining({
+            level: "warn",
+            pluginId: "openshell",
+            configDisposition: "preserve",
+            message: expect.stringContaining("workspace SDK"),
+          }),
+        );
+      } else {
+        expect(result.candidates).toHaveLength(1);
+        expect(result.diagnostics).toStrictEqual([]);
+      }
     },
   );
 

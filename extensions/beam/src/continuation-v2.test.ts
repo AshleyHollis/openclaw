@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import {
+import type {
   dispatchGatewayMethod,
-  type sendToResolvedSession,
+  sendToResolvedSession,
 } from "openclaw/plugin-sdk/gateway-method-runtime";
 import type { GatewayRequestAuthorityV1 } from "openclaw/plugin-sdk/gateway-request-authority";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
@@ -111,28 +111,22 @@ async function fixture() {
   let sends = 0;
   let adopted = 0;
   const attempts: Parameters<typeof sendToResolvedSession>[0][] = [];
-  const dispatch: typeof dispatchGatewayMethod = Object.assign(
-    async (method: string) => {
-      if (method.endsWith(".resolve")) {
-        onResolve?.();
-        if (resolveFailure) {
-          return { ok: false, error: { code: resolveFailure, message: "failed" } };
-        }
-        return { ok: true, payload: { sessionKey: binding.sessionKey, sessionId: nativeId } };
+  const dispatch: typeof dispatchGatewayMethod = async (method) => {
+    if (method.endsWith(".resolve")) {
+      onResolve?.();
+      if (resolveFailure) {
+        return { ok: false, error: { code: resolveFailure, message: "failed" } };
       }
-      if (method.endsWith(".continue")) {
-        adopted++;
-        row = { ...row, continuation: binding };
-        await handoffs.register(row.beamId, row);
-        return { ok: true, payload: { sessionKey: binding.sessionKey } };
-      }
-      throw new Error("unexpected host method");
-    },
-    {
-      sessionTranscriptSourceAdmissionVersion:
-        dispatchGatewayMethod.sessionTranscriptSourceAdmissionVersion,
-    },
-  );
+      return { ok: true, payload: { sessionKey: binding.sessionKey, sessionId: nativeId } };
+    }
+    if (method.endsWith(".continue")) {
+      adopted++;
+      row = { ...row, continuation: binding };
+      await handoffs.register(row.beamId, row);
+      return { ok: true, payload: { sessionKey: binding.sessionKey } };
+    }
+    throw new Error("unexpected host method");
+  };
   const send: typeof sendToResolvedSession = async (input) => {
     attempts.push(input);
     if (replaceBeforeSend) {
@@ -296,7 +290,7 @@ it("checks the admitted request lifetime for status", async () => {
   await gate.entered.promise;
   gate.release.resolve();
   await expect(inFlight).resolves.toMatchObject({ state: "accepted" });
-  guest.assertCurrent("visitor-access"); // The HTTP route admits this GET before calling the service.
+  guest.assertCurrent("visitor-access");
   const beforeRead = checked.length;
   const refreshesBeforeRead = guestRefreshes;
   expect(await f.service().status(source, request.requestId, guest)).toMatchObject({

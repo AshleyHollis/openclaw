@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createOpenClawTestInstance,
   type OpenClawTestInstance,
@@ -43,7 +43,6 @@ describe("ClawRouter managed gateway contract", () => {
       },
     });
     instances.push(instance);
-    // Test Gateways skip process locks; target this listener instead of offline catalog fallback.
     instance.env.OPENCLAW_GATEWAY_PORT = String(instance.port);
     const logFile = path.join(instance.stateDir, "clawrouter.log");
     const cliOutput: string[] = [];
@@ -106,10 +105,38 @@ describe("ClawRouter managed gateway contract", () => {
     const gatewayReadiness = await waitForGatewayReadiness(instance);
     expect(gatewayReadiness).toMatchObject({ ready: true, failing: [] });
 
-    const listedModels = JSON.parse(
-      await cli(["models", "list", "--all", "--provider", "clawrouter", "--refresh", "--json"]),
-    );
-    expect(listedModels.models).toEqual([expect.objectContaining({ key: MODEL_REF })]);
+    const listModels = async (...flags: string[]): Promise<unknown[]> => {
+      const output = await cli([
+        "models",
+        "list",
+        "--all",
+        "--provider",
+        "clawrouter",
+        ...flags,
+        "--json",
+      ]);
+      return JSON.parse(output).models;
+    };
+    // A cold refresh can return the prior snapshot while discovery is still publishing.
+    const initial = await listModels("--refresh");
+    const models = initial.length
+      ? initial
+      : await vi.waitUntil(
+          async () => {
+            const published = await listModels();
+            return published.length ? published : undefined;
+          },
+          { timeout: 15_000 },
+        );
+    expect(models).toEqual([expect.objectContaining({ key: MODEL_REF })]);
+    expect(
+      router.requests.some(
+        ({ method, path: requestPath, authorization }) =>
+          method === "GET" &&
+          requestPath === "/v1/catalog" &&
+          authorization === `Bearer ${API_KEY}`,
+      ),
+    ).toBe(true);
 
     const probe = await cli([
       "models",
@@ -159,8 +186,6 @@ describe("ClawRouter managed gateway contract", () => {
     expect(String(requestId)).toMatch(/:model:\d+$/u);
     expect(String(requestId).length).toBeLessThanOrEqual(128);
 
-    // File logging is synchronous at the transport boundary. The gateway's
-    // piped stdout can be delivered after the agent RPC has already completed.
     const fileLog = await fs.readFile(logFile, "utf8");
     expect(fileLog).toContain(
       `[model-fetch] start provider=clawrouter api=openai-responses model=${MODEL_ID} method=POST url=${router.baseUrl}/v1/responses`,
@@ -176,16 +201,13 @@ async function waitForGatewayReadiness(
   instance: OpenClawTestInstance,
 ): Promise<{ ready: boolean; failing: string[] }> {
   const url = `http://127.0.0.1:${instance.port}/readyz`;
-  // Preserve the 10-second readiness budget while detecting startup sooner.
   for (let attempt = 0; attempt < 1_000; attempt += 1) {
     try {
       const response = await fetch(url);
       if (response.ok) {
         return (await response.json()) as { ready: boolean; failing: string[] };
       }
-    } catch {
-      // The listener can open before startup readiness settles.
-    }
+    } catch {}
     await delay(10);
   }
   throw new Error(`gateway did not become ready: ${instance.logs()}`);

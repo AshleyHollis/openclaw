@@ -76,15 +76,15 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   ownerGeneration?: CoreModelRequestOwnerGeneration;
   diagnosticOwner?: DiagnosticEmbeddedRunOwner;
   onStarted?: (callId: string) => void;
-  /** Request observation ended; cleanup settlement and replay admission remain separately owned. */
   onFinished?: (callId: string) => void;
-  /** Each streamed non-empty text, thinking or tool-call delta; keepalives never count. */
   onOutputDelta?: (kind: ModelOutputDeltaKind) => void;
   onTerminal?: () => void;
   onSucceeded?: (startedAt: number) => void;
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
+  headersTimeoutMs?: number;
+  providerRetryMaxRetries?: number;
   priority?: "interactive" | "background";
 };
 
@@ -215,6 +215,17 @@ export function createModelLifecycle(params: {
     priority: params.ctx.priority,
     maxRetryDelayMs: params.options?.maxRetryDelayMs,
     timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
+    headersTimeoutMs:
+      params.ctx.headersTimeoutMs !== undefined &&
+      [
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+        "google-interactions",
+      ].includes(params.ctx.api ?? "")
+        ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
+        : undefined,
     onRateLimitWait: (retryAt: number) => {
       const delayMs = Math.max(0, retryAt - Date.now());
       reportStatus({
@@ -301,8 +312,6 @@ export function createModelLifecycle(params: {
     return isPromiseLike(result) ? result.then(observeReplacement) : observeReplacement(result);
   };
   const onResponse: NonNullable<ModelCallStreamOptions>["onResponse"] = (response, model) => {
-    // Retrying providers can expose several responses; the terminal request status
-    // is the latest response observed before the model call completes or fails.
     if (!observer.state.terminalEventEmitted) {
       observer.state.responseStatus = response.status;
       observer.state.lastProviderActivityAtMs = Date.now();
@@ -320,13 +329,16 @@ export function createModelLifecycle(params: {
   if (traceparent) {
     headers[TRACEPARENT_HEADER_NAME] = traceparent;
   }
-  const requestOptions = {
+  const requestOptions: NonNullable<ModelCallStreamOptions> = {
     ...options,
     requestId: callId,
     ...((options?.headers || traceparent) && { headers }),
     onPayload: markModelPayloadObserver(onPayload, originalOnPayload),
     onResponse,
   };
+  if (ctx.providerRetryMaxRetries !== undefined) {
+    requestOptions.openclawProviderRetryManaged = true;
+  }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
     emitDiagnosticsTimelineEvent(
@@ -420,7 +432,6 @@ export function createModelLifecycle(params: {
         ? {}
         : {
             providerProcessingMs: observer.state.providerProcessingMs,
-            // Includes queueing, loading, transport, and terminal settlement overhead.
             providerWaitEstimateMs: Math.max(0, durationMs - observer.state.providerProcessingMs),
           };
     const sizeTimingFields = observer.sizeTimingFields();
@@ -524,8 +535,6 @@ export function createModelLifecycle(params: {
     observeChunk(chunk: unknown) {
       firstEventObserved = true;
       clearWait();
-      // Tool arguments may stream for seconds before execution. Report the phase once,
-      // without forwarding a proposed tool name, arguments or a fictitious tool start.
       if (
         !reportedToolPreparation &&
         !signal?.aborted &&
@@ -545,7 +554,6 @@ export function createModelLifecycle(params: {
     },
     emitCompleted() {
       try {
-        // Iterator exhaustion can emit diagnostics before result() supplies the terminal response.
         if (
           !terminalNotified &&
           (observer.state.terminalSucceeded || observer.state.terminalError)

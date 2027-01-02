@@ -78,7 +78,6 @@ export const controlUiIconPreviews = {
   subscribe: previewChanges.subscribe,
 };
 
-/** Decoded personal artwork is always rasterized here, including when idle. */
 export function applyControlUiFaviconImage(
   image: HTMLImageElement | null,
   shape: AgentTabIconShape = "square",
@@ -87,15 +86,13 @@ export function applyControlUiFaviconImage(
     return;
   }
   try {
-    personalPreview = image ? rasterizeFavicon(image, shape, [], "") : null;
+    personalPreview = image ? rasterizeFavicon(image, shape, "", "") : null;
   } catch (error) {
-    // A cross-origin or unreadable image must not retire the shipped fallback.
     console.warn("[openclaw] favicon artwork could not be composed", error);
     personalPreview = null;
   }
   faviconImage = personalPreview ? image : null;
   faviconShape = personalPreview ? shape : "square";
-  // Decoded personal images never enter the cached default-source loader.
   syncControlUiFavicon();
 }
 let faviconPalette: ReturnType<typeof resolveFaviconPalette> | undefined;
@@ -146,7 +143,9 @@ function resolveFaviconPalette() {
           fill: style.getPropertyValue("--primary").trim(),
           glyph: style.getPropertyValue("--primary-foreground").trim(),
         })
-      : null;
+      : environmentColor
+        ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><path fill="${environmentColor}" d="M60 10C30 10 15 35 15 55c0 20 15 40 30 45v10h10v-10h10v10h10v-10c15-5 30-25 30-45 0-20-15-45-45-45Z"/></svg>`
+        : null;
   const baseSvg = artwork ? `data:image/svg+xml,${encodeURIComponent(artwork)}` : null;
   const light = root.dataset.themeMode === "light";
   const token = {
@@ -158,7 +157,7 @@ function resolveFaviconPalette() {
   }[faviconStatus];
   const color = token ? style.getPropertyValue(token).trim() : "";
   const ring = style.getPropertyValue("--bg").trim();
-  return { baseSvg, environmentColor, color, ring };
+  return { baseSvg, color, ring };
 }
 
 export function controlUiFaviconBaseSvg(): string | null {
@@ -166,13 +165,13 @@ export function controlUiFaviconBaseSvg(): string | null {
 }
 
 export function syncControlUiFavicon(): void {
-  const { baseSvg, environmentColor, color, ring } = (faviconPalette ??= resolveFaviconPalette());
-  syncIconPreviews(baseSvg, environmentColor);
-  if (!environmentColor && !color) {
+  const { baseSvg, color, ring } = (faviconPalette ??= resolveFaviconPalette());
+  syncIconPreviews(baseSvg);
+  if (!color) {
     faviconSources.clear();
   }
   for (const icon of controlUiDocumentHead().favicons) {
-    if (!faviconImage && !baseSvg && !environmentColor && !color) {
+    if (!faviconImage && !baseSvg && !color) {
       faviconRequests.delete(icon);
       if (icon.dataset.openclawOriginalFavicon) {
         restoreFavicon(icon, JSON.parse(icon.dataset.openclawOriginalFavicon));
@@ -180,7 +179,6 @@ export function syncControlUiFavicon(): void {
       }
       continue;
     }
-    // Snapshot the site artwork before applying theme branding or indicators.
     icon.dataset.openclawOriginalFavicon ??= JSON.stringify([
       icon.getAttribute("href"),
       icon.getAttribute("type"),
@@ -192,24 +190,23 @@ export function syncControlUiFavicon(): void {
     const href = image?.src ?? baseSvg ?? original[0];
     const type = image || baseSvg ? "image/svg+xml" : original[1];
     const shape = image ? faviconShape : "square";
-    const signature = JSON.stringify([href, type, environmentColor, color, ring, shape]);
+    const signature = JSON.stringify([href, type, color, ring, shape]);
     const previous = faviconRequests.get(icon);
     if (previous?.signature === signature && previous.image === image) {
       continue;
     }
     const request = { signature, image };
     faviconRequests.set(icon, request);
-    if (!environmentColor && !color && personalPreview) {
+    if (!color && personalPreview) {
       restoreFavicon(icon, [svgFavicon(personalPreview), "image/svg+xml"]);
       continue;
     }
-    if ((!environmentColor && !color && !image) || !href) {
+    if ((!color && !image) || !href) {
       restoreFavicon(icon, [href, type]);
       continue;
     }
-    void composeFavicon(href, type, environmentColor, color, ring, image, shape).then(
+    void composeFavicon(href, type, color, ring, image, shape).then(
       (result) => {
-        // Asset decoding may finish after idle, a palette change, or a context teardown.
         if (icon.isConnected && faviconRequests.get(icon) === request) {
           icon.href = result.href;
           icon.type = result.type;
@@ -243,19 +240,15 @@ function publishIconPreviews(favicon: string | null, appleTouch: string | null):
   }
 }
 
-function syncIconPreviews(baseSvg: string | null, environmentColor: string): void {
+function syncIconPreviews(baseSvg: string | null): void {
   const favicon = personalPreview ?? baseSvg;
-  const source = faviconImage ?? baseSvg ?? (environmentColor || null);
+  const source = faviconImage ?? baseSvg;
   if (touchSource === source) {
     publishIconPreviews(favicon, iconPreviews.appleTouch);
     return;
   }
   touchSource = source;
   const request = ++touchRequest;
-  if (!faviconImage && !baseSvg && environmentColor) {
-    publishIconPreviews(favicon, rasterizeAppleTouchIcon(null, environmentColor));
-    return;
-  }
   if (typeof source === "string") {
     publishIconPreviews(favicon, null);
     const image = new Image();
@@ -266,7 +259,7 @@ function syncIconPreviews(baseSvg: string | null, environmentColor: string): voi
           publishIconPreviews(iconPreviews.favicon, rasterizeAppleTouchIcon(image));
         }
       },
-      () => {}, // Keep the shipped touch icon on a decode failure.
+      () => {},
     );
     return;
   }
@@ -283,7 +276,6 @@ async function loadSource(href: string, type: string | null): Promise<FaviconSou
     if (!response.ok) {
       throw new Error(`Favicon loading failed (${response.status})`);
     }
-    // Validate the fetched SVG's parser document, which is separate from the application's DOM.
     const parsed = new DOMParser().parseFromString(await response.text(), "image/svg+xml");
     const svg = parsed.documentElement;
     if (
@@ -304,16 +296,11 @@ async function loadSource(href: string, type: string | null): Promise<FaviconSou
 async function composeFavicon(
   href: string,
   type: string | null,
-  environmentColor: string,
   color: string,
   ring: string,
   image: HTMLImageElement | null,
   shape: AgentTabIconShape,
 ) {
-  const dots = [
-    { x: 6.5, y: 6.5, radius: 4, color: environmentColor, width: 1.5 },
-    { x: 25.5, y: 25.5, radius: 5, color, width: 2 },
-  ].filter((dot) => dot.color);
   const source: FaviconSource = image
     ? { image }
     : await getOrCreatePromise(
@@ -324,32 +311,24 @@ async function composeFavicon(
       );
   if ("svg" in source) {
     const svg = new DOMParser().parseFromString(
-      `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 32 32" width="32" height="32"/>`,
+      `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 32 32" width="32" height="32"><circle cx="25.5" cy="25.5" r="5" stroke-width="2"/></svg>`,
       "image/svg+xml",
     ).documentElement;
-    // Keep SMIL in the favicon document; SVG images cannot load external images.
+    const dot = svg.firstElementChild!;
+    dot.setAttribute("fill", color);
+    dot.setAttribute("stroke", ring);
     const artwork = document.importNode(source.svg, true);
     artwork.setAttribute("x", "0");
     artwork.setAttribute("y", "0");
     artwork.setAttribute("width", "32");
     artwork.setAttribute("height", "32");
     svg.prepend(artwork);
-    for (const dot of dots) {
-      const circle = svg.ownerDocument.createElementNS(SVG_NAMESPACE, "circle");
-      circle.setAttribute("cx", String(dot.x));
-      circle.setAttribute("cy", String(dot.y));
-      circle.setAttribute("r", String(dot.radius));
-      circle.setAttribute("fill", dot.color);
-      circle.setAttribute("stroke", ring);
-      circle.setAttribute("stroke-width", String(dot.width));
-      svg.append(circle);
-    }
     return {
       href: `data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(svg))}`,
       type: "image/svg+xml",
     };
   }
-  const png = rasterizeFavicon(source.image, shape, dots, ring);
+  const png = rasterizeFavicon(source.image, shape, color, ring);
   return image
     ? { href: svgFavicon(png), type: "image/svg+xml" }
     : { href: png, type: "image/png" };
@@ -378,19 +357,13 @@ function drawIconArtwork(
   context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
 }
 
-function rasterizeAppleTouchIcon(
-  image: HTMLImageElement | null,
-  background = "#20242c",
-): string | null {
+function rasterizeAppleTouchIcon(image: HTMLImageElement): string | null {
   try {
     const size = 180;
     const { canvas, context } = squareCanvas(size);
-    // Keep the PNG square and opaque. iOS supplies its own mask.
-    context.fillStyle = background;
+    context.fillStyle = "#20242c";
     context.fillRect(0, 0, size, size);
-    if (image) {
-      drawIconArtwork(context, image, size);
-    }
+    drawIconArtwork(context, image, size);
     return canvas.toDataURL("image/png");
   } catch (error) {
     console.warn("[openclaw] Apple touch icon could not be composed", error);
@@ -401,7 +374,7 @@ function rasterizeAppleTouchIcon(
 function rasterizeFavicon(
   image: HTMLImageElement,
   shape: AgentTabIconShape,
-  dots: readonly { x: number; y: number; radius: number; color: string; width: number }[],
+  color: string,
   ring: string,
 ): string {
   const size = 32;
@@ -414,22 +387,19 @@ function rasterizeFavicon(
   }
   drawIconArtwork(context, image, size, shape !== "square");
   context.restore();
-  for (const dot of dots) {
+  if (color) {
     context.beginPath();
-    context.arc(dot.x, dot.y, dot.radius, 0, Math.PI * 2);
-    context.fillStyle = dot.color;
+    context.arc(25.5, 25.5, 5, 0, Math.PI * 2);
+    context.fillStyle = color;
     context.fill();
     context.strokeStyle = ring;
-    context.lineWidth = dot.width;
+    context.lineWidth = 2;
     context.stroke();
   }
   return canvas.toDataURL("image/png");
 }
 
 function svgFavicon(png: string): string {
-  // Firefox batches icon candidates and prefers SVG over PNG, even when that
-  // SVG was a default briefly restored before the personal image decoded. Keep
-  // personal artwork SVG-preferred too; only our rasterized bytes are embedded.
   const svg = `<svg xmlns="${SVG_NAMESPACE}" viewBox="0 0 32 32" width="32" height="32"><image width="32" height="32" href="${png}"/></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }

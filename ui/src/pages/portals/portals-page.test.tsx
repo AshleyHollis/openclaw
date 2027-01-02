@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 import type * as Protocol from "@openclaw/gateway-protocol";
 import { lazy, Loading } from "solid-js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
@@ -12,6 +12,7 @@ import type { PortalPanelToggleDetail } from "../../components/panel-toggle-cont
 import { createApplicationContextProvider } from "../../test-helpers/application-context.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createApplicationGateway,
@@ -60,7 +61,6 @@ function createContext(methods: string[] | null, request: Request, scopes = ["op
   gateway.connection.gatewayUrl = "wss://gateway.example.test:18789/control";
   const navigate = vi.fn();
   const replace = vi.fn();
-  // The rail preference store: pins are written through it and published back.
   const navigationListeners = new Set<(snapshot: { sidebarEntries: string[] }) => void>();
   const navigation = {
     snapshot: { sidebarEntries: [] as string[] },
@@ -149,10 +149,7 @@ async function mountPage(
   await page.updateComplete;
   return { page, provider };
 }
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ realTimers: true });
 beforeEach(() => {
   probePortalReachable.mockReset().mockResolvedValue("reachable");
   showConfirmDialog.mockReset().mockResolvedValue(true);
@@ -216,14 +213,16 @@ it.each(["catalogued", "uncatalogued", "unsupported"])(
     expectText(page).not.toContain("Ask the agent to start a portal:");
     expect(source.request).not.toHaveBeenCalled();
     source.updateSnapshot({ phase: "connected", hello });
-    await waitForText(page, "Ask the agent to start a portal:");
     if (mode === "unsupported") {
+      await waitForText(page, "This Gateway doesn’t support portals.");
+      expectText(page).not.toContain("Ask the agent to start a portal:");
+      expectText(page).not.toContain("Show me in a portal.");
+      expect(source.request).not.toHaveBeenCalled();
+    } else {
+      await waitForText(page, "Ask the agent to start a portal:");
       expectText(page).toContain("Show me in a portal.");
       expectText(page).toContain("Start the application in a portal.");
       expectText(page).toContain("Make the server available in a portal.");
-      expectText(page).toContain("This Gateway doesn’t support portals.");
-      expect(source.request).not.toHaveBeenCalled();
-    } else {
       await waitForRequest(source, "portal.list", {});
       expect(source.request).toHaveBeenCalledOnce();
     }
@@ -634,7 +633,6 @@ it.each(["success", "failure"] as const)(
     await waitForSolid(() => expect(close().disabled).toBe(true));
     page.querySelectorAll<HTMLButtonElement>(".portals-rail__item")[1]!.click();
     await waitForTitle(page, other.title);
-    // A list sampled before the second close must not be its final reconciliation.
     source.request.mockReturnValueOnce(staleList.promise);
     source.emitPortals(portals);
     await waitForSolid(() => expect(callsTo(source, "portal.list")).toHaveLength(2));
@@ -661,73 +659,6 @@ it.each(["success", "failure"] as const)(
     expectText(page).not.toContain(other.title);
   },
 );
-it("retains a close failure on the same portal across selection", async () => {
-  const other = { ...portal, id: "second-worker", title: "Second app" };
-  const source = createContext(["portal.list", "portal.close"], async (method) => {
-    if (method === "portal.close") {
-      throw new Error("First app still open");
-    }
-    return { portals: [portal, other] };
-  });
-  const { page } = await mountPage(source.context);
-  await waitForFrame(page);
-  page.querySelector<HTMLButtonElement>(".portals-preview__close")!.click();
-  await waitForText(page, "First app still open");
-  const select = (index: number) =>
-    page.querySelectorAll<HTMLButtonElement>(".portals-rail__item")[index]!.click();
-  select(1);
-  await waitForTitle(page, other.title);
-  expectText(page).not.toContain("First app still open");
-  select(0);
-  await waitForText(page, "First app still open");
-});
-it("reports a failed confirmation without closing and lets the operator retry", async () => {
-  const source = closeContext({ closed: true });
-  showConfirmDialog.mockRejectedValueOnce(new Error("Could not load confirmation"));
-  const { page } = await mountPage(source.context);
-  await waitForFrame(page);
-  const close = () => page.querySelector<HTMLButtonElement>(".portals-preview__close")!;
-  close().click();
-  await waitForText(page, "Could not load confirmation");
-  expect(callsTo(source, "portal.close")).toHaveLength(0);
-  close().click();
-  await waitForRequest(source, "portal.close", { id: portal.id });
-});
-
-it("displays a reopen failure only for the affected permanent portal", async () => {
-  const closed = [
-    { name: "first", title: "First app", port: 3000 },
-    { name: "second", title: "Second app", port: 3001 },
-  ];
-  let closedPermanent = closed;
-  const source = createContext(["portal.list", "portal.open"], async (method) => {
-    if (method === "portal.open") {
-      throw new Error("First app failed to reopen");
-    }
-    return { portals: [], closedPermanent };
-  });
-  const { page } = await mountPage(source.context);
-  await waitForText(page, "Reopen");
-  const button = Array.from(page.querySelectorAll("button")).find((element) =>
-    element.textContent?.includes("Reopen"),
-  );
-  expect(button).toBeDefined();
-  button!.click();
-  await waitForText(page, "First app failed to reopen");
-  await updatePage(page, { routePortalId: "second" });
-  await waitForText(page, "Second app is closed");
-  expectText(page).not.toContain("First app failed to reopen");
-  await updatePage(page, { routePortalId: "first" });
-  await waitForText(page, "First app failed to reopen");
-  // A list observed after another client reopens the app retires the prior error.
-  closedPermanent = closed.filter((entry) => entry.name !== "first");
-  source.emitPortals([]);
-  await waitForSolid(() => expect(page.textContent).not.toContain("First app failed to reopen"));
-  closedPermanent = closed;
-  source.emitPortals([]);
-  await waitForText(page, "First app is closed");
-  expectText(page).not.toContain("First app failed to reopen");
-});
 it("requires write access instead of opening a portal without credentials", async () => {
   const source = createContext(
     ["portal.list"],
@@ -811,7 +742,6 @@ describe("expanded view", () => {
     await waitForTitle(page, other.title);
     const frame = frameOf(page);
     expect(section(page)?.hasAttribute("data-expanded")).toBe(true);
-    // The page header and the portal list step aside; nothing covers the shell around the page.
     expect(page.querySelector(".hub-page-header")).toBeNull();
     expect(page.querySelector(".portals-rail")).toBeNull();
     expect(section(page)?.hasAttribute("popover")).toBe(false);
@@ -822,7 +752,6 @@ describe("expanded view", () => {
     expect(source.replace).toHaveBeenCalledTimes(2);
     await updatePage(page, { expanded: false });
     await waitForSolid(() => expect(page.querySelector(".portals-rail")).not.toBeNull());
-    // The same frame stays mounted, so restoring the list never reloads the app.
     expect(frameOf(page)).toBe(frame);
     expect(page.querySelector(".hub-page-header")).not.toBeNull();
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
@@ -911,7 +840,6 @@ describe("expanded view", () => {
     await waitForTitle(page, other.title);
     expect(section(page)?.hasAttribute("data-expanded")).toBe(true);
     buttonOf(page, "Pin")?.click();
-    // The pin uses the config name, which survives a port change.
     expect(source.navigation.update).toHaveBeenLastCalledWith({ sidebarEntries: ["portal:notes"] });
     await updatePage(page, { expanded: false });
     await waitForSolid(() =>
@@ -935,20 +863,16 @@ describe("expanded view", () => {
     expect(page.querySelector(".portals-preview__close")).toBeNull();
     expect(buttonOf(page, "Unpin")).toBeNull();
     expect(buttonOf(page, "Show all portals")).toBeNull();
-    // Nothing in the view takes focus but the app, so Tab and Shift+Tab move between it and the shell.
     expect(section(page)?.querySelectorAll("button, a[href], [tabindex]")).toHaveLength(0);
     expect(frameOf(page)?.hasAttribute("tabindex")).toBe(false);
-    // Escape belongs to the shell's own controls; it no longer leaves a pinned portal.
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
     expect(source.replace).not.toHaveBeenCalled();
-    // Unpinning elsewhere (the rail or the Portals list) brings back the unpinned bar in place.
     const frame = frameOf(page);
     source.navigation.update({ sidebarEntries: [] });
     await waitForSolid(() => expect(buttonOf(page, "Pin")).not.toBeNull());
     expect(page.querySelector(".portals-preview__title")?.textContent).toBe(other.title);
     expect(page.querySelector(".portals-preview__close")).toBeNull();
     expect(page.querySelector(".portals-preview__url")).toBeNull();
-    // Pinning from that bar removes it again without reloading the app.
     buttonOf(page, "Pin")!.click();
     await waitForSolid(() => expect(page.querySelector(".portals-preview__header")).toBeNull());
     expect(frameOf(page)).toBe(frame);
@@ -1046,13 +970,11 @@ describe("expanded view", () => {
     expect(showConfirmDialog.mock.calls[0]![0].message).toBe(
       "Its link stops working immediately. It’s declared in Gateway config, so it comes back when the Gateway restarts, or you can reopen it from Portals.",
     );
-    // The route still names it: the Reopen view, never the other portal.
     await waitForText(page, "Other app is closed");
     expect(frameOf(page)).toBeNull();
     const closedItem = page.querySelector<HTMLButtonElement>(".portals-rail__item--closed");
     expect(closedItem?.getAttribute("aria-current")).toBe("true");
     expect(closedItem?.textContent).toContain("Closed");
-    // Its rail pin opens the same view filling the content area, without a bar.
     await updatePage(page, { expanded: true });
     await waitForSolid(() =>
       expect(section(page)?.closest(".portals-layout--expanded")).not.toBeNull(),

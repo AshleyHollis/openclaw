@@ -14,7 +14,7 @@ import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const suite = createControlUiE2eSuite({ name: "Plugin dock context attachment" });
 const card = { page: "proof", title: "Welcome email", detail: { cardId: "card-1" } };
-const pluginModule = (sessionKey: string) => `export default {
+const pluginModule = (sessionKey: string, focusComposer?: boolean) => `export default {
   id: "ui-fixture",
   activate(host) {
     host.ui.registerPage({id: "proof", label: "UI fixture", mount(container, context) {
@@ -22,8 +22,18 @@ const pluginModule = (sessionKey: string) => `export default {
       open.textContent = "Open card";
       open.onclick = () => context.host.dock.openSession({
         sessionKey: ${JSON.stringify(sessionKey)}, agentId: "main", label: "Card chat", context: ${JSON.stringify(card)},
+        ${focusComposer ? "focusComposer: true," : ""}
       });
-      container.append(open);
+      const editor = document.createElement("card-editor");
+      const notes = document.createElement("textarea");
+      notes.placeholder = "Card notes";
+      editor.attachShadow({ mode: "open" }).append(notes);
+      const rich = document.createElement("rich-editor");
+      rich.role = "textbox";
+      const surface = document.createElement("div");
+      surface.tabIndex = 0;
+      rich.attachShadow({ mode: "open" }).append(surface);
+      container.append(open, editor, rich);
     }});
   },
 };`;
@@ -41,64 +51,6 @@ const gatewayOptions = {
 };
 
 suite.define(() => {
-  it("keeps the draft unsent while a dock reference loads", async () => {
-    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
-      const gateway = await installMockGateway(page, gatewayOptions);
-      const sessionKey = "agent:main:card";
-      await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
-        route.fulfill({ contentType: "text/javascript", body: pluginModule(sessionKey) }),
-      );
-      const release = Promise.withResolvers<void>();
-      await page.route("**/assets/chat-work-context-attachment-*.js", async (route) => {
-        await release.promise;
-        await route.continue();
-      });
-      const dock = page.locator("openclaw-assistant-panel");
-      const input = dock.locator(".agent-chat__input textarea").first();
-      try {
-        await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
-        await Promise.all([
-          page.waitForRequest("**/assets/chat-work-context-attachment-*.js"),
-          page.getByRole("button", { name: "Open card", exact: true }).click(),
-        ]);
-        await input.fill("OK");
-        await input.press("Enter");
-        expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      } finally {
-        release.resolve();
-      }
-      await dock.locator(".chat-attachment-thumb", { hasText: card.title }).waitFor();
-      // While Send is unavailable, plain Enter stays a textarea newline.
-      expect(await input.inputValue()).toBe("OK\n");
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      await input.press("Enter");
-      const first = await gateway.waitForRequest("chat.send");
-      expect(first.params).toMatchObject({ sessionKey, message: "OK", workContext: card });
-    });
-  });
-
-  it("retains the draft and blocks sending if the dock reference cannot load", async () => {
-    await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
-      const gateway = await installMockGateway(page, gatewayOptions);
-      await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
-        route.fulfill({ contentType: "text/javascript", body: pluginModule("agent:main:card") }),
-      );
-      await page.route("**/assets/chat-work-context-attachment-*.js", (route) => route.abort());
-      await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
-      await page.getByRole("button", { name: "Open card", exact: true }).click();
-      const dock = page.locator("openclaw-assistant-panel");
-      await dock
-        .getByText("Reference failed. Reload and reopen chat.", { exact: true })
-        .first()
-        .waitFor();
-      const input = dock.locator(".agent-chat__input textarea").first();
-      await input.fill("Keep me");
-      await input.press("Enter");
-      expect(await input.inputValue()).toBe("Keep me\n");
-      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-    });
-  });
-
   it("attaches a plugin reference to the dock composer for one accepted send", async () => {
     await suite.withPage({ viewport: { width: 1280, height: 860 } }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
@@ -109,7 +61,7 @@ suite.define(() => {
         route.fulfill({
           status: 200,
           contentType: "text/javascript",
-          body: pluginModule("agent:main:main"),
+          body: pluginModule("agent:main:main", true),
         }),
       );
       await page.goto(`${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`);
@@ -118,9 +70,11 @@ suite.define(() => {
       const textarea = composer.locator("textarea").first();
       await page.getByRole("button", { name: "Talk to your Home agent", exact: true }).click();
       await textarea.waitFor();
-      await page.getByRole("button", { name: "Open card", exact: true }).click();
+      const open = page.getByRole("button", { name: "Open card", exact: true });
+      await open.click();
       const chip = composer.locator(".chat-attachment-thumb", { hasText: card.title });
       await chip.waitFor();
+      expect(await textarea.evaluate((element) => document.activeElement === element)).toBe(true);
       expect(await dock.getByText("Working on:").count()).toBe(0);
       expect(await chip.locator(".chat-attachment-preview-icon svg").count()).toBe(1);
       const frame = await takeControlUiScreenshotFrame(page, composer, [chip], {
@@ -168,9 +122,16 @@ suite.define(() => {
         workContext: card,
       });
       expect(await sendAndWait("Thanks")).not.toHaveProperty("workContext");
-      await page.getByRole("button", { name: "Open card", exact: true }).click();
-      await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
-      await chip.waitFor({ state: "detached" });
+      for (const field of [page.getByPlaceholder("Card notes"), page.locator("rich-editor div")]) {
+        await field.evaluate((element) =>
+          document.addEventListener("click", () => element.focus(), { once: true }),
+        );
+        await open.click();
+        await chip.waitFor();
+        expect(await field.evaluate((element) => element.matches(":focus"))).toBe(true);
+        await chip.getByRole("button", { name: `Remove ${card.title}`, exact: true }).click();
+        await chip.waitFor({ state: "detached" });
+      }
       expect(await sendAndWait("Without the card")).not.toHaveProperty("workContext");
     });
   });
@@ -186,12 +147,13 @@ suite.define(() => {
         }),
       );
       const pluginUrl = `${suite.server.baseUrl}plugin?plugin=ui-fixture&id=proof`;
-      const openCard = () => page.getByRole("button", { name: "Open card", exact: true }).click();
+      const openCard = page.getByRole("button", { name: "Open card", exact: true });
       const dock = page.locator("openclaw-assistant-panel");
       const chips = dock.locator(".agent-chat__input .chat-attachment-thumb");
       await page.goto(pluginUrl);
-      await openCard();
+      await openCard.press("Enter");
       await chips.filter({ hasText: card.title }).waitFor();
+      expect(await openCard.evaluate((button) => document.activeElement === button)).toBe(true);
       await dock.locator(".agent-chat__file-input").setInputFiles({
         name: "brief.txt",
         mimeType: "text/plain",
@@ -200,7 +162,7 @@ suite.define(() => {
       const scopeKey = `chat:v3:${storedChatOutboxScopeKey({ sessionKey: "agent:main:card", agentId: "main" })}`;
       await waitForCommittedComposerDraft(page, scopeKey, "", [card.title, "brief.txt"]);
       await page.goto(pluginUrl);
-      await openCard();
+      await openCard.press("Enter");
       await chips.filter({ hasText: card.title }).waitFor();
       await chips.filter({ hasText: "brief.txt" }).waitFor();
       expect(await chips.count()).toBe(2);

@@ -50,8 +50,6 @@ async function connectResumeGateway(opts: ResumeCliOptions, handoffTarget: boole
       ? { allowConfiguredAuthForExactTarget: true, suppressEnvAuthFallback: true }
       : {}),
   });
-  // The transport exists before the handshake completes, so cancellation must be
-  // registered here: the reported interruption arrives while the peer withholds it.
   let interrupted = false;
   let signalInterrupted = () => {};
   const interruptedWait = new Promise<void>((resolve) => {
@@ -83,7 +81,6 @@ async function connectResumeGateway(opts: ResumeCliOptions, handoffTarget: boole
   }
 }
 
-/** Retain transport cleanup until its owning branch settles, even if stop rejects. */
 function trackResumeClientGate(client: GatewayChatClient, onInterrupt: () => void) {
   let releaseGate = () => {};
   const gateFinished = new Promise<void>((resolve) => {
@@ -160,15 +157,29 @@ export async function runResumeCommand(query: string | undefined, opts: ResumeCl
     }
   } else {
     const { client, clientOwner } = await connectResumeGateway(connectionOptions, false);
-    let sessions: Awaited<ReturnType<typeof loadRecentSessions>>;
+    let sessions: Awaited<ReturnType<typeof loadRecentSessions>> = [];
+    let storedKey: string | undefined;
     try {
       connection = client.connection;
-      sessions = await loadRecentSessions(
-        client,
-        explicitGlobalSession
-          ? { agentId: explicitGlobalSession.agentId, includeGlobal: true }
-          : undefined,
-      );
+      if (resolvedQuery && parsedQuery && !explicitGlobalSession) {
+        const result = await client.resolveSession({
+          key: resolvedQuery,
+          agentId: parsedQuery.agentId,
+          includeGlobal: false,
+          allowMissing: true,
+        });
+        if (result.ok) {
+          storedKey = result.key;
+        }
+      }
+      if (!storedKey) {
+        sessions = await loadRecentSessions(
+          client,
+          explicitGlobalSession
+            ? { agentId: explicitGlobalSession.agentId, includeGlobal: true }
+            : undefined,
+        );
+      }
     } catch (error) {
       throw await formatResumeConnectionError(error);
     } finally {
@@ -178,7 +189,9 @@ export async function runResumeCommand(query: string | undefined, opts: ResumeCl
         clientOwner.release();
       }
     }
-    if (explicitGlobalSession) {
+    if (storedKey) {
+      sessionKey = storedKey;
+    } else if (explicitGlobalSession) {
       sessionKey = `agent:${explicitGlobalSession.agentId}:global`;
     } else if (resolvedQuery) {
       const resolution = resolveResumeSession(sessions, resolvedQuery);

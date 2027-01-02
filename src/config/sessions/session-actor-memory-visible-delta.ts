@@ -21,17 +21,12 @@ type VisibleDeltaResetReason = Extract<
   { kind: "reset" }
 >["reason"];
 
-/**
- * Reads one forward page of visible messages from an incognito window, with the same
- * cursor and reset-window contract as the SQLite delta core. The window is already
- * cut at the current-turn admission, so its latest reset honors the read fence.
- */
 export function readSessionActorMemoryVisibleDelta(
   window: SessionActorMemoryWindow,
   scope: SessionActorMemoryHistoryScope,
   limits: SessionTranscriptVisibleMessageDeltaLimits,
 ): SessionTranscriptVisibleMessageDeltaResult {
-  const { maxBytes, maxMessages, start, offset } = normalizeVisibleDeltaLimits(limits);
+  const { maxBytes, maxMessages, start } = normalizeVisibleDeltaLimits(limits);
   const generation = window.hot.transcript.version.generation;
   const sessionId = window.hot.entry?.sessionId;
   if (!generation || !sessionId) {
@@ -46,7 +41,6 @@ export function readSessionActorMemoryVisibleDelta(
           ...(navigation.latestResetId !== undefined ? { event_id: navigation.latestResetId } : {}),
         };
   const parsed = limits.cursor === undefined ? undefined : parseVisibleMessageCursor(limits.cursor);
-  // Fresh cursors keep the caller's start mode; a reset-window cursor implies it.
   const freshCursor = (): VisibleMessageCursor => {
     const initial = createVisibleMessageCursor({ agentId: scope.agentId, sessionId, generation });
     return start !== "reset-window" && parsed?.resetBoundarySeq === undefined
@@ -65,7 +59,6 @@ export function readSessionActorMemoryVisibleDelta(
   if (cursor.agentId !== scope.agentId || cursor.sessionId !== sessionId) {
     return reset("scope_mismatch");
   }
-  // A newer same-session reset outranks generation and anchor discontinuities.
   const sameGeneration = cursor.generation === generation;
   const resetChanged =
     cursor.resetBoundarySeq !== undefined &&
@@ -73,8 +66,6 @@ export function readSessionActorMemoryVisibleDelta(
   if (!sameGeneration) {
     return reset(resetChanged ? "session_reset" : "generation_mismatch");
   }
-  // A cursor that returned the admitted entry, or saw a reset after it, was read
-  // outside this turn's fence.
   if (
     scope.readFence &&
     (cursor.lastMessagePosition >= scope.readFence.beforeActiveMessagePosition ||
@@ -89,13 +80,6 @@ export function readSessionActorMemoryVisibleDelta(
   }
   const messages = navigation.active.filter((row) => row.messagePosition !== null);
   let anchorActivePosition = -1;
-  if (limits.cursor === undefined && offset > 0) {
-    const anchor = messages[Math.min(offset, messages.length) - 1];
-    if (anchor) {
-      cursor.lastEventSeq = anchor.rawSeq;
-      cursor.lastMessagePosition = anchor.messagePosition!;
-    }
-  }
   if (cursor.lastEventSeq >= 0) {
     const anchor = messages.find((row) => row.rawSeq === cursor.lastEventSeq);
     if (!anchor) {
@@ -106,8 +90,6 @@ export function readSessionActorMemoryVisibleDelta(
     }
     anchorActivePosition = anchor.activePosition;
   }
-  // A reset-window cursor not yet past the reset row drains the retained tail, then
-  // everything after the reset row; other cursors read every later message.
   const boundary = navigation.boundaryActivePosition;
   const unread =
     cursor.resetBoundarySeq !== undefined &&
@@ -145,9 +127,6 @@ export function readSessionActorMemoryVisibleDelta(
   }
   return {
     kind: "page",
-    activeLeafEntryId: navigation.tree.leafId,
-    generation,
-    totalMessages: messages.length,
     cursor: encodeVisibleMessageCursor({ ...cursor, lastEventSeq, lastMessagePosition }),
     events,
     hasMore,

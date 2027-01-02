@@ -1,10 +1,8 @@
-import { randomUUID } from "node:crypto";
 import {
   normalizeWorkboardSessionsBoardSpec,
   type WorkboardCard,
   type WorkboardMetadata,
   type WorkboardExecution,
-  type WorkboardResultReviewRequest,
 } from "@openclaw/workboard-contract";
 import {
   runEngineStoreReadSnapshot,
@@ -34,12 +32,12 @@ import type {
   WorkboardOwnerClaimResult,
   WorkboardOwnerSlot,
   WorkboardPersistence,
-  WorkboardResultReviewStore,
-  WorkboardSourceCardInput,
-  WorkboardSourceCardResult,
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
-import { readResultReviewRecord } from "./result-review-record.js";
+import {
+  readLifecycleCandidateIds,
+  readLifecycleEventCandidateIds,
+} from "./sqlite-store-lifecycle-reads.js";
 import {
   blobToBase64,
   findCardIdsByPrefix,
@@ -55,19 +53,11 @@ import {
   type Row,
   type WorkboardCardDatabase,
 } from "./sqlite-store-records.js";
-import {
-  createWorkboardDatabase,
-  ensureWorkboardResultReviewSchema,
-  ensureWorkboardSourceSchema,
-  type WorkboardSqlConnection,
-} from "./sqlite-store-schema.js";
+import { createWorkboardDatabase, type WorkboardSqlConnection } from "./sqlite-store-schema.js";
 import { readSessionLinkedCardIds } from "./sqlite-store-session-links.js";
 import { WorkboardSqliteSessionsBoardStore } from "./sqlite-store-sessions-board.js";
 import { bindNull, insertCard, prepareWorkboardUpsert } from "./sqlite-store-write.js";
-import { assertWorkboardStatusHolds } from "./status-holds.js";
-import { cardParentIds } from "./store-card-helpers.js";
 import {
-  MAX_CARD_EVENTS,
   MAX_WORKER_CONTEXT_PARENTS,
   MAX_WORKER_CONTEXT_RECENT_CARDS,
   workboardCardConsumesOwnerSlot,
@@ -78,13 +68,9 @@ type SyncStore<T> = {
   [K in keyof T]: T[K] extends (...args: infer A) => Promise<infer R> ? (...args: A) => R : never;
 };
 export type WorkboardSqliteKernel = {
-  [K in keyof Omit<WorkboardPersistence, "resultReviews">]: SyncStore<
-    Omit<WorkboardPersistence[K], "registerSource">
-  >;
+  [K in keyof WorkboardPersistence]: SyncStore<WorkboardPersistence[K]>;
 } & {
-  registerSource(input: WorkboardSourceCardInput): WorkboardSourceCardResult;
   assertSettled(this: void): void;
-  resultReviews: SyncStore<WorkboardResultReviewStore>;
   close(this: void): void;
   withWriteTransaction<T, CommitResult = void>(
     operation: SynchronousSqliteCallback<T>,
@@ -99,7 +85,7 @@ function keyedEntries<T>(rows: Iterable<Row>, read: (row: Row) => T) {
   }));
 }
 
-class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "registerSource">> {
+class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   constructor(private readonly db: WorkboardSqlConnection) {}
 
   private matchesUpdatedAt(key: string, expectedUpdatedAt: number): boolean {
@@ -113,393 +99,14 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
     return current !== undefined && numberValue(current, "updated_at") === expectedUpdatedAt;
   }
 
-  private hasResultReviewSchema(): boolean {
-    if (!("location" in this.db)) {
-      throw new Error("Result review persistence requires SQLite.");
-    }
-    return Boolean(
-      this.db
-        .prepare(
-          "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'workboard_result_reviews'",
-        )
-        .get(),
-    );
-  }
-
-  private validatePayload(key: string, value: PersistedWorkboardCard): void {
-    if (value.version !== 1 || value.card.id !== key) {
-      throw new Error("invalid workboard card payload");
-    }
-  }
-
-  private executeReviewWrite(query: {
-    compile(): { sql: string; parameters: readonly unknown[] };
-  }): void {
-    const compiled = query.compile();
-    this.db.prepare(compiled.sql).run(...compiled.parameters.map(bindNull));
-  }
-
-  private getResultReviewRow(id: string) {
-    if (!this.hasResultReviewSchema()) {
-      return undefined;
-    }
-    return executeSqliteQueryTakeFirstSync(
-      this.db,
-      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
-        .selectFrom("workboard_result_reviews")
-        .selectAll()
-        .where("id", "=", id),
-    );
-  }
-
-  getResultReview(id: string): WorkboardResultReviewRequest | undefined {
-    const row = this.getResultReviewRow(id);
-    return row ? readResultReviewRecord(parseJson(requiredString(row, "request_json"))) : undefined;
-  }
-
-  listResultReviews(scope: {
-    tenant: string;
-    boardId: string;
-    cardId: string;
-  }): WorkboardResultReviewRequest[] {
-    if (!this.hasResultReviewSchema()) {
-      return [];
-    }
-    const rows = iterateSqliteQuerySync(
-      this.db,
-      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
-        .selectFrom("workboard_result_reviews")
-        .select("request_json")
-        .where("tenant", "=", scope.tenant)
-        .where("board_id", "=", scope.boardId)
-        .where("card_id", "=", scope.cardId)
-        .orderBy("created_at", "asc")
-        .orderBy("id", "asc"),
-    );
-    return Array.from(rows, (row) =>
-      readResultReviewRecord(parseJson(requiredString(row, "request_json"))),
-    );
-  }
-
-  private saveResultReview(
-    request: WorkboardResultReviewRequest,
-    resolutionExpectedUpdatedAt?: number,
-  ): void {
-    const row = {
-      id: request.id,
-      tenant: request.tenant,
-      board_id: request.boardId,
-      card_id: request.cardId,
-      status: request.status,
-      revision: request.revision,
-      created_at: request.createdAt,
-      request_json: JSON.stringify(request),
-      ...(resolutionExpectedUpdatedAt === undefined
-        ? {}
-        : { resolution_expected_updated_at: resolutionExpectedUpdatedAt }),
-    };
-    this.executeReviewWrite(
-      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
-        .insertInto("workboard_result_reviews")
-        .values(row)
-        .onConflict((oc) => oc.column("id").doUpdateSet(row)),
-    );
-  }
-
-  private withdrawResultReviews(cardId: string, now: number): void {
-    if (!("location" in this.db) || !this.hasResultReviewSchema()) {
-      return;
-    }
-    const rows = iterateSqliteQuerySync(
-      this.db,
-      getNodeSqliteKysely<WorkboardCardDatabase>(this.db)
-        .selectFrom("workboard_result_reviews")
-        .select("request_json")
-        .where("card_id", "=", cardId)
-        .where("status", "=", "pending"),
-    );
-    // Collect before updating the indexed selection.
-    const requests = Array.from(rows, (row) =>
-      readResultReviewRecord(parseJson(requiredString(row, "request_json"))),
-    );
-    for (const request of requests) {
-      this.saveResultReview({
-        ...request,
-        status: "withdrawn",
-        revision: request.revision + 1,
-        resolvedAt: now,
-      });
-    }
-  }
-
-  private replaceCard(card: WorkboardCard): void {
-    if (card.status === "done" || card.metadata?.archivedAt) {
-      this.withdrawResultReviews(card.id, card.updatedAt);
-    }
-    insertCard(this.db, card);
-  }
-
-  registerWithResultReview(
-    key: string,
-    value: PersistedWorkboardCard,
-    expectedUpdatedAt: number,
-    request: WorkboardResultReviewRequest,
-  ): false | { card: WorkboardCard; inserted: boolean } {
-    this.validatePayload(key, value);
-    if (
-      request.schemaVersion !== 1 ||
-      !request.id ||
-      !request.sessionKey ||
-      !request.runId ||
-      request.cardId !== key ||
-      request.status !== "pending" ||
-      request.revision !== 1 ||
-      request.boardId !== (value.card.metadata?.automation?.boardId ?? "default") ||
-      request.tenant !== (value.card.metadata?.automation?.tenant ?? "") ||
-      value.card.status !== "review" ||
-      value.card.metadata?.archivedAt ||
-      request.resolvedAt !== null ||
-      request.expiresAt !== null ||
-      ![request.completionIntent, request.requestRevision, request.resultDigest].every((digest) =>
-        /^[a-f0-9]{64}$/.test(digest),
-      )
-    ) {
-      throw new Error("invalid result review registration");
-    }
-    if (!("location" in this.db)) {
-      throw new Error("Result review persistence requires SQLite.");
-    }
-    const db = this.db;
-    return runSqliteImmediateTransactionSync(db, () => {
-      ensureWorkboardResultReviewSchema(db);
-      const existing = this.getResultReview(request.id);
-      if (existing) {
-        if (
-          existing.completionIntent !== request.completionIntent ||
-          existing.tenant !== request.tenant ||
-          existing.boardId !== request.boardId ||
-          existing.cardId !== request.cardId ||
-          existing.sessionKey !== request.sessionKey ||
-          existing.runId !== request.runId
-        ) {
-          throw new Error("result review immutable intent changed");
-        }
-        const card = this.lookup(key)?.card;
-        if (!card) {
-          throw new Error("result review card no longer exists");
-        }
-        if (
-          (card.metadata?.automation?.tenant ?? "") !== existing.tenant ||
-          (card.metadata?.automation?.boardId ?? "default") !== existing.boardId
-        ) {
-          throw new Error("result review card scope changed");
-        }
-        return { card, inserted: false };
-      }
-      if (!this.matchesUpdatedAt(key, expectedUpdatedAt)) {
-        return false;
-      }
-      const current = this.lookup(key)?.card;
-      if (
-        !current ||
-        current.metadata?.archivedAt ||
-        (current.execution?.sessionKey ?? current.sessionKey) !== request.sessionKey ||
-        (current.execution?.runId ?? current.runId) !== request.runId ||
-        (current.metadata?.automation?.tenant ?? "") !== request.tenant ||
-        (current.metadata?.automation?.boardId ?? "default") !== request.boardId
-      ) {
-        throw new Error("result review card scope changed");
-      }
-      assertWorkboardStatusHolds(
-        current,
-        value.card,
-        value.card.updatedAt,
-        this.listCardStatuses(cardParentIds(value.card)),
-      );
-      this.saveResultReview(request);
-      insertCard(this.db, value.card);
-      const accepted = this.lookup(key)?.card;
-      if (!accepted) {
-        throw new Error("result review card readback failed");
-      }
-      return { card: accepted, inserted: true };
-    });
-  }
-
-  resolveResultReview(
-    id: string,
-    expectedRevision: number,
-    expectedUpdatedAt: number,
-    decision: "reviewed" | "withdrawn",
-    now: number,
-  ): { request: WorkboardResultReviewRequest; card: WorkboardCard } | undefined {
-    if (decision !== "reviewed" && decision !== "withdrawn") {
-      throw new Error("invalid result review decision");
-    }
-    const db = this.db;
-    if (!("location" in db)) {
-      throw new Error("Result review persistence requires SQLite.");
-    }
-    return runSqliteImmediateTransactionSync(db, () => {
-      const row = this.getResultReviewRow(id);
-      if (!row) {
-        return undefined;
-      }
-      const request = readResultReviewRecord(parseJson(requiredString(row, "request_json")));
-      const current = this.lookup(request.cardId)?.card;
-      if (
-        !current ||
-        current.metadata?.archivedAt ||
-        (current.metadata?.automation?.tenant ?? "") !== request.tenant ||
-        (current.metadata?.automation?.boardId ?? "default") !== request.boardId
-      ) {
-        return undefined;
-      }
-      if (request.status !== "pending") {
-        return request.status === decision &&
-          request.revision === expectedRevision + 1 &&
-          numberValue(row, "resolution_expected_updated_at") === expectedUpdatedAt
-          ? { request, card: current }
-          : undefined;
-      }
-      if (
-        request.revision !== expectedRevision ||
-        current.updatedAt !== expectedUpdatedAt ||
-        (decision === "reviewed" &&
-          (current.status !== "review" ||
-            (current.execution?.sessionKey ?? current.sessionKey) !== request.sessionKey ||
-            (current.execution?.runId ?? current.runId) !== request.runId))
-      ) {
-        return undefined;
-      }
-      const updatedAt = Math.max(now, current.updatedAt + 1);
-      const card: WorkboardCard = {
-        ...current,
-        updatedAt,
-        ...(decision === "reviewed"
-          ? {
-              status: "done",
-              completedAt: updatedAt,
-              events: [
-                ...(current.events ?? []),
-                {
-                  id: randomUUID(),
-                  kind: "moved" as const,
-                  at: updatedAt,
-                  fromStatus: current.status,
-                  toStatus: "done" as const,
-                  sessionKey: request.sessionKey,
-                  runId: request.runId,
-                },
-              ].slice(-MAX_CARD_EVENTS),
-              ...(current.execution
-                ? { execution: { ...current.execution, status: "done", updatedAt } }
-                : {}),
-            }
-          : {}),
-      };
-      if (decision === "reviewed") {
-        assertWorkboardStatusHolds(
-          current,
-          card,
-          updatedAt,
-          this.listCardStatuses(cardParentIds(card)),
-        );
-      }
-      const resolved: WorkboardResultReviewRequest = {
-        ...request,
-        status: decision,
-        revision: request.revision + 1,
-        resolvedAt: updatedAt,
-      };
-      ensureWorkboardResultReviewSchema(db);
-      this.saveResultReview(resolved, expectedUpdatedAt);
-      insertCard(this.db, card);
-      return { request: resolved, card };
-    });
-  }
-
   register(_key: string, value: PersistedWorkboardCard): void {
-    runSqliteImmediateTransactionSync(this.db, () => this.replaceCard(value.card));
+    runSqliteImmediateTransactionSync(this.db, () => insertCard(this.db, value.card));
   }
 
   registerIfAbsent(key: string, value: PersistedWorkboardCard): boolean {
-    return runSqliteImmediateTransactionSync(this.db, () => {
-      const inserted = insertCard(this.db, value.card, { mode: "absent", key });
-      if (inserted && (value.card.status === "done" || value.card.metadata?.archivedAt)) {
-        this.withdrawResultReviews(value.card.id, value.card.updatedAt);
-      }
-      return inserted;
-    });
-  }
-
-  publishSourceCard({
-    value: { card },
-    intent,
-    parentIds,
-  }: WorkboardSourceCardInput): WorkboardSourceCardResult {
-    if (!("location" in this.db)) {
-      throw new Error("Workboard source publication requires SQLite.");
-    }
-    const db = this.db;
-    return runSqliteImmediateTransactionSync(db, () => {
-      const automation = card.metadata?.automation;
-      const idempotencyKey = automation?.idempotencyKey;
-      const tenant = automation?.tenant ?? "";
-      const boardId = automation?.boardId ?? "default";
-      if (idempotencyKey) {
-        if (!intent) {
-          throw new Error("idempotent create requires immutable intent.");
-        }
-        // Ordinary stores keep the portable catalog. Source-enabled stores retain
-        // immutable receipts for source-bound creation.
-        ensureWorkboardSourceSchema(db);
-        const matches = db
-          .prepare(`
-          SELECT * FROM workboard_cards
-          WHERE (creation_idempotency_key = ? AND creation_tenant = ? AND creation_board_id = ?)
-             OR (creation_idempotency_key IS NULL AND board_id = ?
-                 AND json_extract(automation_json, '$.idempotencyKey') = ?
-                 AND coalesce(json_extract(automation_json, '$.tenant'), '') = ?)
-          LIMIT 2
-        `)
-          .all(idempotencyKey, tenant, boardId, boardId, idempotencyKey, tenant);
-        if (matches.length > 1) {
-          throw new Error("idempotent create refused: legacy duplicate scope requires repair.");
-        }
-        const existing = matches[0];
-        if (existing) {
-          if (existing.creation_intent_json !== intent) {
-            throw new Error(
-              existing.creation_intent_json === null
-                ? "idempotent create refused: legacy original intent is unproven."
-                : "idempotent create refused: immutable intent changed.",
-            );
-          }
-          return { card: readCard(this.db, existing), inserted: false };
-        }
-      }
-      const exists = this.db.prepare("SELECT 1 FROM workboard_cards WHERE id = ?");
-      if (exists.get(card.id)) {
-        throw new Error("idempotent create refused: card identity is already occupied.");
-      }
-      for (const parentId of parentIds) {
-        if (!exists.get(parentId)) {
-          throw new Error(`card not found: ${parentId}`);
-        }
-      }
-      insertCard(db, card);
-      if (idempotencyKey) {
-        this.db
-          .prepare(`
-          UPDATE workboard_cards SET creation_idempotency_key = ?, creation_tenant = ?,
-            creation_board_id = ?, creation_intent_json = ?
-          WHERE id = ?
-        `)
-          .run(idempotencyKey, tenant, boardId, intent ?? null, card.id);
-      }
-      return { card, inserted: true };
-    });
+    return runSqliteImmediateTransactionSync(this.db, () =>
+      insertCard(this.db, value.card, { mode: "absent", key }),
+    );
   }
 
   registerIfUpdatedAt(
@@ -507,17 +114,9 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
     value: PersistedWorkboardCard,
     expectedUpdatedAt: number,
   ): boolean {
-    return runSqliteImmediateTransactionSync(this.db, () => {
-      const updated = insertCard(this.db, value.card, {
-        mode: "updated",
-        key,
-        updatedAt: expectedUpdatedAt,
-      });
-      if (updated && (value.card.status === "done" || value.card.metadata?.archivedAt)) {
-        this.withdrawResultReviews(value.card.id, value.card.updatedAt);
-      }
-      return updated;
-    });
+    return runSqliteImmediateTransactionSync(this.db, () =>
+      insertCard(this.db, value.card, { mode: "updated", key, updatedAt: expectedUpdatedAt }),
+    );
   }
 
   claimIfOwnerAvailable(
@@ -539,8 +138,6 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
       if (!current) {
         return "conflict";
       }
-      // Child records cannot occupy an owner slot. Keep lease and owner decisions
-      // with the shared policy, after SQLite excludes archived and inactive cards.
       const candidates = query
         .selectFrom("workboard_cards")
         .select(["status", "agent_id", "claim_json", "execution_id", "execution_status"])
@@ -576,7 +173,7 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
           return "owner_busy";
         }
       }
-      this.replaceCard(value.card);
+      insertCard(this.db, value.card);
       return "updated";
     });
   }
@@ -602,7 +199,6 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
   }
 
   private deleteCard(key: string) {
-    this.withdrawResultReviews(key, Date.now());
     this.db
       .prepare(
         `
@@ -649,7 +245,6 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
               .where("agent_id", "=", scope.agentId)
               .where("status", "=", "done")
               .where("id", "!=", scope.cardId)
-              // Match the stable updated-time sort after the normal card order.
               .orderBy("updated_at", "desc")
               .orderBy("position", "asc")
               .orderBy("created_at", "asc")
@@ -663,9 +258,10 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
   }
 
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
-    // Keep lightweight selection and full hydration in one consistent snapshot.
     return scope?.kind === "worker-context" ||
       scope?.kind === "session-links" ||
+      scope?.kind === "lifecycle" ||
+      scope?.kind === "lifecycle-event" ||
       (scope?.kind === "page" && scope.sessionKey !== undefined)
       ? runEngineStoreReadSnapshot(this.db, () => this.readEntries(scope))
       : this.readEntries(scope);
@@ -717,7 +313,6 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
-      // Empty direct keys decode as absent; execution keys require an execution record.
       query = query.where((eb) =>
         eb.or([
           eb("session_key", "=", scope.sessionKey),
@@ -734,6 +329,18 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
         return [];
       }
       query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle") {
+      const ids = readLifecycleCandidateIds(this.db, scope.boardId);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle-event") {
+      const ids = readLifecycleEventCandidateIds(this.db, scope);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
     } else if (scope?.kind === "worker-context") {
       const ids = this.workerContextCardIds(scope);
       if (ids.length === 0) {
@@ -745,7 +352,6 @@ class WorkboardSqliteCardStore implements SyncStore<Omit<WorkboardCardStore, "re
     if (scope !== undefined && rows.length === 0) {
       return [];
     }
-    // One query per child table for the selected cards instead of one per table per card.
     const preloaded = loadCardChildRows(
       this.db,
       scope === undefined ? undefined : rows.map((row) => requiredString(row, "id")),
@@ -950,7 +556,6 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
           throw new Error("board kind cannot be changed after creation.");
         }
       }
-      // Existing session specs are changed only by sessionsBoard.update, never an appearance upsert.
       write();
     });
   }
@@ -1115,7 +720,6 @@ class WorkboardSqliteAttachmentStore implements SyncStore<
   }
 
   entries(): Array<{ key: string; value: PersistedWorkboardAttachment }> {
-    // Decode each BLOB before advancing so the list never retains a second full raw payload copy.
     return keyedEntries(
       iterateSqliteQuerySync(
         this.db,
@@ -1133,22 +737,13 @@ export function createWorkboardSqliteKernel(
 ): WorkboardSqliteKernel {
   const { db, close } = createWorkboardDatabase(dbPath, retainClose, postgresInput);
   const boards = new WorkboardSqliteBoardStore(db);
-  const cards = new WorkboardSqliteCardStore(db);
   return {
-    cards,
-    resultReviews: {
-      get: cards.getResultReview.bind(cards),
-      list: cards.listResultReviews.bind(cards),
-      register: cards.registerWithResultReview.bind(cards),
-      resolve: cards.resolveResultReview.bind(cards),
-    },
-    registerSource: cards.publishSourceCard.bind(cards),
+    cards: new WorkboardSqliteCardStore(db),
     boards,
     sessionsBoard: new WorkboardSqliteSessionsBoardStore(db, boards),
     subscriptions: new WorkboardSqliteSubscriptionStore(db),
     attachments: new WorkboardSqliteAttachmentStore(db),
     assertSettled() {
-      // Handled operation errors must not leave a dead connection available for reuse.
       assertTransactionUsable(db);
       if (!db.isOpen) {
         throw new Error("Workboard database is closed");

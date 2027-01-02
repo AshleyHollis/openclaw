@@ -8,7 +8,6 @@ type EntryView = Partial<Omit<SessionEntry, "lifecycleRevision" | "archivedAt">>
     archivedAt?: number | null;
   };
 
-/** A detached read precondition, not an address or a live transcript writer lease. */
 export function captureSessionEntryView(
   entry: EntryView | undefined,
   fields: readonly (keyof EntryView)[],
@@ -27,7 +26,6 @@ export function captureSessionEntryView(
   });
 }
 
-/** Serialize an exact detached row precondition for a session mutation RPC. */
 export function sessionEntryViewPrecondition(
   entry: Pick<SessionEntry, "sessionId" | "lifecycleRevision">,
 ) {
@@ -58,13 +56,21 @@ export function sessionEntryMatchesScopedAccess(
   );
 }
 
-/** Select a held failure only for the transcript it belongs to. Detached history reads use
- * the event itself as their view token and compare it again before publishing. */
-export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(
-  event: T | undefined,
+export function validateSessionPurgePrecondition(request: {
+  expectedSessionId?: string | null;
+  deleteTranscript?: boolean;
+}) {
+  if (!request.expectedSessionId?.trim() || request.deleteTranscript !== undefined) {
+    return "Permanent purge requires an exact expectedSessionId and cannot be combined with deleteTranscript.";
+  }
+  return undefined;
+}
+
+export function selectBySessionId<T extends { sessionId?: string }>(
+  candidate: T | undefined,
   sessionId: string | undefined,
 ) {
-  return event && sessionId && event.sessionId === sessionId ? event : undefined;
+  return sessionId && candidate?.sessionId === sessionId ? candidate : undefined;
 }
 
 export function omitPendingSessionFailure(messages: unknown[], pending: { runId: string }) {

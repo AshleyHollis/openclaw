@@ -514,14 +514,13 @@ function qualificationFixture({
   fullRunId,
   fullRunAttempt,
   retainedTransport = false,
-  producerRunAttempt = "1",
 }: {
   workflowPath: string;
   fullRunId: string;
   fullRunAttempt: string;
   retainedTransport?: boolean;
-  producerRunAttempt?: string;
 }) {
+  const producerRunAttempt = "1";
   const sourceSha = retainedTransport ? SHA : OTHER_SHA;
   const producerRef = retainedTransport ? `release-ci/${SHA.slice(0, 12)}-100` : "main";
   const fullRef = `refs/heads/${producerRef}`;
@@ -872,7 +871,6 @@ describe("npm qualification", () => {
       };
       const root = tempDirs.make("qualified-npm-preflight-");
       const outputDir = join(root, "qualified");
-      // Byte assertions must not consume the fixture's transfer deadline.
       const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
       onTestFinished(() => clock.mockRestore());
       const downloadOptions = {

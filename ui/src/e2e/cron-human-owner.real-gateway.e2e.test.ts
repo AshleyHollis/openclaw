@@ -5,7 +5,10 @@ import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
-import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
+import {
+  readMockUserText,
+  summarizeMockInferenceRequest,
+} from "../../../scripts/e2e/lib/mock-inference-facts.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
@@ -92,7 +95,9 @@ const suite = createControlUiE2eSuite({
               });
               return;
             }
-            if (JSON.stringify(body.input)?.includes(namingPrompt)) {
+            const userText =
+              body.input?.map(readMockUserText).findLast((text) => text !== undefined) ?? "";
+            if (userText.includes(namingPrompt)) {
               namingModels.push(body.model);
               writeOpenAiResponsesText(response, {
                 text: namingTitle,
@@ -101,7 +106,7 @@ const suite = createControlUiE2eSuite({
               });
               return;
             }
-            if (JSON.stringify(body.input)?.includes(chatEditRequest)) {
+            if (userText.includes(chatEditRequest)) {
               const result = body.input?.findLast((item) => item.type === "function_call_output");
               if (!result) {
                 writeToolCall(response, "automations", {
@@ -119,7 +124,7 @@ const suite = createControlUiE2eSuite({
               }
               return;
             }
-            if (JSON.stringify(body.input).includes(handoffPrompt)) {
+            if (userText.includes(handoffPrompt)) {
               const account = people.findIndex(
                 (_person, i) => request.headers.authorization === "Bearer synthetic-handoff-" + i,
               );
@@ -203,8 +208,7 @@ const suite = createControlUiE2eSuite({
         env: {
           VITEST: undefined,
           OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
-          OPENCLAW_SKIP_CRON: "0", // This suite asserts a real scheduled occurrence.
-          // Keep the disposable loopback provider local, as in the quiet-automation fixture.
+          OPENCLAW_SKIP_CRON: "0",
           NO_PROXY: [process.env.NO_PROXY, "127.0.0.1", "localhost", "::1"]
             .filter(Boolean)
             .join(","),
@@ -315,8 +319,6 @@ const suite = createControlUiE2eSuite({
         }
         urls.push(url);
       }
-      // Seed historical definitions through the store owner before the isolated
-      // Gateway starts. No runtime authority or management decision is mocked.
       await withEnvAsync(instance.state.envVars, async () => {
         const jobs: CronStoredJob[] = ["legacy-ui-edit", "legacy-agent-edit"].map(
           (id): CronStoredJob => ({
@@ -546,7 +548,6 @@ suite.define(() => {
     });
     expect(saved.pendingOwnerProfileId).toBeUndefined();
     expect(saved.state.nextRunAtMs).toBe(due);
-    // No cron.run, forced tick, or post-transfer enable. Read actual run history after the due slot.
     await expect
       .poll(
         async () => {
@@ -587,7 +588,6 @@ suite.define(() => {
       payload: { kind: "agentTurn", message: "Send the hourly test ping." },
       delivery: { mode: "none" },
     });
-    // A successful pre-transfer run proves the provider and credential path are live.
     expect(
       await rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
     ).toMatchObject({ run: { status: "ok" } });
@@ -595,8 +595,6 @@ suite.define(() => {
     expect(
       await readFile(path.join(instance.state.workspaceDir, "before-transfer.txt"), "utf8"),
     ).toBe("Authorized before transfer.");
-    // Hold a real provider response while an already-paused job is force-running.
-    // Transfer must retire that admitted occurrence before its next tool or model I/O.
     const activeRun = rpc(admin, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 });
     await expect.poll(() => heldProviderResponse !== undefined).toBe(true);
     await rpc(admin, "cron.update", { id: job.id, patch: { ownerProfileId: profiles[1] } });
@@ -663,19 +661,6 @@ suite.define(() => {
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
       .toBe("Hourly ping edited by Bob");
     await expect(rpc(alice, "cron.run", { id: job.id, mode: "force" })).rejects.toThrow();
-    // On the release line, editing a paused job does not authorize it. Only the
-    // signed-in owner's explicit enable captures a fresh execution source.
-    const authorizeAndPause = async (page: Page, id: string) => {
-      await rpc(page, "cron.update", { id, patch: { enabled: true } });
-      await rpc(page, "cron.update", { id, patch: { enabled: false } });
-    };
-    expect(
-      await rpc(bob, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
-    ).toMatchObject({
-      run: { status: "error", error: expect.stringContaining("fresh execution authority") },
-    });
-    expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
-    await authorizeAndPause(bob, job.id);
     const sharedSession = "agent:main:owner-transfer-provider-proof";
     await rpc(bob, "sessions.create", { key: sharedSession, agentId: "main" });
     for (const sessionTarget of ["isolated", `session:${sharedSession}`]) {
@@ -705,7 +690,6 @@ suite.define(() => {
       expect(await readFile(path.join(boundWorkspace, "executed.txt"), "utf8")).toBe(witness);
       expect(legacyModels).toEqual(["edited", "edited"]);
     };
-    // The same administrator edits a fresh legacy job through the actual page.
     await admin.goto(new URL("automations?job=legacy-ui-edit", urls[0]).toString());
     await waitForControlUiGatewayReady(admin);
     await admin.locator('[data-test-id="cron-edit"]').click();
@@ -715,7 +699,6 @@ suite.define(() => {
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: "legacy-ui-edit" })).payload)
       .toMatchObject({ model: "fixture/edited", toolsAllow: ["write"] });
-    await authorizeAndPause(admin, "legacy-ui-edit");
     await executeLegacy("legacy-ui-edit", "UI-edited legacy job executed.");
 
     const editorKey = "agent:main:legacy-admin-editor";
@@ -757,8 +740,6 @@ suite.define(() => {
     for (const page of pages) {
       await suite.closeBrowserContext(page.context());
     }
-    // Read the private execution envelope only after this disposable Gateway
-    // stops; public cron.get intentionally omits these authority fields.
     await instance.stopGateway();
     await withEnvAsync(instance.state.envVars, async () => {
       try {

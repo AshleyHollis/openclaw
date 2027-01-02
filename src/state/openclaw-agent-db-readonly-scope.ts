@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { getPostgresPhysicalFacts } from "../infra/database-engine/physical-facts.js";
 import { beginPostgresReadOnlyTransaction } from "../infra/postgres-sync/transaction.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
@@ -35,7 +36,6 @@ import { observeOpenClawDatabaseMaintenanceResource } from "./openclaw-state-db-
 
 export type OpenClawAgentDatabaseReadOnlyBehavior = {
   allowExtension?: boolean;
-  /** Consume admission and read kernels in one synchronous deferred transaction. */
   snapshot?: boolean;
 };
 
@@ -66,7 +66,6 @@ const retainedScopes = resolveGlobalSingleton<ReadOnlyScopes>(
   () => ({ paths: new Map(), active: new Set() }),
 );
 
-/** One logical reader, revoked by its caller, database lifecycle, or idle expiry. */
 export class OpenClawAgentDatabaseReadOnlyScope {
   private database?: OpenClawAgentReadOnlyDatabaseHandle;
   private retainedValidation?: OpenClawAgentDatabaseReadValidation;
@@ -110,7 +109,6 @@ export class OpenClawAgentDatabaseReadOnlyScope {
     if (this.target && retainedScopes.paths.get(this.target.path) === this) {
       retainedScopes.paths.delete(this.target.path);
     }
-    // Descendant async contexts retain this object after run returns. Revoke reuse first.
     this.target = undefined;
     this.unregisterResource?.();
     this.unregisterResource = undefined;
@@ -124,7 +122,6 @@ export class OpenClawAgentDatabaseReadOnlyScope {
   private discardConnection(): void {
     const target = this.target;
     this.close();
-    // Replacing a connection does not end the caller's still-active read scope.
     if (!this.cached) {
       this.target = target;
     }
@@ -170,14 +167,11 @@ export class OpenClawAgentDatabaseReadOnlyScope {
 
   private requestTarget(): ReadScopeTarget | undefined {
     const request = readOnlyScope.getStore();
-    // Overlapping operations share the connection, but each has its own source and admission.
-    // A closed or retargeted scope no longer belongs to its older async context.
     return request?.scope === this && this.matches(request.target.agentId, request.target.path)
       ? request.target
       : this.target;
   }
 
-  /** PostgreSQL reads in one serialized task share a single read-only snapshot. */
   async runInSnapshot<T>(operation: () => Promise<T>): Promise<T> {
     const hold: SnapshotHold = {};
     this.snapshotHold = hold;
@@ -214,7 +208,11 @@ export class OpenClawAgentDatabaseReadOnlyScope {
       this.database &&
       ((this.retainedValidation &&
         Atomics.load(new Int32Array(this.retainedValidation.valid), 0) !== 1) ||
-        !isOpenClawAgentDatabasePathCurrent(this.database))
+        !isOpenClawAgentDatabasePathCurrent(this.database) ||
+        (this.borrowers === 0 &&
+          isPostgresSqlConnection(this.database.db) &&
+          !this.database.db.isTransaction &&
+          !getPostgresPhysicalFacts(this.database.db)))
     ) {
       this.discardConnection();
     }
@@ -257,9 +255,7 @@ export class OpenClawAgentDatabaseReadOnlyScope {
         `Session reader validation does not match its current physical owner: ${describeAgentDatabaseValidationMismatch(database, validation)}`,
       );
     }
-    // Later requests can carry a successor receipt while this connection still owns the old one.
     this.retainedValidation ??= getOpenClawAgentDatabaseValidation(database);
-    // The open owner validates the schema once; runtime reads retain that admission.
     return finish(database);
   }
 
@@ -332,7 +328,6 @@ export class OpenClawAgentDatabaseReadOnlyScope {
     this.borrowers++;
     try {
       if (hold && hold.database !== database && isPostgresSqlConnection(database.db)) {
-        // First read of the task, or admission replaced the held connection.
         this.endSnapshotHold(hold);
         hold.end = beginPostgresReadOnlyTransaction(database.db);
         hold.database = database;
@@ -345,7 +340,6 @@ export class OpenClawAgentDatabaseReadOnlyScope {
           );
     } catch (error) {
       if (hold?.database === database) {
-        // A failed statement aborts the transaction; the next read opens a fresh snapshot.
         this.endSnapshotHold(hold);
       }
       if (this.cached && this.borrowers === 1) {
@@ -368,7 +362,6 @@ function cachedScope(options: ReadTarget): OpenClawAgentDatabaseReadOnlyScope {
   return scope;
 }
 
-/** Committed worker receipts invalidate projections on retained readers without running SQL. */
 export function invalidateOpenClawAgentReadOnlyProjections(
   databaseIdentity: string,
   invalidate: (database: EngineConnection) => void,
@@ -378,12 +371,10 @@ export function invalidateOpenClawAgentReadOnlyProjections(
   }
 }
 
-/** Writable admission retires an idle reader before opening the same physical file. */
 export function closeIdleOpenClawAgentDatabaseReadOnly(pathname: string): void {
   retainedScopes.paths.get(pathname)?.closeIfIdle();
 }
 
-/** A caller's matching explicit read scope owns its connection even beside a process-held writer. */
 export function getMatchingOpenClawAgentDatabaseReadOnlyScope(
   agentId: string,
   pathname: string,
@@ -399,12 +390,10 @@ export function retainCachedOpenClawAgentDatabaseReadOnly(options: ReadTarget) {
   ).retain(options);
 }
 
-/** PostgreSQL reads through the caller's read scope share one snapshot until `operation` settles. */
 export function runInScopedOpenClawAgentReadSnapshot<T>(operation: () => Promise<T>): Promise<T> {
   return readOnlyScope.getStore()?.scope.runInSnapshot(operation) ?? operation();
 }
 
-/** Reuse the caller's matching read scope, or this thread's idle-expiring reader. */
 export function withScopedOpenClawAgentDatabaseReadOnly<T>(
   operation: (database: OpenClawAgentReadOnlyDatabase) => T,
   options: ReadTarget,

@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MatrixEvent } from "matrix-js-sdk/lib/matrix.js";
-// Matrix tests cover send plugin behavior.
 import type * as TableRuntime from "openclaw/plugin-sdk/markdown-table-runtime";
 import type * as ChunkRuntime from "openclaw/plugin-sdk/reply-chunking";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
@@ -71,7 +70,8 @@ vi.mock("openclaw/plugin-sdk/reply-chunking", () => ({
   resolveTextChunkLimit: resolveTextChunkLimitMock,
 }));
 
-vi.mock("openclaw/plugin-sdk/outbound-media", () => ({
+vi.mock("openclaw/plugin-sdk/outbound-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/outbound-media")>()),
   loadOutboundMediaFromUrl: loadOutboundMediaFromUrlMock,
 }));
 
@@ -243,13 +243,15 @@ describe("Matrix formatted chunk boundaries", () => {
     const markdown = `||<u><ins>nested</ins> ${"nested ".repeat(8).trim()}</u>||`;
     const chunks = chunksFor(markdown, 24);
 
-    expect(chunks.every((chunk) => chunk.length <= 24)).toBe(true);
-    expect(
-      chunks.every((chunk) => {
-        const html = markdownToMatrixHtml(chunk);
-        return html.includes("<span data-mx-spoiler>") && html.includes("<u>");
-      }),
-    ).toBe(true);
+    expect(chunks.length).toBeGreaterThan(1);
+    const text = chunks.map((chunk) => {
+      expect(chunk.length).toBeLessThanOrEqual(24);
+      const html = markdownToMatrixHtml(chunk);
+      const match = html.match(/^<p><span data-mx-spoiler><u>([^<]+)<\/u><\/span><\/p>$/u);
+      expect(match).not.toBeNull();
+      return match?.[1];
+    });
+    expect(text.join("")).toBe("nested ".repeat(9).trim());
   });
 
   it("preserves indentation after a native table segment", () => {
@@ -432,7 +434,6 @@ registerMatrixMediaTests({
 });
 
 function makeAacTimingFixture(mediaTicks: number, edits: readonly (number | undefined)[]): Buffer {
-  // Build just the MP4 timing and sample-description boxes read by the metadata parser.
   const timescale = 48_000;
   function words(...values: number[]) {
     const buffer = Buffer.alloc(values.length * 4);
@@ -655,6 +656,23 @@ describe("sendMessageMatrix threads", () => {
       event_id: "$thread",
       "m.in_reply_to": { event_id: "$reply" },
     });
+  });
+
+  it.each([
+    ["reply", { replyToId: "4f1c2d3e-0000-4000-8000-00000000abcd" }],
+    ["thread", { threadId: "4f1c2d3e-0000-4000-8000-00000000abcd", replyToId: "$" }],
+  ])("sends no relation for a %s target that is not a Matrix event", async (_kind, opts) => {
+    const result = await send("check-in", opts);
+
+    expect(sentContent()).not.toHaveProperty("m.relates_to");
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt).not.toHaveProperty("replyToId");
+  });
+
+  it("keeps the real thread when its reply target is not a Matrix event", async () => {
+    await send("hello thread", { threadId: " $thread ", replyToId: "msg-1" });
+
+    expect(sentContent()["m.relates_to"]).toEqual({ rel_type: "m.thread", event_id: "$thread" });
   });
 
   it("returns ordered receipts with extra content only on the first chunk", async () => {

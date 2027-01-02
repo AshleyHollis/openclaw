@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
-import { GatewayRequestAuthorityExpiredError } from "../infra/operator-authority-error.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
 import { createPluginRequesterModels } from "../plugins/requester-models.js";
 import type { OpenClawPluginToolContext } from "../plugins/tool-types.js";
@@ -12,7 +11,6 @@ import {
   bindOperatorModelExecution,
   type AdmittedRunOperatorAuthority,
 } from "./admitted-run-context.js";
-import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./sandbox/constants.js";
@@ -23,29 +21,9 @@ import { assertCompleteToolResult, resolveToolResultBudget } from "./tool-result
 
 export type PluginToolExecutionCapabilities = Pick<
   OpenClawPluginToolContext<2>,
-  "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
+  "sessionExec" | "sandbox" | "modelExecution" | "assertCompleteResult" | "runtimeContext"
 >;
 
-/** The listing and the plugin invocation must agree on the admitted private Conversation. */
-export function resolveCurrentConversationReader(params: {
-  sessionKey?: string;
-  sessionId?: string;
-  authority?: AdmittedRunOperatorAuthority;
-}) {
-  const { sessionKey, sessionId, authority } = params;
-  const requester = sessionKey ? readWebchatMcpRequester({ sessionKey }) : undefined;
-  const profileId = requester?.admittedConversationReader;
-  return profileId &&
-    sessionKey &&
-    sessionId &&
-    requester.sessionId === sessionId &&
-    authority?.canonicalIdentity?.profileId === profileId &&
-    authority.grant.currentConversationRead
-    ? { requester, identity: Object.freeze({ profileId, sessionKey, sessionId }) }
-    : undefined;
-}
-
-/** Capture once at assembly; a retained plugin never resolves a later run's sandbox or identity. */
 export function preparePluginToolExecutionCapabilities(params: {
   sandbox?: SandboxContext | null;
   skillsSnapshot?: SkillSnapshot;
@@ -65,7 +43,6 @@ export function preparePluginToolExecutionCapabilities(params: {
         .containerPath
     : sandbox?.containerWorkdir;
   const authority = params.authority;
-  const reader = resolveCurrentConversationReader(params);
   const hostRoot = authority
     ? resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url })
     : null;
@@ -85,7 +62,6 @@ export function preparePluginToolExecutionCapabilities(params: {
       ) {
         continue;
       }
-      // Prompt preparation remaps filePath; selection retains the canonical source identity.
       const source = snapshot?.skills.find((entry) => entry.name === skill.name)?.source;
       if (source?.fileHost === "workspace") {
         continue;
@@ -102,20 +78,6 @@ export function preparePluginToolExecutionCapabilities(params: {
   const resultBudget = resolveToolResultBudget(params.modelContextWindowTokens);
   return (assertInvocationCurrent, pluginSignal) => ({
     runtimeContext: {
-      ...(reader
-        ? {
-            readCurrentConversationIdentity() {
-              assertInvocationCurrent();
-              params.signal?.throwIfAborted();
-              authority?.signal?.throwIfAborted();
-              pluginSignal?.throwIfAborted();
-              if (readWebchatMcpRequester(reader.identity) !== reader.requester) {
-                throw new GatewayRequestAuthorityExpiredError();
-              }
-              return reader.identity;
-            },
-          }
-        : {}),
       models: authority
         ? createPluginRequesterModels({
             ...params,
@@ -253,8 +215,10 @@ export function preparePluginToolExecutionCapabilities(params: {
                 throw new Error("Sandbox command output limit is outside the supported range.");
               }
               const cleanup = prepareSandboxProcessCleanup(backend, {});
+              const commandArgv = [...argv];
               const spec = await backend.buildExecSpec({
-                command: argv.map(shellEscape).join(" "),
+                command: commandArgv.map(shellEscape).join(" "),
+                argv: commandArgv,
                 workdir: workspaceDir,
                 env: cleanup.env,
                 usePty: false,
@@ -277,6 +241,56 @@ export function preparePluginToolExecutionCapabilities(params: {
                   await runOutsideCommandProcessScope(() => cleanup.terminate());
                 }
               });
+              if (spec.launch) {
+                await spec.prepareCurrent?.();
+                assertCurrent();
+                spec.assertCurrent?.();
+                const remote = await spec.launch(combined);
+                resources.defer(() => remote.dispose());
+                const output = { stdout: "", stderr: "" };
+                let outputBytes = 0;
+                let outputLimitExceeded = false;
+                const capture = (stream: keyof typeof output) => (chunk: string) => {
+                  if (outputLimitExceeded) {
+                    return;
+                  }
+                  outputBytes += Buffer.byteLength(chunk);
+                  if (outputBytes > maxOutputBytes) {
+                    outputLimitExceeded = true;
+                    remote.kill("SIGKILL");
+                    return;
+                  }
+                  output[stream] += chunk;
+                };
+                remote.onStdout(capture("stdout"));
+                remote.onStderr(capture("stderr"));
+                const stdin = remote.stdin;
+                if (input !== undefined) {
+                  if (!stdin) {
+                    throw new Error("This sandbox backend does not support piped command input.");
+                  }
+                  await new Promise<void>((resolve, reject) => {
+                    stdin.write(input, (error) => {
+                      if (error) {
+                        reject(error);
+                      } else {
+                        resolve();
+                      }
+                    });
+                  });
+                }
+                stdin?.end();
+                const exit = await remote.wait();
+                exitCode = exit.code;
+                completed = !outputLimitExceeded && exit.code !== null;
+                assertCurrent();
+                if (!completed) {
+                  throw new Error(
+                    `Sandbox command did not complete (${outputLimitExceeded ? "output-limit" : "signal"}).`,
+                  );
+                }
+                return { ...output, code: exit.code ?? 1 };
+              }
               if (input !== undefined && spec.stdinMode !== "pipe-open") {
                 throw new Error("This sandbox backend does not support piped command input.");
               }

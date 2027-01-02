@@ -16,7 +16,6 @@ import {
   settleChannelReadResource,
 } from "../shared/channel-read-authority.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import { withInboundOriginalMutation } from "./inbound-original-custody.js";
 import { MEDIA_FILE_MODE } from "./store.shared.js";
 
 type ReadScope = NonNullable<ReturnType<typeof captureChannelReadScope>>;
@@ -25,7 +24,6 @@ export async function writeReadScopeMediaBuffer(params: {
   dir: string;
   id: string;
   bytes: Uint8Array;
-  inboundMediaRoot?: string;
   scope?: ReadScope;
   assertCommitAllowed?: () => void;
 }): Promise<void> {
@@ -35,7 +33,6 @@ export async function writeReadScopeMediaBuffer(params: {
     scope: params.scope,
     assertCommitAllowed: params.assertCommitAllowed,
     durable: true,
-    inboundMediaRoot: params.inboundMediaRoot,
     write: async (handle) => {
       params.scope?.assertCurrent();
       params.assertCommitAllowed?.();
@@ -79,15 +76,12 @@ async function captureDirectoryGuard(dir: string): Promise<(handle?: FileHandle)
   };
 }
 
-/** Publishes guarded media; a read scope retains its descriptor until host acceptance. */
 export async function writeReadScopeMedia<T extends { id: string }>(params: {
   dir: string;
   tempPrefix: string;
   scope?: ReadScope;
   assertCommitAllowed?: () => void;
   durable?: boolean;
-  /** Inbound final cleanup participates in the native original's custody. */
-  inboundMediaRoot?: string;
   write: (handle: FileHandle) => Promise<T>;
 }): Promise<T> {
   const assertCurrent = () => {
@@ -118,7 +112,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
       );
     }
   }
-  // Own one sibling file; cleanup must never recurse into substituted staging contents.
   const temporaryPath = buildRandomTempFilePath({
     rootDir: mediaRoot.rootReal,
     prefix: params.tempPrefix,
@@ -142,7 +135,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
         previous?.();
         assertDelegatedCustody?.();
       };
-      // A native metadata commit may outlive the ordinary reply or process exit.
       if (cleanupAtExit) {
         exitCleanups.delete(cleanupAtExit);
       }
@@ -173,22 +165,14 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
                 continue;
               }
               try {
-                const remove = async () =>
-                  await mediaRoot.remove(name, {
-                    assertBeforeMutation: () => {
-                      assertCustody?.();
-                      assertMediaDirectory();
-                      assertOwnedFile?.(path.join(mediaRoot.rootReal, name));
-                    },
-                  });
-                if (name === finalId && params.inboundMediaRoot) {
-                  await withInboundOriginalMutation(params.inboundMediaRoot, remove);
-                } else {
-                  await remove();
-                }
+                await mediaRoot.remove(name, {
+                  assertBeforeMutation: () => {
+                    assertCustody?.();
+                    assertMediaDirectory();
+                    assertOwnedFile?.(path.join(mediaRoot.rootReal, name));
+                  },
+                });
               } catch (error) {
-                // A missing or substituted output is not ours to remove. Operational
-                // failures still reach the read owner's cleanup diagnostics.
                 if (!isUnownedMediaPath(error)) {
                   failures.push(error);
                 }
@@ -214,17 +198,17 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
   try {
     assertCurrent();
     handle = await fs.open(temporaryPath, "wx", MEDIA_FILE_MODE);
-    const retained = handle;
+    let retained = handle;
     const expected = fsSync.fstatSync(retained.fd, { bigint: true });
-    const assertCreatedFile = (filePath: string) => {
-      const opened = fsSync.fstatSync(retained.fd, { bigint: true });
+    const assertCreatedFile = (filePath: string, links = 1n, openedHandle = retained) => {
+      const opened = fsSync.fstatSync(openedHandle.fd, { bigint: true });
       const current = fsSync.lstatSync(filePath, { bigint: true });
       if (
         !opened.isFile() ||
         !current.isFile() ||
         current.isSymbolicLink() ||
-        opened.nlink !== 1n ||
-        current.nlink !== 1n ||
+        opened.nlink !== links ||
+        current.nlink !== links ||
         opened.dev !== expected.dev ||
         opened.ino !== expected.ino ||
         current.dev !== expected.dev ||
@@ -246,10 +230,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
         if (!name) {
           continue;
         }
-        // Exit cannot join the cross-process lock. Leave inbound finals to its guarded prune.
-        if (name === finalId && params.inboundMediaRoot) {
-          continue;
-        }
         try {
           const filePath = path.join(mediaRoot.rootReal, name);
           assertMediaDirectory();
@@ -266,7 +246,6 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
     assertCurrent();
     const result = await params.write(retained);
     assertPublicationAllowed();
-    // Match sibling publication's mode finalization, including restrictive caller umasks.
     try {
       await retained.chmod(MEDIA_FILE_MODE);
     } catch (error) {
@@ -280,10 +259,42 @@ export async function writeReadScopeMedia<T extends { id: string }>(params: {
     }
     assertPublicationAllowed();
     finalId = result.id;
-    await mediaRoot.move(temporaryName, finalId, {
-      overwrite: false,
-      assertBeforeMutation: assertPublicationAllowed,
-    });
+    try {
+      await mediaRoot.move(temporaryName, finalId, {
+        overwrite: false,
+        assertBeforeMutation: assertPublicationAllowed,
+      });
+    } catch (error) {
+      if (
+        !(error instanceof FsSafeError) ||
+        error.details?.fallback !== "link-unlink" ||
+        error.details?.publication !== "published" ||
+        error.details?.sourceRemoval !== "removed"
+      ) {
+        throw error;
+      }
+      const publishedPath = path.join(mediaRoot.rootReal, finalId);
+      assertRequestedDirectory();
+      assertMediaDirectory();
+      assertCreatedFile(publishedPath, 2n);
+      if (fsSync.lstatSync(temporaryPath, { throwIfNoEntry: false })) {
+        throw error;
+      }
+      const published = await mediaRoot.open(finalId, { hardlinks: "allow" });
+      try {
+        assertRequestedDirectory();
+        assertMediaDirectory();
+        assertCreatedFile(publishedPath, 2n);
+        assertCreatedFile(publishedPath, 2n, published.handle);
+      } catch (verificationError) {
+        await published.handle.close();
+        throw verificationError;
+      }
+      const previous = retained;
+      retained = published.handle;
+      handle = retained;
+      await previous.close();
+    }
     resource.assertCurrent();
     if (params.durable) {
       assertCurrent();

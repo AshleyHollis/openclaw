@@ -173,7 +173,6 @@ test("projects a channel avatar route without exposing its media-store reference
     channelAvatarUrl: row.channelAvatarUrl,
   });
 
-  // A changed backing reference must invalidate browser blob/404 caches.
   const replacedRow = readRow(avatarEntry("/private/state/media/inbound/avatar-2.png"));
   expect(replacedRow.channelAvatarUrl).toBeDefined();
   expect(replacedRow.channelAvatarUrl).not.toBe(row.channelAvatarUrl);
@@ -471,7 +470,7 @@ describe("gateway session utils", () => {
     }
   });
 
-  test("session rows project the selected catalog context window", () => {
+  test.each(["openclaw", "claude-cli"])("%s rows project the selected context window", (id) => {
     const catalog = [
       catalogModel("window-fixture", "selectable-model", {
         name: "Selectable Model",
@@ -483,7 +482,10 @@ describe("gateway session utils", () => {
         contextWindowDefault: "1m",
       }),
     ];
-    const cfg = createModelDefaultsConfig({ primary: "window-fixture/selectable-model" });
+    const cfg = createModelDefaultsConfig({
+      primary: "window-fixture/selectable-model",
+      agentRuntime: { id },
+    });
 
     const defaults = getSessionDefaults(cfg, catalog);
     const row = buildGatewaySessionRow({
@@ -495,6 +497,20 @@ describe("gateway session utils", () => {
     expect(defaults).toMatchObject({ contextWindow: "1m", contextTokens: 1_000_000 });
     expect(row).toMatchObject({ contextWindow: "200k", contextTokens: 200_000 });
     expect(row.contextWindows).toEqual(catalog[0]?.contextWindows);
+
+    const acpRow = buildGatewaySessionRow({
+      cfg,
+      preparedAcpMeta: {
+        backend: "acpx",
+        agent: "claude",
+        runtimeSessionName: "ctx",
+        mode: "persistent",
+        state: "idle",
+        lastActivityAt: 1,
+      },
+      modelCatalog: catalog,
+    });
+    expect(acpRow.contextWindows).toBeUndefined();
   });
 
   test.each([{ before: 128_000, after: 32_000, reserve: 20_000 }])(

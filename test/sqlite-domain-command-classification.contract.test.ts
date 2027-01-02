@@ -11,7 +11,6 @@ type DomainCommands<Backend extends { execute: (...args: never[]) => unknown }> 
   true
 >;
 
-// Exhaustive against each backend contract: new commands must enter the diagnostic census.
 const domains = {
   "extensions/memory-core/src/memory-entry-origins.worker.ts": {
     delete: true,
@@ -49,6 +48,7 @@ const domains = {
     "source.replace": true,
     "source.replace.group": true,
     "source.replace.inline": true,
+    "source.restoreFileProvenance": true,
     "source.state": true,
     "stage.append": true,
     "stage.discard": true,
@@ -66,11 +66,6 @@ const domains = {
     sweep: true,
   } satisfies DomainCommands<
     ReturnType<typeof import("../extensions/memory-core/test-api.js").bindStandingIntentsBackend>
-  >,
-  "extensions/workboard/src/sqlite-store-source.worker.ts": {
-    create: true,
-  } satisfies DomainCommands<
-    ReturnType<typeof import("../extensions/workboard/test-api.js").bindWorkboardSourceBackend>
   >,
   "src/agents/auth-profiles/inline-usage.worker.ts": {
     "authProfiles.enrollAuthorization": true,
@@ -111,7 +106,6 @@ const domains = {
   "src/agents/sessions/session-manager-metadata.worker.ts": {
     "session.metadata.append": true,
     "session.metadata.initialize": true,
-    "session.metadata.mutation": true,
     "session.transcript.appendMessage": true,
     "session.transcript.branch": true,
     "session.transcript.compactionBoundary": true,
@@ -146,13 +140,6 @@ const domains = {
       typeof import("../src/config/sessions/session-accessor.sqlite-transcript-reports.worker.js").bindSqliteWorkerBackend
     >
   >,
-  "src/config/sessions/session-attachment-admission.worker.ts": {
-    read: true,
-  } satisfies DomainCommands<
-    ReturnType<
-      typeof import("../src/config/sessions/session-attachment-admission.worker.js").bindSqliteWorkerBackend
-    >
-  >,
   "src/config/sessions/session-fork-domain.worker.ts": {
     "session.messageCut.fork": true,
     "session.parentFork.commit": true,
@@ -181,7 +168,6 @@ const domains = {
     "session.transcript.lock.commit": true,
     "session.transcript.lock.facts": true,
     "session.transcript.lock.prepare": true,
-    "session.transcript.lock.read": true,
     "session.transcript.manualCompact": true,
   } satisfies DomainCommands<
     ReturnType<
@@ -224,13 +210,6 @@ const domains = {
   } satisfies DomainCommands<
     ReturnType<
       typeof import("../src/config/sessions/session-transcript-projection-publication.worker.js").bindSqliteWorkerBackend
-    >
-  >,
-  "src/config/sessions/session-transcript-source-admission.worker.ts": {
-    validate: true,
-  } satisfies DomainCommands<
-    ReturnType<
-      typeof import("../src/config/sessions/session-transcript-source-admission.worker.js").bindSqliteWorkerBackend
     >
   >,
   "src/gateway/worker-environments/transcript-commit.worker.ts": {

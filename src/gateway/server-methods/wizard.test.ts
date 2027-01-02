@@ -63,6 +63,8 @@ vi.mock("../../infra/file-lock.js", async () => {
   };
 });
 
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   runExclusiveSystemAgentSetupActivation,
   whenAdmittedWizardSessionSettled,
@@ -109,15 +111,7 @@ async function callWizard(
   context: WizardTestContext,
   respond = vi.fn(),
 ) {
-  await expectDefined(
-    wizardHandlers[method],
-    method,
-  )({
-    req: { type: "req", id: "test", method },
-    params,
-    respond,
-    context,
-  } as never);
+  await expectDefined(wizardHandlers[method], method)({ params, respond, context } as never);
   return respond;
 }
 
@@ -128,15 +122,11 @@ async function startWizard(context: WizardTestContext) {
 }
 
 function expectBusy(respond: ReturnType<typeof vi.fn>, extra = {}) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({
-      code: "UNAVAILABLE",
-      details: { code: "SETUP_ADMISSION_BUSY" },
-      ...extra,
-    }),
-  );
+  expectRpcError(respond, {
+    code: "UNAVAILABLE",
+    details: { code: "SETUP_ADMISSION_BUSY" },
+    ...extra,
+  });
 }
 
 function expectStatus(respond: ReturnType<typeof vi.fn>, status: string) {
@@ -305,13 +295,9 @@ describe("hosted wizard runtime isolation", () => {
 
 describe("wizard setup ownership", () => {
   it("rejects classic setup while structured setup owns admission, then permits it", async () => {
-    const structuredStarted = createDeferred();
-    const releaseStructured = createDeferred();
-    const structured = runExclusiveSystemAgentSetupActivation(async () => {
-      structuredStarted.resolve();
-      await releaseStructured.promise;
-    });
-    await structuredStarted.promise;
+    const structuredStartedGate = createEnteredGate();
+    const structured = runExclusiveSystemAgentSetupActivation(structuredStartedGate.wait);
+    await structuredStartedGate.entered;
     const wizardRunner = vi.fn(async (_opts, _runtime, prompter: WizardPrompter) => {
       await prompter.note("ready");
     });
@@ -322,7 +308,7 @@ describe("wizard setup ownership", () => {
       expectBusy(blockedRespond);
       expect(wizardRunner).not.toHaveBeenCalled();
     } finally {
-      releaseStructured.resolve();
+      structuredStartedGate.release();
       await structured;
     }
 
@@ -341,11 +327,7 @@ describe("wizard setup ownership", () => {
     await expectDefined(
       systemAgentHandlers["openclaw.setup.activate"],
       "openclaw.setup.activate test invariant",
-    )({
-      req: { type: "req", id: "test", method: "openclaw.setup.activate" },
-      params: { kind: "claude-cli" },
-      respond: activateRespond,
-    } as never);
+    )({ params: { kind: "claude-cli" }, respond: activateRespond } as never);
     try {
       expectBusy(activateRespond, { retryable: true });
     } finally {
@@ -588,14 +570,13 @@ describe("channel setup operator profile", () => {
             ["operator.admin"],
             profile ? { authenticatedUserProfile: gatewayProfile(profile.id, "Ada") } : {},
           );
-          const params = { flow: "channels" };
           try {
             await expectDefined(
               wizardHandlers["wizard.start"],
               "wizard.start",
             )({
-              req: { type: "req", id: "wizard-operator-profile", method: "wizard.start", params },
-              params,
+              req: { type: "req", id: "wizard-operator-profile", method: "wizard.start" },
+              params: { flow: "channels" },
               respond: vi.fn(),
               context,
               client,
@@ -619,7 +600,6 @@ describe("lost terminal results", () => {
       wizardHandlers["wizard.next"],
       "wizard.next",
     )({
-      req: { type: "req", id: "test", method: "wizard.next" },
       params: { sessionId },
       respond,
       context,
@@ -653,7 +633,6 @@ describe("lost terminal results", () => {
     keepWizardTerminalResult(session);
     runnerSettled.resolve();
 
-    // This reply is the one a closed socket would lose.
     const terminal = await finish(context, start.sessionId, owner);
     expect(terminal).toMatchObject({
       done: true,

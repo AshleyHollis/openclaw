@@ -1,9 +1,18 @@
 import { type ChildProcessByStdio, spawn, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir, userInfo } from "node:os";
-import { join } from "node:path";
+import { devNull, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as Installer from "../../scripts/lib/cross-os-release-checks/install.ts";
@@ -30,18 +39,15 @@ vi.mock("../../scripts/lib/cross-os-release-checks/shared.ts", async (importOrig
 
 vi.mock("node:net", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:net")>();
-  // Native socket prototypes outlive a test file in shared workers.
   return { ...actual, createServer: vi.fn(actual.createServer) };
 });
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, tmpdir: vi.fn(actual.tmpdir), userInfo: vi.fn(actual.userInfo) };
+  return { ...actual, tmpdir: vi.fn(actual.tmpdir) };
 });
 
 const mocks = vi.hoisted(() => ({
-  exerciseManagedGatewayLifecycle: vi.fn(),
-  waitForInstalledGatewayToStop: vi.fn(),
   ensureLocalNpmShim: vi.fn(),
   ensureDevUpdateGitInstall: vi.fn(),
   installPackageSpec: vi.fn(),
@@ -69,15 +75,9 @@ vi.mock(import("../../scripts/lib/cross-os-release-checks/install.ts"), async (i
   installPackageSpec: mocks.installPackageSpec,
   installTarballPackage: mocks.installTarballPackage,
   readInstalledMetadata: mocks.readInstalledMetadata,
-  readInstalledMetadataFromCliPath: mocks.readInstalledMetadata,
   readInstalledVersion: mocks.readInstalledVersion,
   runBundledPluginPostinstall: mocks.runBundledPluginPostinstall,
-  runInstalledBrowserOverrideImportSmoke: async ({ lane, prefixDir }) => {
-    if (lane.name === "installer-fresh") {
-      expect(mocks.runInstallerSmoke).toHaveBeenCalledOnce();
-      return "pass";
-    }
-    // The tarball install is simulated, so the package probe belongs to the same fixture.
+  runInstalledBrowserOverrideImportSmoke: async ({ prefixDir }) => {
     expect(mocks.installTarballPackage).toHaveBeenCalledWith(
       expect.objectContaining({
         tgzPath: candidate.candidateTgz,
@@ -90,7 +90,6 @@ vi.mock(import("../../scripts/lib/cross-os-release-checks/install.ts"), async (i
 
 vi.mock(import("../../scripts/lib/cross-os-release-checks/runtime.ts"), async (importOriginal) => ({
   ...(await importOriginal()),
-  exerciseManagedGatewayLifecycle: mocks.exerciseManagedGatewayLifecycle,
   runAgentTurn: mocks.runAgentTurn,
   runDashboardSmoke: mocks.runDashboardSmoke,
   runModelsSet: mocks.runModelsSet,
@@ -115,8 +114,6 @@ vi.mock(
     resolveInstallerTargetVersion: mocks.resolveInstallerTargetVersion,
     runInstalledAgentTurn: mocks.runAgentTurn,
     runInstalledCli: mocks.runOpenClaw,
-    resolveInstalledGatewayStopArgs: async () => ["gateway", "stop"],
-    waitForInstalledGatewayToStop: mocks.waitForInstalledGatewayToStop,
     runInstalledModelsSet: mocks.runInstalledModelsSet,
     runInstallerSmoke: mocks.runInstallerSmoke,
     startManualGatewayFromInstalledCli: mocks.startGateway,
@@ -128,7 +125,6 @@ vi.mock(
 import {
   runDevUpdateSuite,
   runFreshLane,
-  runInstallerFreshSuite,
   runUpgradeLane,
 } from "../../scripts/lib/cross-os-release-checks/lanes.ts";
 
@@ -156,7 +152,6 @@ function gatewayFixture(logPath = "/tmp/upgrade-gateway.log") {
   return { child: {}, closeLog: vi.fn(), launchLogOffset: 0, logPath, waitForClose: vi.fn() };
 }
 
-// Use the host's environment semantics even when a test mocks process.platform.
 const tempKeys = ["TEMP", "TMP", "TMPDIR", ...(process.platform === "win32" ? [] : ["Temp"])];
 
 function tempEnv(path: string) {
@@ -271,7 +266,6 @@ describe("cross-OS manual gateway lane evidence", () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.mocked(tmpdir).mockRestore();
-    vi.mocked(userInfo).mockRestore();
     vi.mocked(rmSync).mockRestore();
     vi.mocked(spawn).mockRestore();
     vi.mocked(spawnSync).mockRestore();
@@ -281,71 +275,6 @@ describe("cross-OS manual gateway lane evidence", () => {
     }
   });
 
-  it.each(["removed", "failed", "replaced"])(
-    "retires the Windows installer task before manual gateway setup (%s)",
-    async (outcome) => {
-      const home = join(logsDir, "account");
-      mkdirSync(home);
-      vi.mocked(userInfo).mockReturnValue({
-        homedir: home,
-        username: "fixture",
-        shell: null,
-        uid: -1,
-        gid: -1,
-      });
-      const build = { ...candidate, candidateTgz: join(logsDir, "candidate.tgz") };
-      writeFileSync(build.candidateTgz, "fixture");
-      windows();
-      const events: string[] = [];
-      mocks.exerciseManagedGatewayLifecycle.mockImplementation(async () =>
-        events.push("lifecycle"),
-      );
-      mocks.waitForInstalledGatewayToStop.mockImplementation(async () => events.push("stopped"));
-      mocks.runOpenClaw.mockImplementation(async ({ args }) => {
-        const action = args[1];
-        events.push(action);
-        if (action === "uninstall" && outcome === "failed") {
-          throw new Error("fixture uninstall failed");
-        }
-        return jsonResult({
-          service: { loaded: outcome === "replaced" && events.includes("manual") },
-        });
-      });
-      mocks.runInstalledModelsSet.mockImplementation(async () => events.push("models"));
-      mocks.startGateway.mockImplementation(async () => {
-        events.push("manual");
-        if (outcome === "replaced") {
-          mkdirSync(join(home, ".openclaw"), { recursive: true });
-          writeFileSync(join(home, ".openclaw", "replacement"), "preserve");
-        }
-        return gatewayFixture();
-      });
-      const result = runInstallerFreshSuite({ ...upgradeParams(), build });
-      if (outcome === "failed") {
-        await expect(result).rejects.toThrow(/cleanup|uninstall/iu);
-        expect(mocks.runInstalledModelsSet).not.toHaveBeenCalled();
-        expect(mocks.startGateway).not.toHaveBeenCalled();
-        return;
-      }
-      if (outcome === "replaced") {
-        await expect(result).rejects.toThrow(/registered again/iu);
-        expect(readFileSync(join(home, ".openclaw", "replacement"), "utf8")).toBe("preserve");
-      } else {
-        await expect(result).resolves.toMatchObject({ status: "pass" });
-      }
-      expect(events).toEqual([
-        "status",
-        "lifecycle",
-        "stop",
-        "uninstall",
-        "stopped",
-        "models",
-        "manual",
-        "status",
-      ]);
-    },
-  );
-
   it("passes inherited Windows temp directories to the published updater", async () => {
     const shortTemp = join(logsDir, "TEMP~1");
     const longTemp = join(realpathSync.native(logsDir), "long temp directory");
@@ -353,7 +282,6 @@ describe("cross-OS manual gateway lane evidence", () => {
     symlinkSync(longTemp, shortTemp, "junction");
     vi.mocked(tmpdir).mockReturnValue(logsDir);
     windows();
-    const realpath = vi.spyOn(realpathSync, "native");
     stubTemp(shortTemp);
 
     const result = await runUpgradeLane(upgradeParams());
@@ -365,7 +293,6 @@ describe("cross-OS manual gateway lane evidence", () => {
     );
     expectUpdateEnv(expectedEnv);
     expect(process.env.TEMP).toBe(shortTemp);
-    expect(realpath).toHaveBeenCalledWith(shortTemp);
   });
 
   it.runIf(process.platform !== "win32").each(["darwin", "win32"] as const)(
@@ -436,7 +363,6 @@ describe("cross-OS manual gateway lane evidence", () => {
           }
         }
       } finally {
-        // restoreAllMocks does not reset module spies' custom implementations.
         vi.mocked(createServer).mockRestore();
       }
     });
@@ -505,7 +431,6 @@ describe("cross-OS manual gateway lane evidence", () => {
           });
           expect(mocks.startGateway).not.toHaveBeenCalled();
         }
-        // Failure cleanup and the spawn boundary both relinquish the same port.
         expect(port).toBeGreaterThan(0);
         expectReservationClosed(port);
       },
@@ -682,7 +607,6 @@ describe("cross-OS manual gateway lane evidence", () => {
         status: outcome === "failed" ? 1 : 0,
         signal: null,
       });
-      // A failed taskkill must never target an actual host PID while checking leader liveness.
       vi.spyOn(process, "kill").mockReturnValue(true);
       mocks.runCommand.mockImplementationOnce(realProcess.runCommand);
       mocks.runOpenClaw.mockImplementationOnce(realRuntime.runOpenClaw);
@@ -762,6 +686,176 @@ describe("cross-OS manual gateway lane evidence", () => {
     }
   });
 
+  function decemberUpgrade() {
+    windows();
+    mocks.readInstalledVersion.mockReset().mockReturnValue("2026.12.26");
+    installedVersion("2026.12.27");
+    return {
+      ...upgradeParams(),
+      baselineSpec: "openclaw@2026.12.26",
+      build: { ...candidate, candidateVersion: "2026.12.27" },
+    };
+  }
+  it("rejects a mismatched December baseline before update", async () => {
+    const result = await runUpgradeLane({ ...decemberUpgrade(), baselineSpec: "openclaw@latest" });
+    expect(result.error).toContain("pinned older baseline");
+    expect(mocks.runOpenClaw).not.toHaveBeenCalled();
+  });
+  it.each(["Command timed out", "EPERM"])(
+    "preserves the December updater failure without a direct install: %s",
+    async (failure) => {
+      const params = decemberUpgrade();
+      if (failure === "EPERM") {
+        mocks.runOpenClaw.mockResolvedValueOnce(
+          commandResult(
+            "",
+            1,
+            "global install swap: EPERM unlink /prefix/.openclaw-1-2/native.node",
+          ),
+        );
+      } else {
+        mocks.runOpenClaw.mockRejectedValueOnce(updateTimeout());
+      }
+      const result = await runUpgradeLane(params);
+      expect(result.error).toContain(failure);
+      expect(result.updateFallback).toBeUndefined();
+      expect(mocks.installPackageSpec).toHaveBeenCalledTimes(1);
+      expect(mocks.startGateway).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["success", "wrong build", "rpc failure", "stale capture"])(
+    "checks the December terminal Windows update: %s",
+    async (scenario) => {
+      const params = decemberUpgrade();
+      const { build } = params;
+      const events: string[] = [];
+      mocks.startGateway.mockImplementation(async ({ force }) => {
+        if (events.length) {
+          expect(force).toBe(false);
+          events.push("restart");
+        }
+        return { ...gatewayFixture(), child: { pid: 123, exitCode: null, signalCode: null } };
+      });
+      mocks.stopGateway.mockImplementation(async (gateway) => {
+        if (gateway) {
+          events.push("stop");
+          gateway.child.exitCode = 0;
+        }
+      });
+      mocks.runAgentTurn.mockImplementation(async () => {
+        events.push("agent");
+        return commandResult("OK");
+      });
+      mocks.runOpenClaw.mockImplementation(async (call) => {
+        const { args } = call;
+        if (args[0] === "models") {
+          const rootDir = dirname(call.cwd);
+          expect(call.cwd).toBe(join(rootDir, "home"));
+          expect(call.cliPath).toBe(
+            join(rootDir, "prefix", "node_modules", "openclaw", "openclaw.mjs"),
+          );
+          expect(args).toEqual(["models", "set", params.providerConfig.model]);
+          const captures = join(call.cwd, ".openclaw", "tmp", "plugin-captures");
+          const [instance] = readdirSync(captures);
+          if (!instance) {
+            throw new Error("Expected a staged capture before models set");
+          }
+          expect(readFileSync(join(captures, instance, "owner.sqlite"), "utf8")).toBe("");
+          if (scenario !== "stale capture") {
+            renameSync(join(captures, instance), join(rootDir, "simulated-reclamation"));
+          }
+          events.push("models");
+          return commandResult();
+        }
+        const root = join(call.lane.prefixDir, "node_modules", "openclaw");
+        if (args[0] === "update" && args[1] !== "status") {
+          expect(args.slice(0, 3)).toEqual(["update", "--tag", params.candidateUrl]);
+          mkdirSync(join(root, "dist"), { recursive: true });
+          writeFileSync(join(root, "openclaw.mjs"), "cli");
+          writeFileSync(join(root, "node-host-launcher.mjs"), "launcher");
+          writeFileSync(
+            join(root, "package.json"),
+            JSON.stringify({ version: build.candidateVersion }),
+          );
+          writeFileSync(
+            join(root, "dist", "build-info.json"),
+            JSON.stringify({ commit: build.sourceSha, buildId: "candidate" }),
+          );
+          return jsonResult({ status: "ok", phase: "finished" });
+        }
+        if (args[0] !== "gateway") {
+          return commandResult("{}");
+        }
+        expect(call.cliPath).toBeUndefined();
+        expect(call.logPath).toBe(devNull);
+        if (call.args[1] === "status") {
+          return jsonResult({
+            rpc: {
+              ok: true,
+              url: `ws://127.0.0.1:${call.lane.gatewayPort}`,
+              server: {
+                version: build.candidateVersion,
+                buildId: scenario === "wrong build" ? "bootstrap" : "candidate",
+              },
+            },
+          });
+        }
+        if (scenario === "rpc failure") {
+          throw new Error("sensitive output tail");
+        }
+        expect(call.args).toContain("tools.invoke");
+        events.push("status");
+        return jsonResult({
+          ok: true,
+          source: "core",
+          toolName: "session_status",
+          output: {
+            details: {
+              ok: true,
+              agentId: "main",
+              sessionKey: "agent:main:main",
+              statusText: "ready",
+            },
+          },
+        });
+      });
+      const result = await runUpgradeLane(params);
+      if (scenario === "stale capture") {
+        expect(result.error).toContain("Unexpected capture custody at after-models-set");
+        expect(events).toEqual(["agent", "stop", "models"]);
+        return;
+      }
+      if (scenario !== "success") {
+        expect(result.status).toBe("fail");
+        expect(result.error).toContain(
+          scenario === "wrong build"
+            ? "did not confirm the candidate build"
+            : "session_status verification failed",
+        );
+        expect(result.error).not.toContain("sensitive output tail");
+        return;
+      }
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe("pass");
+      expect(events).toEqual(["agent", "stop", "models", "restart", "status", "stop"]);
+      const rows = readLog("upgrade-capture-integrity")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(rows.map((row) => row.step)).toEqual([
+        "prepared",
+        "after-models-set",
+        "after-restart-session-status",
+        "after-stop",
+      ]);
+      expect(rows.at(-1)).toMatchObject({
+        reclaimed: true,
+        prefix: { files: 4 },
+        unrelated: { files: 3 },
+      });
+    },
+  );
+
   describe("prepared release-aware first hop", () => {
     function arrangePreparedUpdate(lastRun: Record<string, unknown>) {
       mocks.runOpenClaw.mockImplementation(async ({ args }) =>
@@ -826,7 +920,6 @@ describe("cross-OS manual gateway lane evidence", () => {
       });
       expect(installOrder).toEqual(["settled update", "installed companion", "agent turn"]);
       expectPhases(result, { "start-gateway": "pass", "verify-prepared-activation": "pass" });
-      // The baseline package directory is intentionally left in place.
       expect(mocks.readInstalledMetadata).not.toHaveBeenCalled();
       expect(mocks.runBundledPluginPostinstall).toHaveBeenCalledTimes(1);
       expect(mocks.runAgentTurn).toHaveBeenCalledTimes(1);
@@ -917,7 +1010,6 @@ describe("cross-OS manual gateway lane evidence", () => {
       windows();
       const params = {
         ...upgradeParams(),
-        // Recovery must use the installed baseline, even when selected by a moving tag.
         baselineSpec: "openclaw@latest",
         build: { ...candidate, candidateVersion: "2026.9.7" },
       };

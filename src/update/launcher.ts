@@ -11,18 +11,14 @@ import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
 
 const LAUNCHER_FORMAT = 4;
-// Both starts share the wall-clock ceiling; migration keeps the full allowance.
 export const TRIAL_BUDGET_MS = 20 * 60 * 1000;
-// A reported healthy host needed 496 seconds for agent preparation before ready.
 const POST_UPGRADE_BUDGET_MS = 10 * 60 * 1000;
 
-// Frozen source: the config resolver is embedded so a failed release cannot block recovery.
-// Only the best-effort Windows console binding imports from the selected release.
 const UNSIGNED_LAUNCHER = String.raw`#!/usr/bin/env node
 // OpenClaw launcher format: ${LAUNCHER_FORMAT}
 import fs from "node:fs";
 import path from "node:path";
-import { fork, spawn } from "node:child_process";
+import { fork, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const prefix = path.dirname(fileURLToPath(import.meta.url));
@@ -33,12 +29,14 @@ const trialFile = path.join(prefix, "releases", ".trial");
 const budget = ${TRIAL_BUDGET_MS};
 const postUpgradeBudget = ${POST_UPGRADE_BUDGET_MS};
 const valueFlags = new Set(${JSON.stringify([...ROOT_VALUE_FLAGS, ...GATEWAY_RUN_VALUE_FLAGS, "--task-supervisor-child"])});
-const args = process.argv.slice(2);
+const exitedAgo = process.argv[2]?.startsWith("--launcher-exited-ago=") ? process.argv.splice(2, 1)[0].split("=")[1] : undefined;
+const unreset = (list) => list.filter((arg, i) => arg !== "--reset" || valueFlags.has(list[i - 1]) || list.slice(0, i).includes("--"));
+let args = exitedAgo === undefined ? process.argv.slice(2) : unreset(process.argv.slice(2));
 // Container routing belongs to the CLI, before any host Gateway start or retry.
 const containerOption = args.find(arg => arg === "--" || arg === "--container" || arg.startsWith("--container="));
 const containerTarget = process.env.OPENCLAW_CLI_CONTAINER_BYPASS !== "1" &&
   (process.env.OPENCLAW_CONTAINER?.trim() || (containerOption && containerOption !== "--"));
-const childArgs = [];
+let childArgs = [];
 for (let i = 0; i < args.length; i++) {
   if (args[i] === "--task-supervisor") continue;
   if (args[i] === "--task-supervisor-child") { i++; continue; }
@@ -50,7 +48,7 @@ let literal = false;
 let informational = false;
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
-  if (literal || !arg.startsWith("-")) positionals.push(arg);
+  if (literal || !arg.startsWith("-") || (arg === "--update" && !positionals.length)) positionals.push(arg);
   else if (arg === "--") literal = true;
   else if (valueFlags.has(arg)) i++;
   else if (["-h", "--help", "-V", "--version"].includes(arg)) informational = true;
@@ -78,6 +76,15 @@ function writeTrial(record) {
 ${LEGACY_ROLLBACK_SOURCE}
 ${MANIFEST_RESTORE_SOURCE}
 ${LINK_SOURCE}
+const privatePaths = "$ErrorActionPreference='Stop';$s=[Security.Principal.SecurityIdentifier];$ok=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value,'S-1-5-18','S-1-5-32-544';foreach($p in $paths.Split('|')){$a=[IO.Directory]::GetAccessControl($p);if($ok -notcontains $a.GetOwner($s).Value){exit 1};foreach($r in $a.GetAccessRules($true,$true,$s)){if($r.AccessControlType -eq 'Allow' -and ($ok+'S-1-3-0') -notcontains $r.IdentityReference.Value -and ([int]$r.FileSystemRights -band 0x500D0156)){exit 1}}};exit 0";
+function releaseRoot() {
+  finishSwitch(); try { fs.lstatSync(path.join(slot, "dist")); return slot; } catch (error) { if (error.errno !== -4094) return slot; }
+  if (!informational && ["update", "--update"].includes(positionals[0]) && positionals[1] !== "status") { console.error("Windows could not open the link needed for this update. Your current installation is still in place. If you’re using SSH, retry the update in PowerShell directly on the Windows PC."); process.exit(1); }
+  const releases = path.join(prefix, "releases"), root = linked(fs.readlinkSync(slot)), paths = [prefix, releases, path.dirname(root), root, path.join(root, "dist")];
+  if (!/^\w[\w.-]*[\\/]openclaw$/.test(path.relative(releases, root)) || !paths.every((dir) => fs.lstatSync(dir, { throwIfNoEntry: false })?.isDirectory())) return null;
+  const shell = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return spawnSync(shell, ["-NoProfile", "-NonInteractive", "-Command", "$paths=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + Buffer.from(paths.join("|")).toString("base64") + "'));" + privatePaths], { stdio: "ignore", windowsHide: true, timeout: 15000 }).status === 0 ? root : null;
+}
 const failedAttempts = new Map();
 function attemptKey(trial, n) {
   return JSON.stringify([trial.runId, trial.target, trial.buildId, n]);
@@ -139,12 +146,14 @@ function startRule(trial) {
   return trial;
 }
 
-if (!gatewayRun) {
-  finishSwitch();
-  process.argv[1] = path.join(slot, "dist", "entry.js");
+const selectedRoot = releaseRoot();
+if (!gatewayRun || !selectedRoot) {
+  process.argv[1] = path.join(selectedRoot ?? slot, "dist", "entry.js");
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
+  if (path.isAbsolute(process.argv0)) process.execPath = process.argv0;
+  const self = fileURLToPath(import.meta.url), loaded = fs.readFileSync(self, "utf8"); // A committed release rewrites it; start() reloads.
   let child;
   let stopping = false;
   let killTimer;
@@ -152,8 +161,8 @@ if (!gatewayRun) {
   let restartTimer;
   let crashRestarts = 0;
   let consoleBound = false;
-  // Monotonic marks: wall clocks can jump between the old child's exit and the new one's ready.
-  let childExitedAt;
+  // Monotonic marks; a reload restores the exit relative to its own time origin: wall clocks can jump between the old child's exit and the new one's ready.
+  let childExitedAt = exitedAgo === undefined ? undefined : -Number(exitedAgo);
   let trialStoppedAt;
   function forceKill() {
     if (!child?.pid) return;
@@ -176,7 +185,7 @@ if (!gatewayRun) {
     if (child) stopChild(${GATEWAY_SERVICE_STOP_TIMEOUT_MS});
     else process.exit(0);
   }
-  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, shutdown);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP", "SIGQUIT"]) process.on(signal, shutdown);
 
   // Another Gateway can share this launcher. Only one that explicitly selects another config
   // and state directory leaves the trial alone; defaults or a failed resolution keep it shared.
@@ -192,6 +201,8 @@ if (!gatewayRun) {
   }
 
   async function start() {
+    try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
+    catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
     finishSwitch();
     // Loaded lazily: only a Gateway run needs the embedded resolver.
     selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
@@ -223,10 +234,7 @@ if (!gatewayRun) {
     // A child that did not start this trial cannot settle it via later IPC or exit.
     function readChildTrial() {
       const current = readOwnTrial();
-      if (current?.phase === "trial" && (trial?.phase !== "trial" || current.target !== trial.target)) {
-        return null;
-      }
-      return current;
+      return current?.phase === "trial" && (trial?.phase !== "trial" || current.target !== trial.target) ? null : current;
     }
     const startedAt = Date.now();
     let deadline = trial?.phase === "trial" ? trial.createdAt + budget : 0;
@@ -234,11 +242,12 @@ if (!gatewayRun) {
     let budgetExpired = false;
     let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
-    child = fork(path.join(slot, "dist", "index.js"), childArgs, {
+    child = fork(path.join(releaseRoot() ?? slot, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
     });
+    [args, childArgs] = [unreset(args), unreset(childArgs)];
     let attempt;
     if (trial?.phase === "trial") {
       try {
@@ -343,20 +352,17 @@ const unsignedLauncherDigests = new Set([
   "d83342e437d373eb3aca49c6f36db8b8d9351983c31397d0db6632f70d65c2cd", // 2026.12.1
   "154b78d4b8f5d279b2d18d6bbd57a0e40b34cec48e6d0332ec78433d708ed6b7", // 2026.12.6-beta.2
   "20a167a5e1308dccbc32fc53f832f784059a7a4ff9f37572d2f351f529a82530", // 2026.12.9 to 12.12-beta.2
-  "af8dfa4a49f9999ff7276097c248969db10110e5f6bd1763a657a623e1df409f", // 2026.12.12 and 2026.12.13
+  "af8dfa4a49f9999ff7276097c248969db10110e5f6bd1763a657a623e1df409f", // 2026.12.12
   "125bd8313876215a5ca0d6a328cfd80b28e1d918aec912c87d59c9cbf73feb42", // 2026.12.15-beta.1
 ]);
-
-function resolveLauncherPath(prefix: string): string {
-  return path.resolve(prefix, "openclaw-launcher.mjs");
-}
 
 export async function isManagedReleaseLauncher(
   entry: string,
   env: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const { hasReleaseUpdateOwner, resolvePrefix } = await import("./store.js");
-  if (entry !== resolveLauncherPath(resolvePrefix(env)) || !(await hasReleaseUpdateOwner(env))) {
+  const launcher = path.resolve(resolvePrefix(env), "openclaw-launcher.mjs");
+  if (entry !== launcher || !(await hasReleaseUpdateOwner(env))) {
     return false;
   }
   const { readRegularFile } = await import("@openclaw/fs-safe/advanced");
@@ -373,7 +379,7 @@ export async function isManagedReleaseLauncher(
 }
 
 export async function writeLauncher(prefix: string): Promise<string> {
-  const launcher = resolveLauncherPath(prefix);
+  const launcher = path.resolve(prefix, "openclaw-launcher.mjs");
   const current = await fs.readFile(launcher, "utf8").catch(ignoreMissingPath);
   const format = current?.match(/^\/\/ OpenClaw launcher format: (\d+)$/m);
   if (current !== LAUNCHER_SOURCE && (!format || Number(format[1]) <= LAUNCHER_FORMAT)) {

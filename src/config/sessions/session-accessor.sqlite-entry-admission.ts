@@ -2,7 +2,6 @@ import path from "node:path";
 import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
 import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
-import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
@@ -36,12 +35,6 @@ export type { SessionAdmissionDatabaseClaim } from "./session-admission-claim.ty
 
 type SessionAdmissionEntryIdentity = SessionAdmissionTransition["current"];
 
-export type SessionAdmissionWorker = Readonly<{
-  databaseOptions: OpenClawAgentDatabaseOptions;
-  execution: OpenClawAgentDatabaseExecution;
-}>;
-
-/** Admission retains the exact owner that supplied its row across asynchronous policy work. */
 export async function loadSessionEntryForAdmission(
   input: SessionAccessScope,
   preparation: {
@@ -49,12 +42,7 @@ export async function loadSessionEntryForAdmission(
     assertCurrent?: () => void;
     onRegistryChange?: AgentDatabaseRequestExecutionSource["onRegistryChange"];
   } = {},
-): Promise<{
-  entry: SessionEntry | undefined;
-  databaseClaim: SessionAdmissionDatabaseClaim;
-  /** Borrowed from the returned claim; releasing the claim retires this execution. */
-  worker?: SessionAdmissionWorker;
-}> {
+): Promise<{ entry: SessionEntry | undefined; databaseClaim: SessionAdmissionDatabaseClaim }> {
   const assertCurrent = () => {
     preparation.signal?.throwIfAborted();
     preparation.assertCurrent?.();
@@ -65,7 +53,6 @@ export async function loadSessionEntryForAdmission(
     authorize: assertCurrent,
   });
   if (captured) {
-    // Admission selects a namespace, but does not create a session entry.
     const owner = captured.owner ?? memorySessionActorOwners.get(captured);
     const sessionKey = resolveSqliteSessionKey(input.sessionKey, captured.agentId);
     const env = cloneEnvWithPlatformSemantics(input.env ?? process.env);
@@ -150,7 +137,6 @@ export async function loadSessionEntryForAdmission(
         return await runOpenClawAgentWorkerWrite(
           options,
           async () => {
-            // Discovery retains the file while queued; an earlier cancelled open may retire its executor.
             const execution = await captureOpenClawAgentDatabaseExecutionAsync(options, {
               ...toAgentExecutionConstraints(observed),
               requestedPath: target.sourcePath,
@@ -310,11 +296,7 @@ export async function loadSessionEntryForAdmission(
               };
               claim = createClaim(execution, entry);
               transferred = true;
-              return {
-                entry,
-                databaseClaim: claim,
-                worker: { databaseOptions: { ...options, path: execution.path }, execution },
-              };
+              return { entry, databaseClaim: claim };
             } finally {
               if (!transferred) {
                 await execution.release();

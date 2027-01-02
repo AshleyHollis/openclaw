@@ -40,6 +40,7 @@ import {
   resolvePodmanSandboxConfigHash,
   resolvePodmanSandboxContainerPrefix,
   resolvePodmanSandboxRuntimeInfo,
+  resolvePodmanUnsyncedRootArgs,
 } from "./podman-runtime.js";
 import {
   completeSandboxRegistryReservation,
@@ -50,6 +51,7 @@ import {
 import { resolveDockerEnvPolicyEpoch } from "./sanitize-env-vars.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 import type { SandboxConfig } from "./types.js";
+import { validateSandboxBindsBeforeRestart } from "./validate-sandbox-security.js";
 import { SANDBOX_MOUNT_FORMAT_VERSION } from "./workspace-mounts.js";
 
 export { allocateSandboxContainer, buildSandboxCreateArgs } from "./container-allocation.js";
@@ -138,8 +140,6 @@ export async function ensureSandboxContainer<T>(
       : params.cfg.docker.containerPrefix;
   const containerName = buildSandboxContainerName(prefix, slug);
 
-  // Independent agent runs can converge on one container resource. Serialize the
-  // full lifecycle so followers re-read state after create, start, or replace.
   return await withSandboxContainerLifecycle(
     containerName,
     params.cfg.scope === "shared" ? undefined : params.operatorAuthority,
@@ -217,8 +217,6 @@ async function ensureSandboxContainerLifecycle<T>(
       if (recordedState.exists) {
         throw error;
       }
-      // A removed or replaced Podman target can leave registry metadata behind.
-      // Drop it only after the recorded target no longer exposes the runtime.
       phases.mark("attempt.setup.sandbox.backend.stale_registry_remove");
       await removeRegistryEntry(containerName, {}, stateGuard);
       existingRegistryEntry = null;
@@ -257,6 +255,16 @@ async function ensureSandboxContainerLifecycle<T>(
           dockerTmpfsSource: params.cfg.dockerTmpfsSource,
         })
       : genericConfigHash;
+  const start = async (rootIsReadOnly: boolean) => {
+    const unsyncedRootArgs = rootIsReadOnly
+      ? await resolvePodmanUnsyncedRootArgs(podmanRuntimeInfo)
+      : [];
+    return execContainer(
+      { ...engine, globalArgs: [...(engine.globalArgs ?? []), ...unsyncedRootArgs] },
+      ["start", containerId],
+      { assertCurrent: params.assertCurrent },
+    );
+  };
   const now = Date.now();
   const needsSetupReservation =
     Boolean(params.cfg.docker.setupCommand?.trim()) ||
@@ -316,8 +324,6 @@ async function ensureSandboxContainerLifecycle<T>(
           typeof lastUsedAtMs === "number" &&
           lastUsedAtMs < performance.timeOrigin
         ) {
-          // A deploy can add protected overlays before the first resumed turn.
-          // The existing replacement path retains host-backed workspace bytes.
           isHot = false;
         }
         params.assertCurrent?.();
@@ -374,16 +380,12 @@ async function ensureSandboxContainerLifecycle<T>(
       ...(podmanRuntimeInfo ? { podmanTarget: podmanRuntimeInfo.target } : {}),
       configHash,
       mountPlan,
-      // Configured mounts belong to this immutable generation. Replacement must inspect anew.
       mounts: hasContainer && state.exists ? state.mounts : undefined,
       currentConfig,
     };
-    // Backend inspection must finish before releasing the allocation's cleanup boundary.
     return prepare ? await prepare(allocation) : allocation;
   };
   if (!hasContainer) {
-    // Preserve managed mount custody and unfinished one-time setup before any
-    // provider allocation, including a crash or revocation before publication.
     if (params.workspaceSource === "managed-worktree" || needsSetupReservation) {
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.registry_reserve");
@@ -416,7 +418,7 @@ async function ensureSandboxContainerLifecycle<T>(
       }
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(params.cfg.docker.readOnlyRoot);
       const setupCommand = params.cfg.docker.setupCommand;
       if (setupCommand?.trim()) {
         params.assertCurrent?.();
@@ -441,8 +443,6 @@ async function ensureSandboxContainerLifecycle<T>(
         throw creationError;
       }
       if (params.operatorAuthority?.signal?.aborted) {
-        // Revocation stops a proven-private generation without deleting its
-        // writable layer. Shared/unknown environments remain running.
         if (params.workspaceSource !== "managed-worktree" && !needsSetupReservation) {
           phases.mark("attempt.setup.sandbox.backend.cancelled_registry_publish");
           await updateRegistry(readyEntry, stateGuard);
@@ -474,8 +474,12 @@ async function ensureSandboxContainerLifecycle<T>(
     }
     params.assertCurrent?.();
     if (!running) {
+      validateSandboxBindsBeforeRestart(containerName, {
+        ...params.cfg.docker,
+        allowedSourceRoots: [params.workspaceDir, params.agentWorkspaceDir],
+      });
       phases.mark("attempt.setup.sandbox.backend.container_start");
-      await execContainer(engine, ["start", containerId], { assertCurrent: params.assertCurrent });
+      await start(readOnlyRoot);
     }
   }
   phases.mark("attempt.setup.sandbox.backend.registry_publish");

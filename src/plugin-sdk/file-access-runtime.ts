@@ -1,7 +1,6 @@
 import { removePathWithinRoot as removePathWithinRootCore } from "../infra/fs-safe-remove.js";
 import { statRegularFileSync as inspectRegularFileSync } from "../infra/fs-safe.js";
 
-/** Return whether a path resolves to a regular file, treating filesystem errors as missing. */
 export function fileExists(filePath: string): boolean {
   try {
     return !inspectRegularFileSync(filePath).missing;
@@ -36,16 +35,11 @@ export { inspectPathPermissions } from "@openclaw/fs-safe/permissions";
 export { writeFileWindowFully } from "../infra/file-descriptor.js";
 export { describeRootFileOpenFailure, openRootFile } from "../infra/boundary-file-read.js";
 export {
-  readDurableFilesystemIdentity,
-  type DurableFilesystemIdentity,
-} from "../infra/filesystem-identity.js";
-export {
   ensureDurableDirectory,
   sha256File,
   syncDirectory,
   type DirectorySyncOutcome,
 } from "../infra/directory-durability.js";
-// Keep updater controls outside this facade's existing contract.
 export const removePathWithinRoot: (params: {
   rootDir: string;
   relativePath: string;

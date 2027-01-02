@@ -38,6 +38,7 @@ import {
   type WorkerWorkspaceApplyResult,
 } from "./workspace-reconcile.js";
 import {
+  readWorkspaceResultRefObjects,
   requireWorkspaceResultGit as requireGit,
   updateWorkspaceResultRefs,
   withWorkspaceResultRefMutation,
@@ -55,6 +56,7 @@ import {
   WORKER_RESULT_CANDIDATE_REF_PREFIX,
   WORKER_RESULT_CLEANUP_REF_PREFIX,
   WORKER_RESULT_REF_PREFIX,
+  WORKER_RESULT_REPLACED_REF_PREFIX,
 } from "./workspace-result-inventory.js";
 export { adoptStagedWorkerWorkspaceHistory } from "./workspace-result-history.js";
 
@@ -66,7 +68,6 @@ export function workerWorkspaceTransferPaths(
   base: WorkerWorkspaceManifest,
   signal?: AbortSignal,
 ): string[] {
-  // Recovery also transfers previously admitted bytes; new results are capped at staging.
   signal?.throwIfAborted();
   return parseChangedWorkspaceResult(base, current, false).entries.map((entry) => entry.path);
 }
@@ -203,7 +204,6 @@ async function stageWorkerWorkspaceResult(
   try {
     const inputPath = path.join(temporary, "fast-import");
     await importWorkerWorkspaceHistory({ ...params, root });
-    // Preparation owns only a private input file, never the accepted refs.
     params.assertCurrent?.();
     const paths = await prepareWorkspaceStageInput({ ...params, inputPath }, params);
     await using input = await openCommandStdinFile(inputPath);
@@ -282,7 +282,6 @@ export async function withStagedWorkerWorkspaceResult<T>(
   );
 }
 
-/** Reconciliation and restaging explicitly request their complete source facts. */
 export async function withStagedWorkerWorkspaceManifest<T>(
   params: StagedWorkspaceSource & {
     reconciliation?: { baseManifestRef: string; alreadyAccepted?: boolean };
@@ -348,9 +347,6 @@ export async function applyStagedWorkerWorkspaceResult(params: {
       },
       async (staged) => {
         if (params.alreadyAccepted || staged.baseManifestRef !== params.expectedBaseManifestRef) {
-          // An acceptance marker proves the mutations already ran even when omitted
-          // local nodes left the manifest ref unchanged. Inspect conflicts; never replay.
-          // A base advance proves the same commit-before-acceptance crash window.
           const accepted = await inspectAcceptedWorkerWorkspace({
             root,
             expectedManifestRef: params.expectedBaseManifestRef,
@@ -363,8 +359,6 @@ export async function applyStagedWorkerWorkspaceResult(params: {
             throw new Error("Cloud workspace staged result does not match the placement base");
           }
           params.assertCurrent?.();
-          // This snapshot can omit host paths published after the worker's baseline.
-          // Settlement must preserve the accepted digest for the next worker result.
           return {
             ...accepted,
             changed: staged.changed,
@@ -409,7 +403,6 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
   let appliedWorkspaceResult: WorkerWorkspaceApplyResult | undefined;
   const root = await fs.realpath(params.request.localPath);
   const unchanged = params.unchanged;
-  // Exact matches have no result bytes; their durable acceptance still owns completion.
   const commit = unchanged
     ? undefined
     : await stageWorkerWorkspaceResult({
@@ -456,7 +449,6 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
       [{ ref: stagedResult.ref, objectId: commit }, { ref: candidateRef }],
       params.request.assertCurrent,
     );
-    // Preserve the canonical ref on a SQLite failure so recovery can discover it.
     params.request.assertCurrent?.();
     await stagedResult.record(stagedResult.ref);
     params.request.assertCurrent?.();
@@ -476,8 +468,6 @@ async function prepareRequestedWorkerWorkspaceResult(params: {
     discardPreparedStagedResult: async () => {
       if (!unchanged) {
         if (appliedWorkspaceResult) {
-          // An applied journal forbids rollback. Keep its result discoverable for
-          // recovery to inspect and accept before releasing the interrupted claim.
           await publishStagedResult();
           return;
         }
@@ -522,8 +512,6 @@ export async function moveStagedWorkerWorkspaceResultToCleanup(params: {
   const stagedResultRef = requireWorkerResultRef(params.stagedResultRef);
   const cleanupRef = cleanupWorkerWorkspaceResultRef(stagedResultRef);
   const commit = await requireGit(root, ["rev-parse", `${stagedResultRef}^{commit}`]);
-  // Complete the ref move before removing the SQLite fence, keeping an
-  // inspectable result on either side of a crash.
   await updateWorkspaceResultRefs(
     root,
     [
@@ -559,6 +547,52 @@ export async function restoreStagedWorkerWorkspaceResultFromCleanup(params: {
   );
 }
 
+export async function markWorkerWorkspaceResultReplaced(params: {
+  root: string;
+  stagedResultRef: string;
+  assertCurrent?: SessionSourceAssertion;
+}): Promise<void> {
+  const root = await fs.realpath(params.root);
+  const ref = requireWorkerResultRef(params.stagedResultRef);
+  const id = ref.slice(WORKER_RESULT_REF_PREFIX.length + 1);
+  await updateWorkspaceResultRefs(
+    root,
+    async () => {
+      const objectId = (await readWorkspaceResultRefObjects(root, [ref])).get(ref);
+      return objectId
+        ? [{ ref: `${WORKER_RESULT_REPLACED_REF_PREFIX}/${Date.now()}/${id}`, objectId }]
+        : [];
+    },
+    params.assertCurrent,
+  );
+}
+
+export async function deleteExpiredReplacedWorkspaceResults(params: {
+  root: string;
+  expiresBefore: number;
+  assertCurrent?: SessionSourceAssertion;
+}): Promise<void> {
+  const root = await fs.realpath(params.root);
+  const output = await requireGit(root, [
+    "for-each-ref",
+    "--format=%(refname)",
+    `${WORKER_RESULT_REPLACED_REF_PREFIX}/`,
+  ]);
+  const expired = output.split("\n").flatMap((marker) => {
+    const [replacedAt, id] = marker.slice(WORKER_RESULT_REPLACED_REF_PREFIX.length + 1).split("/");
+    return id && Number(replacedAt) < params.expiresBefore
+      ? [marker, workerWorkspaceResultRef(id)]
+      : [];
+  });
+  if (expired.length > 0) {
+    await updateWorkspaceResultRefs(
+      root,
+      [...new Set(expired)].map((ref) => ({ ref })),
+      params.assertCurrent,
+    );
+  }
+}
+
 export async function deleteWorkerWorkspaceResultCleanupRefs(params: {
   root: string;
   retainedRefs?: () => ReadonlySet<string> | Promise<ReadonlySet<string>>;
@@ -572,8 +606,6 @@ export async function deleteWorkerWorkspaceResultCleanupRefs(params: {
   const cleanupRefs = output.split("\n").filter(Boolean);
   if (cleanupRefs.length > 0) {
     await updateWorkspaceResultRefs(root, async () => {
-      // Read fences after inventory and the shared ref queue wait. Later
-      // claims cannot appear in these immutable claim refs.
       const retainedRefs = await params.retainedRefs?.();
       return cleanupRefs
         .map(requireWorkerResultStorageRef)

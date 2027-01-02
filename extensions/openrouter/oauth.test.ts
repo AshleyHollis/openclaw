@@ -7,7 +7,7 @@ import * as oauthRuntime from "openclaw/plugin-sdk/provider-oauth-runtime";
 import * as ssrf from "openclaw/plugin-sdk/ssrf-runtime";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createOpenRouterOAuthAuthMethod } from "./oauth.js";
+import { createOpenRouterFreeAuthMethod, createOpenRouterOAuthAuthMethod } from "./oauth.js";
 
 const REDIRECT = "http://localhost:3000/openrouter-oauth/callback";
 const AUTH = "https://openrouter.ai/auth";
@@ -211,7 +211,6 @@ it("bounds plain-text OAuth error bodies without response.text()", async () => {
 
 it("exchanges the local callback code and keeps listening after a refusal", async () => {
   const { run, openUrl, text, progress } = local(async (params) => {
-    // Core keeps the listener open after a refusal and reports it as progress.
     params.onProgress?.(DENIED, "consent_denied");
     return { code: "AUTHCODE", state: "state-1" };
   });
@@ -243,4 +242,15 @@ it("completes local sign-in from paste when the loopback receives no request", a
   expect(text).toHaveBeenCalledOnce();
   expect(openUrl).toHaveBeenCalledOnce();
   expect(requestBody().code).toBe("AUTHCODE");
+});
+
+it("starts free on the router that picks a serving free model", async () => {
+  fetchImpl.mockResolvedValueOnce(Response.json({ key: "fixture-key" }));
+  const method = createOpenRouterFreeAuthMethod();
+  const result = await method.run(context().ctx);
+  expect(result.defaultModel).toBe("openrouter/free");
+  // A later setup checks the saved account with this model.
+  expect(method.starterModel).toBe("openrouter/free");
+  expect(result.configPatch?.agents?.defaults?.model).toEqual({ primary: "openrouter/free" });
+  expect(result.profiles).toMatchObject([{ credential: { key: "fixture-key" } }]);
 });

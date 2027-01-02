@@ -1,10 +1,10 @@
 import type { AgentMessage } from "openclaw/plugin-sdk/agent-core";
 import { isSilentReplyText } from "openclaw/plugin-sdk/reply-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { CodexAppServerClient } from "./client.js";
 import { isCodexDurableCustomMessage } from "./context-engine-projection.js";
 import { readMirrorIdentity } from "./upstream-prompt-provenance.js";
 
-/** Native continuity reported to authorized prompt hooks, decided by the thread binding owner. */
 export function resolveCodexPromptContinuity(params: {
   initialNativeThreadId?: string;
   nativeThreadAction?: "started" | "resumed" | "forked";
@@ -15,13 +15,11 @@ export function resolveCodexPromptContinuity(params: {
     ? params.nativeThreadAction !== "started"
     : Boolean(params.currentNativeThreadId);
   return {
-    // A started thread replaced the binding this attempt began with: rotation or failed resume.
     state: resumed ? "resumed" : params.initialNativeThreadId ? "invalidated" : "fresh",
     history: params.historyIncluded ? "included" : "none",
   } as const;
 }
 
-/** A fresh thread may only have an answer left in the bounded window; tools alone are not continuity. */
 export function hasCodexContinuity(messages: readonly AgentMessage[], freshThread: boolean) {
   return messages.some(
     (message) =>
@@ -35,10 +33,8 @@ export function hasCodexContinuity(messages: readonly AgentMessage[], freshThrea
   );
 }
 
-/** Compact silent notifications, not their results: a later report may still need every value. */
 export function selectFreshHistory(messages: readonly AgentMessage[]): AgentMessage[] {
   const history: AgentMessage[] = [];
-  // Projection retains a bounded suffix. A duplicate must point forward to a retained copy.
   const outputs = new Map<string, number>();
   for (let index = messages.length - 1; index >= 0; index--) {
     const reply = messages[index]!;
@@ -104,7 +100,6 @@ function compactSilentExecSuccess(
   };
 }
 
-/** Visible local conversation a resumed native thread has not seen yet. */
 export function selectCodexStaleBindingDelta(
   messages: readonly AgentMessage[],
   binding: { threadId: string; historyCoveredThrough?: string },
@@ -140,8 +135,6 @@ export function selectCodexStaleBindingDelta(
         typeof message.idempotencyKey === "string" &&
         message.idempotencyKey.startsWith(nativeThreadPrefix)
       ) &&
-      // Origin alone does not imply coverage: temporary threads and host-admitted
-      // user rows belong in the unseen delta. Unqualified rows rely on the cutoff.
       !mirrorIdentity?.startsWith(nativeThreadPrefix) &&
       Number.isFinite(timestamp) &&
       timestamp > (Number.isFinite(cutoff) ? cutoff : 0);
@@ -154,4 +147,30 @@ export function selectCodexStaleBindingDelta(
     }
     return missed;
   });
+}
+
+export function codexUserMessageId(message?: AgentMessage) {
+  const key = message?.role === "user" && Reflect.get(message, "idempotencyKey");
+  return key ? JSON.stringify(key) : undefined;
+}
+
+export async function omitCodexAcceptedMessages(
+  messages: AgentMessage[],
+  threadId: string,
+  options: { timeoutMs: number; signal?: AbortSignal },
+  client?: Pick<CodexAppServerClient, "request">,
+) {
+  if (!client || !messages.some(codexUserMessageId)) {
+    return messages;
+  }
+  const list = async (itemsView: "summary" | "full", limit: number) => {
+    const query = { threadId, sortDirection: "desc", itemsView, limit } as const;
+    const page = await client.request("thread/turns/list", query, options).catch(() => undefined);
+    return page?.data.flatMap((turn) => turn.items) ?? [];
+  };
+  const items = (await Promise.all([list("summary", 100), list("full", 5)])).flat();
+  const accepted = new Set<string | undefined>(
+    items.flatMap(({ clientId }) => String(clientId).split("\n")),
+  );
+  return messages.filter((message) => !accepted.has(codexUserMessageId(message)));
 }

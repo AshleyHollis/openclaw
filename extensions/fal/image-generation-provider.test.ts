@@ -1,6 +1,7 @@
 import type { ImageGenerationRequest } from "openclaw/plugin-sdk/image-generation";
 import { generateImage } from "openclaw/plugin-sdk/image-generation-runtime";
 import * as providerAuth from "openclaw/plugin-sdk/provider-auth-runtime";
+import { encodePngRgba } from "openclaw/plugin-sdk/test-media-generation";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 
@@ -139,29 +140,33 @@ describe("fal image-generation provider", () => {
   it.each([
     {
       model: "krea/v2/medium/text-to-image",
+      outputFormat: "jpeg",
       requested: "21:9",
       applied: "2.35:1",
       mode: "generate",
     },
     {
       model: "krea/v2/large/text-to-image",
+      outputFormat: "png",
       requested: "21:9",
       applied: "2.35:1",
       mode: "style",
     },
     {
       model: "fal-ai/nano-banana-2",
+      outputFormat: "jpeg",
       requested: "2.35:1",
       applied: "21:9",
       mode: "generate",
     },
     {
       model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
       requested: "2.35:1",
       applied: "21:9",
       mode: "edit",
     },
-  ])("normalizes unsupported $model geometry before provider submission", async (testCase) => {
+  ] as const)("applies only supported geometry and output options for $model", async (testCase) => {
     const image = sourceImage("reference");
     const inputImages = testCase.mode === "generate" ? undefined : [image];
     fetchWithSsrFGuardMock
@@ -179,6 +184,7 @@ describe("fal image-generation provider", () => {
         },
         prompt: "preserve the closest native image shape",
         aspectRatio: testCase.requested,
+        outputFormat: testCase.outputFormat,
         ...(inputImages ? { inputImages } : {}),
       },
       {
@@ -187,6 +193,11 @@ describe("fal image-generation provider", () => {
       },
     );
 
+    const krea = testCase.model.startsWith("krea/");
+    const referenceUrl = `data:image/png;base64,${image.buffer.toString("base64")}`;
+    expect(result.ignoredOverrides).toEqual(
+      krea ? [{ key: "outputFormat", value: testCase.outputFormat }] : [],
+    );
     expect(result.normalization?.aspectRatio).toEqual({
       requested: testCase.requested,
       applied: testCase.applied,
@@ -196,22 +207,14 @@ describe("fal image-generation provider", () => {
       body: {
         prompt: "preserve the closest native image shape",
         aspect_ratio: testCase.applied,
+        ...(krea
+          ? { creativity: "medium" }
+          : { num_images: 1, output_format: testCase.outputFormat }),
         ...(testCase.mode === "style"
-          ? {
-              creativity: "medium",
-              image_style_references: [
-                { image_url: `data:image/png;base64,${image.buffer.toString("base64")}` },
-              ],
-            }
+          ? { image_style_references: [{ image_url: referenceUrl }] }
           : testCase.mode === "edit"
-            ? {
-                num_images: 1,
-                output_format: "png",
-                image_urls: [`data:image/png;base64,${image.buffer.toString("base64")}`],
-              }
-            : testCase.model.startsWith("krea/")
-              ? { creativity: "medium" }
-              : { num_images: 1, output_format: "png" }),
+            ? { image_urls: [referenceUrl] }
+            : {}),
       },
     });
   });
@@ -331,6 +334,37 @@ describe("fal image-generation provider", () => {
     );
     expect(release).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [undefined, "image/png", "ffd8ffe0", "image/jpeg", "jpg"],
+    [
+      "application/octet-stream; charset=binary",
+      undefined,
+      "524946460400000057454250",
+      "image/webp",
+      "webp",
+    ],
+    ["binary/octet-stream", "IMAGE/JPEG; charset=binary", "0102", "image/jpeg", "jpg"],
+    [undefined, "text/html", "0102", "image/png", "png"],
+    ["image/png", "image/webp", "ffd8ffe0", "image/png", "png"],
+  ] as const)(
+    "names a fal image using the download %s and hint %s",
+    async (header, hint, bytes, mimeType, extension) => {
+      const buffer = Buffer.from(bytes, "hex");
+      const release = vi.fn(async () => {});
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(
+          releasedJson({ images: [{ url: "https://v3.fal.media/out", content_type: hint }] }),
+        )
+        .mockResolvedValueOnce({
+          response: new Response(buffer, { headers: header ? { "content-type": header } : {} }),
+          release,
+        });
+      const result = await provider.generateImage({ ...defaultRequest, outputFormat: "png" });
+      expect(result.images).toEqual([{ buffer, mimeType, fileName: `image-1.${extension}` }]);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("keeps the image/png fallback for downloads without a content type", async () => {
     const buffer = Buffer.from("png-data");
@@ -466,25 +500,62 @@ describe("fal image-generation provider", () => {
     },
   );
 
-  it("routes 10 GPT Image 2 references through /edit with image_urls", async () => {
-    const inputImages = Array.from({ length: 10 }, (_, index) =>
-      sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
-    );
-    await expectImageRequest(
-      {
-        model: "openai/gpt-image-2",
-        aspectRatio: "16:9",
-        inputImages,
-      },
-      "https://fal.run/openai/gpt-image-2/edit",
-      {
-        image_size: "landscape_16_9",
-        image_urls: inputImages.map(
-          (image) => `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
-        ),
-      },
-    );
-  });
+  it.each([
+    ["openai/gpt-image-2", "16:9", undefined, undefined, "landscape_16_9"],
+    ["openai/gpt-image-2", "16:9", "1K", undefined, { width: 1088, height: 608 }],
+    ["openai/gpt-image-2", "16:9", "2K", "1K", { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2/edit", "16:9", "2K", undefined, { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2", "16:9", undefined, "2K", { width: 2048, height: 1152 }],
+    ["openai/gpt-image-2", undefined, undefined, "2K", { width: 2048, height: 2048 }],
+    ["openai/gpt-image-2", "auto", undefined, "2K", { width: 2048, height: 2048 }],
+    ["openai/gpt-image-2", "16:9", "4K", undefined, { width: 3840, height: 2160 }],
+    ["openai/gpt-image-2", "3:2", "2K", undefined, { width: 2048, height: 1360 }],
+    ["openai/gpt-image-2", "1:1", "4K", undefined, { width: 2880, height: 2880 }],
+    ["openai/gpt-image-2", "1:3", "2K", undefined, { width: 256, height: 1024 }],
+    ["openai/gpt-image-2", "4:1", "2K", undefined, { width: 1024, height: 256 }],
+    ["openai/gpt-image-2", "1:4", "2K", undefined, { width: 256, height: 1024 }],
+    ["openai/gpt-image-2", "8:1", "2K", undefined, { width: 1024, height: 128 }],
+    ["openai/gpt-image-2", "1:8", "2K", undefined, { width: 128, height: 1024 }],
+  ] as const)(
+    "routes 10 %s references with ratio %s, resolution %s, and inferred resolution %s",
+    async (model, aspectRatio, resolution, inferredResolution, imageSize) => {
+      const inputImages = Array.from({ length: 10 }, (_, index) =>
+        sourceImage(`ref-${index}`, index % 2 ? "image/jpeg" : "image/png"),
+      );
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(releasedJson({ images: [{ url: "https://v3.fal.media/out.png" }] }))
+        .mockResolvedValueOnce(
+          releasedImage(Buffer.from(encodePngRgba(Buffer.alloc(4 * 4 * 4, 255), 4, 4))),
+        );
+      const result = await generateImage(
+        {
+          cfg: {},
+          modelOverride: `fal/${model}`,
+          prompt: defaultRequest.prompt,
+          aspectRatio,
+          resolution,
+          inferredResolution,
+          inputImages,
+        },
+        { getProvider: () => provider, listProviders: () => [provider] },
+      );
+      expect(result.appliedResolution).toBe(
+        typeof imageSize === "string" ? undefined : (resolution ?? inferredResolution),
+      );
+      expectFalJsonPost({
+        url: "https://fal.run/openai/gpt-image-2/edit",
+        body: {
+          prompt: defaultRequest.prompt,
+          num_images: 1,
+          output_format: "png",
+          image_size: imageSize,
+          image_urls: inputImages.map(
+            (image) => `data:${image.mimeType};base64,${image.buffer.toString("base64")}`,
+          ),
+        },
+      });
+    },
+  );
 
   it("routes Nano Banana 2 text generation with native resolution", async () => {
     await expectImageRequest(
@@ -784,11 +855,6 @@ describe("fal image-generation provider", () => {
       name: "multi-image for Flux edit",
       request: { inputImages: [sourceImage("one"), sourceImage("two")] },
       error: "at most one reference image",
-    },
-    {
-      name: "aspect ratio for Flux edit",
-      request: { aspectRatio: "16:9", inputImages: [sourceImage("one")] },
-      error: "does not support size, aspectRatio, or resolution overrides",
     },
     {
       name: "fal-ai/nano-banana edits above its reference limit",

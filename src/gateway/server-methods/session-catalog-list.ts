@@ -5,8 +5,6 @@ import {
   type SessionCatalog,
   validateSessionsCatalogListParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveDefaultModelForAgent } from "../../agents/model-selection-config.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareShellPathFromLoginShell } from "../../infra/shell-env.js";
 import { getGatewayRestartDrainSignal } from "../../process/gateway-work-admission.js";
 import { resolveSessionCatalogProfileRelation } from "../session-catalog-identity.js";
@@ -38,7 +36,11 @@ import {
   listSessionCatalogProvider,
   resolveProviderCreateTarget,
 } from "./session-catalog-provider-access.js";
-import { catalogError, catalogResult } from "./session-catalog-result.js";
+import {
+  catalogError,
+  catalogResult,
+  respondMissingSessionCatalog,
+} from "./session-catalog-result.js";
 import {
   filterSessionCatalogHost,
   resolveSessionCatalogVisibility,
@@ -48,24 +50,6 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 const SESSION_CATALOG_SEARCH_MAX_UTF16_UNITS = 500;
 
 type CatalogListResult = { catalogs: SessionCatalog[] };
-
-function catalogCreateDisplayModel(
-  provider: Parameters<typeof resolveProviderCreateTarget>[0],
-  agentId: string,
-  cfg: OpenClawConfig,
-): string | undefined {
-  const resolved = resolveProviderCreateTarget(provider, agentId, cfg);
-  if (!resolved.ok) {
-    return undefined;
-  }
-  if (resolved.target.model) {
-    return resolved.target.model;
-  }
-  // Keep the current wire format for clients. The displayed default never
-  // becomes a persisted selection when the provider did not pin a model.
-  const inherited = resolveDefaultModelForAgent({ cfg, agentId });
-  return inherited ? [inherited.provider, inherited.model].join("/") : undefined;
-}
 
 export const listSessionCatalogHandler = defineValidatedGatewayHandler(
   "sessions.catalog.list",
@@ -85,11 +69,12 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       ? catalogRegistrations.providers.find((candidate) => candidate.id === request.catalogId)
       : undefined;
     if (request.catalogId && !requestedProvider) {
-      respondError(
+      respondMissingSessionCatalog({
+        method: "sessions.catalog.list",
+        catalogId: request.catalogId,
         respond,
-        ErrorCodes.INVALID_REQUEST,
-        `unknown session catalog: ${request.catalogId}`,
-      );
+        context,
+      });
       return;
     }
     const selected = requestedProvider ? [requestedProvider] : catalogRegistrations.providers;
@@ -105,7 +90,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       }
       respond(true, {
         catalogs: selected.map((provider) => {
-          const createModel = catalogCreateDisplayModel(
+          const createTarget = resolveProviderCreateTarget(
             provider,
             metadataAgent.agentId,
             metadataConfig,
@@ -115,7 +100,7 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
             catalogRegistrations.shareRoutes.get(provider),
             [],
             undefined,
-            createModel,
+            createTarget.ok ? createTarget.target : undefined,
           );
         }),
       });
@@ -144,7 +129,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
           client?.authenticatedUserProfile?.profileId,
         );
       } catch (error) {
-        // Local catalogs keep their existing client-side filter; only shared queries need this identity.
         relationError =
           error instanceof Error ? error : new Error("Profile selection failed", { cause: error });
       }
@@ -168,8 +152,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       return;
     }
     const allowHomeFallback = allowProcessHomeFallback(context.logGateway);
-    // Shared provider enumeration is not permission. Each synchronous delivery gets current
-    // caller facts and one canonical index, never the provider's pre-await planning snapshot.
     const deliveryEntries = (catalogs: SessionCatalog[]) => {
       const cfg = context.getRuntimeConfig();
       const selection = selectSessionCatalogEntryKeys(
@@ -298,8 +280,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       client,
     );
     const pending = operations.pending.get(listKey);
-    // An in-flight list may finish with its original registry after a hot reload.
-    // Delivery still applies current caller visibility; the next request refreshes registrations.
     const progress =
       pending?.progress ??
       new SessionCatalogListLifetime(
@@ -327,7 +307,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
         finishPlanning?.();
       }
       const instancesByCatalog = new Map<string, SessionCatalogInstances>();
-      // Partial lists can publish a newer host while another provider or projection still waits.
       const publishedHosts: CatalogListEnumeration["publishedHosts"] = allowPartialResults
         ? new Map()
         : undefined;
@@ -335,20 +314,20 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
       const finishProvider = diagnostics?.startWait("provider");
       let catalogList: SessionCatalog[];
       try {
-        // Plugin availability callbacks retain synchronous executable resolution contracts.
         await prepareShellPathFromLoginShell({ env: process.env });
         progress.assertCurrent();
         catalogList = await Promise.all(
           selected.map(async (provider): Promise<SessionCatalog> => {
             const shareRoute = catalogRegistrations.shareRoutes.get(provider);
-            const createModel = catalogCreateDisplayModel(provider, resolvedAgent.agentId, config);
+            const resolution = resolveProviderCreateTarget(provider, resolvedAgent.agentId, config);
+            const createTarget = resolution.ok ? resolution.target : undefined;
             const providerKey = JSON.stringify([listKey, provider.id]);
             const page = await listSessionCatalogWithinBudget(
               operations,
               providerKey,
               progress,
               subscribe,
-              catalogResult(provider, shareRoute, [], undefined, createModel),
+              catalogResult(provider, shareRoute, [], undefined, createTarget),
               async () => {
                 const cached = operations.pages.get(providerKey)?.page;
                 const cachedCatalog = cached && resolvePublishedSessionCatalogs(cached)[0];
@@ -369,9 +348,8 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                     shareRoute,
                     [currentHost],
                     operations.pages.get(providerKey)?.error,
-                    createModel,
+                    createTarget,
                   );
-                  // The final response also reconciles these snapshots if a slow client drops a frame.
                   progress.publish(catalog, providerInstances);
                 };
                 let catalog: SessionCatalog;
@@ -401,14 +379,14 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
                   for (const host of hosts) {
                     requestEntries?.captureHostInstances(host, providerInstances);
                   }
-                  catalog = catalogResult(provider, shareRoute, hosts, undefined, createModel);
+                  catalog = catalogResult(provider, shareRoute, hosts, undefined, createTarget);
                 } catch (error) {
                   catalog = catalogResult(
                     provider,
                     shareRoute,
                     [],
                     catalogError(error),
-                    createModel,
+                    createTarget,
                   );
                 }
                 return {
@@ -429,7 +407,6 @@ export const listSessionCatalogHandler = defineValidatedGatewayHandler(
     };
     const operation = pending?.result ?? enumerate();
     const entry = pending ?? { progress, result: operation };
-    // Coalesce only concurrent requests; each subsequent list sees current provider rows.
     if (!pending) {
       operations.pending.set(listKey, entry);
     }

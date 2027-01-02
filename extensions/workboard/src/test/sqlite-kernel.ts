@@ -7,9 +7,7 @@ import {
   createWorkboardSqliteStores,
   workboardTestDatabaseInput,
 } from "./database-config.js";
-import type { WorkboardSqliteTestStores } from "./sqlite-store.js";
 
-// Native statement counts and error ordering stay with the synchronous worker kernel.
 function asyncKeyedStore<T>(store: {
   register(key: string, value: T): void;
   lookup(key: string): T | undefined;
@@ -24,7 +22,9 @@ function asyncKeyedStore<T>(store: {
   };
 }
 
-export function createKernelStores(dbPath: string): WorkboardSqliteTestStores {
+export function createKernelStores(
+  dbPath: string,
+): Omit<ReturnType<typeof createWorkboardSqliteStores>, "runWithWriteAuthority"> {
   if (workboardTestDatabaseInput()) {
     return createWorkboardSqliteStores({
       dbPath,
@@ -48,12 +48,6 @@ export function createKernelStores(dbPath: string): WorkboardSqliteTestStores {
       listBoardAggregates: async () => kernel.cards.listBoardAggregates(),
       listStatsAggregates: async (boardId) => kernel.cards.listStatsAggregates(boardId),
       hasCards: async (boardId) => kernel.cards.hasCards(boardId),
-    },
-    resultReviews: {
-      get: async (...args) => kernel.resultReviews.get(...args),
-      list: async (...args) => kernel.resultReviews.list(...args),
-      register: async (...args) => kernel.resultReviews.register(...args),
-      resolve: async (...args) => kernel.resultReviews.resolve(...args),
     },
     boards: asyncKeyedStore(kernel.boards),
     sessionsBoard: {

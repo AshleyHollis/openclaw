@@ -1,5 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { beforeEach, expect, it, vi } from "vitest";
 import { pageExecutionDecisionFactsForContextInDatabase } from "../../audit/execution-decision-facts.js";
 import { configureExecutionDecisionWorkSink } from "../../audit/execution-decision-work.js";
 import {
@@ -17,11 +16,8 @@ import {
   createSessionVisibilityRowChecker,
   resolveSessionToolsVisibility,
 } from "../../plugin-sdk/session-visibility.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-  openOpenClawStateDatabase,
-} from "../../state/openclaw-state-db.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../../test-utils/state-database-temp-dirs.js";
 import { withGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import {
   formatSessionToolAccessDenial,
@@ -44,12 +40,7 @@ beforeEach(() => {
   gatewayMocks.callGateway.mockReset();
 });
 
-afterEach(async () => {
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-});
-
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 const AUDIT_REF_RE = /^hmac-sha256:v1:[a-f0-9]{32}:[a-f0-9]{64}$/u;
 const requesterSessionKey = "agent:main:main";
 const ownershipEvidence = {
@@ -278,7 +269,6 @@ it.each([
 it("handles multiple wildcards without polynomial backtracking", () => {
   const policy = allowAgents(["*a*b*c*d*e*"]);
   expect(policy.matchesAllow("xaxbxcxdxe")).toBe(true);
-  // The former greedy regex has polynomial backtracking on this negative input.
   const adversarial = "a".repeat(200) + "b".repeat(200) + "c".repeat(200) + "d".repeat(200);
   const start = performance.now();
   expect(policy.matchesAllow(adversarial)).toBe(false);

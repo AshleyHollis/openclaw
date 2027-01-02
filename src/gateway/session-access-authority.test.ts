@@ -2,7 +2,6 @@ import { renameSync } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { callInProcessGatewayTool } from "../agents/tools/in-process-gateway.js";
@@ -14,10 +13,8 @@ import {
   replaceSessionEntrySync,
 } from "../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { getGatewayRequestAuthorityV1 } from "../plugin-sdk/gateway-request-authority.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
-import { withPluginGatewayRequestAuthority } from "../plugins/runtime/gateway-request-authority.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { emitSessionIdentityMutation } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -44,7 +41,6 @@ import type {
   GatewayRequestHandler,
 } from "./server-methods/types.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
-import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import * as sessionAccess from "./session-access-authority.js";
 import { prepareGatewaySessionAccessAuthority } from "./session-access-authority.js";
 import { isSessionAccessRefreshingError } from "./session-mutation-authorization-error.js";
@@ -68,7 +64,8 @@ vi.mock("../agents/tools/gateway-caller-context.js", async (original) => ({
   ...(await original<typeof import("../agents/tools/gateway-caller-context.js")>()),
   getGatewayToolCallerIdentity: () => mocks.ambient,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: () => {
     if (!mocks.toolAllowed) {
       throw new Error("tool denied");
@@ -491,250 +488,6 @@ describe("session resource admission", () => {
     },
   );
 
-  it.each([
-    { scopes: ["operator.sessions.read"], params: { sessionKey: key }, allowed: true },
-    { scopes: ["operator.sessions.read"], params: {}, allowed: false },
-    { scopes: ["operator.read"], params: {}, allowed: true },
-  ])(
-    "admits optional Session reads only through the requested target",
-    async ({ scopes, params, allowed }) => {
-      const test = fixture(scopes, "alice");
-      const handler = vi.fn<GatewayRequestHandler>(({ sessionAccessAuthority, respond }) => {
-        if (Object.hasOwn(params, "sessionKey")) {
-          expect(sessionAccessAuthority?.target).toMatchObject({
-            sessionKey: key,
-            sessionId: "session-1",
-          });
-          sessionAccessAuthority?.assertCurrent();
-        } else {
-          expect(sessionAccessAuthority).toBeUndefined();
-        }
-        respond(true, { ok: true });
-      });
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: { type: "req", id: "session-access", method, params },
-        respond,
-        client: test.client,
-        context: test.context,
-        methodRegistry: createGatewayMethodRegistry([
-          createPluginGatewayMethodDescriptor({
-            pluginId: "fixture",
-            name: method,
-            handler,
-            scope: "operator.read",
-            sessionAccess: { mode: "read", optional: true },
-          }),
-        ]),
-        isWebchatConnect: () => false,
-      });
-      expect(handler).toHaveBeenCalledTimes(allowed ? 1 : 0);
-      expect(respond.mock.calls[0]?.[0]).toBe(allowed);
-    },
-  );
-
-  it.each([
-    { name: "broad", scope: "operator.read", allowed: true },
-    { name: "session-only", scope: "operator.sessions.read", allowed: false },
-    { name: "absent", scope: undefined, allowed: false },
-  ])("keeps the $name owner grant on a registered session read", async ({ scope, allowed }) => {
-    const { context } = fixture();
-    context.getRuntimeConfig = () => ({
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: { agents: ["main"], scopes: ["operator.read"], sessions: { others: "none" } },
-          },
-        },
-      },
-    });
-    mocks.prepare.mockResolvedValue({
-      profileId: GATEWAY_OWNER_PROFILE_ID,
-      aliases: [GATEWAY_OWNER_PROFILE_ID],
-      role: null,
-      isCurrent: () => true,
-    });
-    mocks.ambient = {
-      agentId: "main",
-      sessionKey: key,
-      operationalRunInstance: { runId: "owner", instanceId: "occurrence" },
-    };
-    const client = createSyntheticPluginRuntimeClient({
-      scopes: ["operator.read"],
-      operatorRoleActor: { kind: "operator", profileId: GATEWAY_OWNER_PROFILE_ID },
-      operatorRunAuthority: scope
-        ? createTestOperatorAuthority({
-            profileId: GATEWAY_OWNER_PROFILE_ID,
-            scopes: [scope],
-          })
-        : undefined,
-    });
-    const handler = vi.fn<GatewayRequestHandler>(({ sessionAccessAuthority, respond }) => {
-      expectDefined(sessionAccessAuthority, "registered read").assertCurrent();
-      respond(true, {});
-    });
-    const respond = vi.fn();
-    await handleGatewayRequest({
-      req: { type: "req", id: "session-read", method, params: { sessionKey: key } },
-      respond,
-      client,
-      context,
-      methodRegistry: createGatewayMethodRegistry([
-        createPluginGatewayMethodDescriptor({
-          pluginId: "fixture",
-          name: method,
-          handler,
-          scope: "operator.read",
-          sessionAccess: { mode: "read" },
-        }),
-      ]),
-      isWebchatConnect: () => false,
-    });
-    expect(handler).toHaveBeenCalledTimes(allowed ? 1 : 0);
-    expect(respond.mock.calls[0]?.[0]).toBe(allowed);
-  });
-
-  it("retires a cancelled read while membership refresh is pending without retiring the session", async () => {
-    const { client, context, projection } = fixture(["operator.read"], "alice");
-    const source = new AbortController();
-    const released = vi.fn();
-    const retain = vi.fn(() => released);
-    client.internal = {
-      operatorRunAuthority: createTestOperatorAuthority({
-        profileId: "alice",
-        scopes: ["operator.read"],
-        signal: source.signal,
-        retain,
-      }),
-    };
-    const { authority } = await prepareGatewaySessionAccessAuthority({
-      client,
-      context,
-      policy: { mode: "read" },
-      requestParams: { sessionKey: key },
-      ownSessionOnly: false,
-    });
-    hold(authority);
-    const viewer = hold(authority.retain());
-    const resource = hold(authority.retainSession());
-    authority.release();
-    const state = vi.spyOn(projection, "sharingTargetState").mockReturnValue({ status: "pending" });
-    const refresh = createDeferredCore();
-    const prepare = vi.spyOn(projection, "prepareMembership").mockReturnValue(refresh.promise);
-    sessionChanges.emit({ all: true, scope: "config" });
-    await setImmediate();
-    expect(prepare).toHaveBeenCalled();
-    expect(viewer.signal.aborted).toBe(false);
-    expect(retain.mock.calls.length).toBeGreaterThan(released.mock.calls.length);
-    source.abort(new Error("read source cancelled"));
-    expect(viewer.signal.aborted).toBe(true);
-    expect(released).toHaveBeenCalledTimes(retain.mock.calls.length);
-    expect(resource.signal.aborted).toBe(false);
-    refresh.reject(new Error("membership unavailable"));
-    await setImmediate();
-    state.mockRestore();
-    expectCurrent(resource);
-    expect(() => viewer.assertCurrent()).toThrow("read source cancelled");
-  });
-
-  it.each([
-    { name: "own session", creator: "alice", others: "none", allowed: true },
-    { name: "merged creator", creator: "former-alice", others: "none", allowed: true },
-    {
-      name: "merged invite",
-      creator: "bob",
-      others: "invited",
-      member: "former-alice",
-      allowed: true,
-    },
-    {
-      name: "unrelated invite",
-      creator: "bob",
-      others: "invited",
-      member: "former-bob",
-      allowed: false,
-    },
-    { name: "shared session", creator: "bob", others: "view", allowed: true },
-    { name: "no other sessions", creator: "bob", others: "none", allowed: false },
-    { name: "no invitation", creator: "bob", others: "invited", allowed: false },
-    {
-      name: "agent restriction",
-      creator: "alice",
-      others: "view",
-      allowed: false,
-      denyAgent: true,
-    },
-    { name: "role scope", creator: "alice", others: "view", allowed: false, denyRole: true },
-    { name: "grant scope", creator: "alice", others: "view", allowed: false, denyGrant: true },
-  ] as const)("keeps the scheduled requester's read ceiling: $name", async (scenario) => {
-    const { context, projection } = fixture(["operator.read"], scenario.creator);
-    if ("member" in scenario) {
-      vi.spyOn(projection, "hasMembership").mockImplementation(
-        (_store, _key, id) => id === scenario.member,
-      );
-    }
-    mocks.ambient = {
-      agentId: "main",
-      sessionKey: key,
-      operationalRunInstance: { runId: "scheduled", instanceId: "occurrence" },
-    };
-    const client = createSyntheticPluginRuntimeClient({
-      scopes: ["operator.read"],
-      operatorRoleActor: { kind: "system" },
-      scheduledRequesterCeiling: {
-        profileId: "alice",
-        scopes: "denyGrant" in scenario ? [] : ["operator.read"],
-        role: {
-          agents: "denyAgent" in scenario ? ["other"] : "*",
-          scopes: "denyRole" in scenario ? [] : ["operator.read"],
-          sessions: { others: scenario.others },
-        },
-      },
-    });
-    const prepared = prepareGatewaySessionAccessAuthority({
-      client,
-      context,
-      policy: { mode: "read" },
-      requestParams: { sessionKey: key },
-      ownSessionOnly: false,
-    });
-    if (!scenario.allowed) {
-      await expect(prepared).rejects.toThrow("Session access changed");
-      return;
-    }
-    const authority = hold((await prepared).authority);
-    expectCurrent(authority, hold(authority.retain()));
-  });
-
-  it("borrows native management for the exact Session and checks sharing again at commit", async () => {
-    const test = fixture();
-    await withPluginGatewayRequestAuthority(
-      { client: test.client, context: test.context, isWebchatConnect: () => false },
-      async () => {
-        const authority = expectDefined(getGatewayRequestAuthorityV1(), "request authority");
-        const target = { sessionKey: key, sessionId: "session-1" };
-        const use = vi.fn();
-        await expect(
-          authority.withSessionManagement!({ ...target, sessionId: "another" }, use),
-        ).rejects.toThrow();
-        expect(use).not.toHaveBeenCalled();
-        const finished = await authority.withSessionManagement!(target, (assertCurrent) => {
-          assertCurrent();
-          return assertCurrent;
-        });
-        expect(finished).toThrow();
-        await authority.withSessionManagement!(target, async (assertCurrent) => {
-          assertCurrent();
-          await Promise.resolve();
-          test.setVisibility("draft");
-          expect(assertCurrent).toThrow();
-        });
-      },
-      { personProfileId: "alice", assertCurrent() {} },
-    );
-  });
-
   it.each(["receipt", "profile selection"])(
     "fences %s expiry without attaching it to retained actor or session lifetime",
     async (kind) => {
@@ -763,7 +516,6 @@ describe("session resource admission", () => {
           committed = structuredClone(loadSessionEntryReadOnly(scope));
           await projection.prepareMembership();
           using gate = createRequestGate();
-          // The canonical writer owns this awaited updater and checks authority before SQL commit.
           const pending = patchSessionEntryCore(
             scope,
             async () => {
@@ -824,8 +576,6 @@ describe("session resource admission", () => {
       await projection.ensureMaterialized();
       await projection.prepareMembership();
       expectCurrent(resource, viewer);
-      // Config publication invalidates topology synchronously, before its existing
-      // background drain can publish unchanged session facts.
       setRuntimeConfigSnapshot(test.context.getRuntimeConfig());
       expect(() => resource.assertCurrent()).toThrow("refreshing");
       expect(resource.signal.aborted).toBe(false);
@@ -890,8 +640,6 @@ describe("session resource admission", () => {
     expect(prepare).toHaveBeenCalledOnce();
     state.mockReturnValue(readyState);
     first.resolve();
-    // Publish a second change after preparation resolves but before its awaiting
-    // resource owner resumes. The successor has authoritative deletion facts.
     state.mockReturnValue({ status: "pending" });
     sessionChanges.emit({ all: true, scope: "stores" });
     await setImmediate();

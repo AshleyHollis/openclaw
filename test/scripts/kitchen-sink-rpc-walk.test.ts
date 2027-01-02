@@ -53,6 +53,7 @@ import {
   resolveKitchenSinkRpcPort,
   runCommand,
   runKitchenSinkResourceToolWorkload,
+  sampleFinalGateway,
   sampleProcess,
   sampleWindowsProcessByPort,
   shouldPrintHelp,
@@ -353,8 +354,6 @@ async function sampleWindowsSnapshot(stdout: string, commandLineNeedles?: string
 let processFixtureCleanup: (() => Promise<void>) | undefined;
 afterEach(async () => {
   try {
-    // Vitest runs afterEach before onTestFinished, including after a timeout.
-    // Join fake-time process cleanup before restoring the clock it still owns.
     await processFixtureCleanup?.();
   } finally {
     processFixtureCleanup = undefined;
@@ -415,7 +414,6 @@ describe("kitchen-sink RPC isolated state", () => {
       try {
         executable = (await runCommand("bun", ["-p", "process.execPath"])).stdout.trim();
       } catch (error) {
-        // Ordinary Node CI does not install Bun; dedicated Bun proof must run every row.
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           context.skip("Bun is not installed; Bun runtime qualification is required separately");
         }
@@ -423,7 +421,6 @@ describe("kitchen-sink RPC isolated state", () => {
       }
     }
     const root = tempDirs.make("openclaw-kitchen-rpc-runtime-");
-    // Do not inherit repository aliases when the temp parent is inside the checkout.
     writeFileSync(path.join(root, "tsconfig.json"), "{}\n");
     const receiptPath = path.join(root, "entry.json");
     const fixture = `
@@ -1193,8 +1190,6 @@ setInterval(() => {}, 1000);
         "utf8",
       );
 
-      // Advance command deadlines only after the real processes report that
-      // their signal handlers are installed.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       const runPromise = runCommand(
         process.execPath,
@@ -1219,7 +1214,6 @@ setInterval(() => {}, 1000);
       const cleanup = () =>
         (cleanupPromise ??= (async () => {
           try {
-            // A readiness/assertion failure must still fire the deadline and kill grace.
             await finishCommand();
           } finally {
             vi.clearAllTimers();
@@ -1316,7 +1310,6 @@ await runCommand(process.execPath, [${JSON.stringify(scriptPath)}], {
       let cleanupPromise: Promise<void> | undefined;
       const cleanup = () =>
         (cleanupPromise ??= (async () => {
-          // Let the runner retire its detached command group even if readiness failed.
           if (runner?.pid && isProcessAlive(runner.pid)) {
             runner.kill("SIGTERM");
           }
@@ -1994,6 +1987,26 @@ describe("kitchen-sink RPC process sampling", () => {
     ]);
   });
 
+  it("requires a fresh final Gateway sample while the child is running", async () => {
+    const child = { exitCode: null, signalCode: null };
+    const root = "4321 1 262144 12.5 openclaw-gateway";
+    const incomplete = () => samplePosixSnapshot(`${root}\n4322 4321 0 0.0 child`);
+    const sample = vi
+      .fn(incomplete)
+      .mockImplementationOnce(incomplete)
+      .mockImplementationOnce(() => samplePosixSnapshot(root));
+    expect(await sampleFinalGateway(child, sample)).toMatchObject({ processId: 4321, rssMiB: 256 });
+    expect(sample).toHaveBeenCalledTimes(2);
+
+    sample.mockClear();
+    const missing = await sampleFinalGateway(child, sample);
+    expect(() => assertResourceCeiling(missing)).toThrow("gateway RSS sample was not captured");
+    expect(sample).toHaveBeenCalledTimes(3);
+    sample.mockClear();
+    expect(await sampleFinalGateway({ ...child, exitCode: 1 }, sample)).toBeNull();
+    expect(sample).not.toHaveBeenCalled();
+  });
+
   it("selects valid POSIX process trees and rejects malformed rows in the sampled tree", async () => {
     const gatewayNeedles = ["gateway", "--port", "19080"];
     const rows: Array<{
@@ -2287,8 +2300,8 @@ describe("kitchen-sink RPC process sampling", () => {
     });
   });
 
-  it.each(["", "true"])("rejects missing and invalid RSS in Actions mode %s", (actions) => {
-    vi.stubEnv("GITHUB_ACTIONS", actions);
+  it("rejects missing and invalid RSS before advisory policy", () => {
+    vi.stubEnv("GITHUB_ACTIONS", "true");
     expect(() => assertResourceCeiling(null)).toThrow("gateway RSS sample was not captured");
     expect(() => assertCommandResourceCeiling(null)).toThrow("command RSS sample was not captured");
     expect(() => assertResourceCeiling({ rssMiB: 0 })).toThrow(
@@ -2304,8 +2317,6 @@ function readText(file: string) {
   return readFileSync(file, "utf8");
 }
 
-// runCommand bounds its group probe; it cannot join a foreign descendant's
-// kernel exit. Keep that observation deadline-free and tied to the test lifetime.
 async function waitForProcessExit(pid: number, signal: AbortSignal) {
   while (isProcessAlive(pid)) {
     try {

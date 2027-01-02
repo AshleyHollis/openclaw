@@ -24,7 +24,6 @@ let source: string;
 let target: string;
 let outside: string;
 beforeEach(async () => {
-  // Keep nested socket paths within macOS's 104-byte sockaddr_un.sun_path.
   fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), "oc-mir-"));
   source = path.join(fixtureRoot, "src");
   target = path.join(fixtureRoot, "dst");
@@ -64,7 +63,6 @@ describe("replaceDirectoryContents", () => {
       });
     const aliases = entry.dev === protectedEntry?.dev && entry.ino === protectedEntry?.ino;
 
-    // Neither direction may transport a physical alias, including an absent host entry.
     await stageDirectoryContents({
       sourceDir: source,
       targetDir: outside,
@@ -88,7 +86,6 @@ describe("replaceDirectoryContents", () => {
     }
     expect(await isMirrorWorkdir(source, spelling.split("/"), false)).toBe(!aliases);
 
-    // An existing protected host directory and its contents survive remote deletion.
     await writeFiles(target, { [`${protectedPath}/host.txt`]: "host" });
     await fs.rm(path.join(source, spelling), { recursive: true });
     await replace(DEFAULT_OPEN_SHELL_MIRROR_EXCLUDE_DIRS);
@@ -100,7 +97,6 @@ describe("replaceDirectoryContents", () => {
 
   it("protects a physical shadow alias but publishes deletions of distinct siblings", async () => {
     const shadow = ".openclaw/sandbox-skills";
-    // ext4 casefold treats the Unicode long s as s; ordinary ext4 keeps both names.
     const spelling = ".openclaw/ſandbox-skills";
     await writeFiles(target, { [spelling + "/note"]: "host" });
     await writeFiles(target, { [shadow + "/protected"]: "host" });
@@ -178,6 +174,79 @@ describe("replaceDirectoryContents", () => {
     await expectFiles(outside, { [`${recovery}/sandbox-version`]: "sandbox edit" });
     await expectFiles(target, { report: "host edit" });
   });
+
+  it.each<{
+    change: string;
+    file: string;
+    save: "before" | "after";
+    sandbox: Record<string, string>;
+    recovered?: string;
+  }>([
+    {
+      change: "replaces the file with a folder",
+      file: "report",
+      save: "before",
+      sandbox: { "report/new.txt": "sandbox" },
+      recovered: "sandbox-version/new.txt",
+    },
+    {
+      change: "replaces the file with a folder",
+      file: "report",
+      save: "after",
+      sandbox: { "report/new.txt": "sandbox" },
+      recovered: "sandbox-version/new.txt",
+    },
+    { change: "deletes the file", file: "report", save: "before", sandbox: {} },
+    { change: "deletes the file", file: "report", save: "after", sandbox: {} },
+    { change: "deletes its folder", file: "dir/report", save: "before", sandbox: {} },
+    {
+      change: "replaces its folder with a file",
+      file: "dir/report",
+      save: "before",
+      sandbox: { dir: "sandbox" },
+      recovered: "sandbox-version",
+    },
+  ])(
+    "keeps a host save just $save removal when the sandbox $change",
+    async ({ file, save, sandbox, recovered }) => {
+      const report = path.join(target, file);
+      await writeFiles(target, { [file]: "original" });
+      const baseline = new Map<string, string>();
+      await captureMirrorBaseline(target, { entries: baseline }, target);
+      await writeFiles(source, sandbox);
+      const { rename, rm } = fs;
+      const saveAround = async (removed: unknown, remove: () => Promise<void>) => {
+        if (removed === report && save === "before") {
+          await fs.writeFile(report, "host edit");
+        }
+        await remove();
+        if (removed === report && save === "after") {
+          await fs.writeFile(report, "host edit");
+        }
+      };
+      using renameSpy = vi.spyOn(fs, "rename");
+      renameSpy.mockImplementation((...args) => saveAround(args[0], () => rename(...args)));
+      using rmSpy = vi.spyOn(fs, "rm");
+      rmSpy.mockImplementation((...args) => saveAround(args[0], () => rm(...args)));
+
+      await expect(
+        replaceDirectoryContents({
+          sourceDir: source,
+          targetDir: target,
+          merge: { baseline, recoveryRoot: outside },
+        }),
+      ).rejects.toThrow(`OpenShell mirror conflict at "${file}": kept the host version`);
+
+      await expectFiles(target, { [file]: "host edit" });
+      expect(await fs.readdir(path.dirname(report))).toEqual(["report"]);
+      const [recovery] = await fs.readdir(outside);
+      if (recovered) {
+        await expectFiles(outside, { [`${recovery}/${recovered}`]: "sandbox" });
+      } else {
+        expect(recovery).toBeUndefined();
+      }
+    },
+  );
 
   it.runIf(process.platform !== "win32").each(["symlink", "fifo"] as const)(
     "recovers a sandbox edit when the host replaces its uploaded file with a %s",

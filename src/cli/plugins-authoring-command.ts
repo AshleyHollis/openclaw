@@ -5,7 +5,6 @@ import { jsonSchemaValuesEqual } from "@openclaw/normalization-core/json-schema"
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { root } from "../infra/fs-safe.js";
 import { formatCwdRelativePathOrAbsolute as formatOutputPath } from "../infra/safe-cwd.js";
-import { encodePngRgb } from "../media/png-encode.js";
 import { getToolPluginMetadata } from "../plugin-sdk/tool-plugin.js";
 import { loadPluginControlUiDeclaration } from "../plugins/control-ui-build-manifest.js";
 import {
@@ -17,7 +16,6 @@ import { resolvePluginModuleExport, unwrapDefaultModuleExport } from "../plugins
 import { controlUiSource } from "../plugins/package-manifest.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { getCachedPluginModuleLoader } from "../plugins/plugin-module-loader-cache.js";
-import { PORTABLE_PLUGIN_ICON_PATH } from "../plugins/portable-icon-paths.js";
 import { buildPluginLoaderAliasMap } from "../plugins/sdk-alias.js";
 import { defaultRuntime } from "../runtime.js";
 import { toSafeImportPath } from "../shared/import-specifier.js";
@@ -33,6 +31,12 @@ import {
   validatePackageEntry,
   validateToolPluginProject,
 } from "./plugins-authoring-metadata.js";
+import {
+  CLAWHUB_GUIDANCE,
+  CLAWHUB_VALIDATE,
+  PLUGIN_PACKAGE_FILES,
+  writeClawHubWorkflow,
+} from "./plugins-clawhub-scaffold.js";
 import { buildPluginControlUi, writePluginBuildManifest } from "./plugins-control-ui-build.js";
 import { writeFeaturePluginScaffold } from "./plugins-feature-scaffold.js";
 
@@ -61,8 +65,10 @@ type PluginsInitOptions = {
   type?: string;
 };
 
+const SCAFFOLD_RELOAD_GUIDANCE =
+  "This starter lets running turns switch to a reloaded plugin at the next model step. Remove `reload.turnHandover` from `openclaw.plugin.json` before keeping in-memory state that later calls in the same turn need.";
+
 const SUPPORTED_PLUGIN_SCAFFOLD_TYPES = ["tool", "provider", "feature"] as const;
-const CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF = "9d49df109d4ad3dc8a6ecf05d26b39f46d294721";
 const TOOL_PLUGIN_API_RANGE = ">=2026.5.17";
 
 function writeJsonFile(filePath: string, value: unknown): void {
@@ -117,7 +123,6 @@ function loadPluginEntryModule(params: { rootDir: string; entryPath: string }): 
 }
 
 export async function loadToolPlugin(params: { rootDir: string; entryPath: string }) {
-  // Tool and feature helpers publish the same static authoring metadata.
   const loaded = loadPluginEntryModule(params);
   const mod =
     loaded && typeof loaded === "object"
@@ -142,8 +147,10 @@ export async function loadToolPlugin(params: { rootDir: string; entryPath: strin
 }
 
 export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise<void> {
-  const rootDir = path.resolve(opts.root ?? process.cwd());
-  const entryPath = resolveEntryPath(rootDir, opts.entry);
+  const rootInput = nonEmptyPluginPathOption(opts.root, "--root");
+  const entry = nonEmptyPluginPathOption(opts.entry, "--entry");
+  const rootDir = path.resolve(rootInput ?? process.cwd());
+  const entryPath = resolveEntryPath(rootDir, entry);
   const entryRelative = normalizeRelativePath(rootDir, entryPath);
   const packagePath = path.join(rootDir, "package.json");
   const packageManifest = readPackageManifest(rootDir);
@@ -201,8 +208,6 @@ export async function runPluginsBuildCommand(opts: PluginsBuildOptions): Promise
     syncTempFile: true,
     syncParentDir: true,
   });
-  // Retire the derived pointer before publishing the authored declaration;
-  // failed retirement must leave the previous authored pointer and assets usable.
   if (browserSource) {
     await (
       await root(realRootDir, { symlinks: "reject" })
@@ -290,6 +295,13 @@ export async function runPluginsValidateCommand(opts: PluginsValidateOptions): P
   defaultRuntime.log(terminalText`Plugin ${result.pluginId} is valid.`);
 }
 
+function nonEmptyPluginPathOption(input: string | undefined, label: string): string | undefined {
+  if (input === "") {
+    throwExpectedCliError(`${label} must not be empty.`);
+  }
+  return input;
+}
+
 function normalizeRequiredPluginText(input: string, label: string): string {
   const value = input.trim();
   if (!value) {
@@ -303,24 +315,6 @@ const createPluginPackageMetadata = (pluginApi: string) => ({
   compat: { pluginApi },
   build: { openclawVersion: VERSION },
 });
-
-function providerStarterIcon(): Buffer {
-  const size = 512;
-  const pixels = Buffer.alloc(size * size * 3, Buffer.from([19, 39, 61]));
-  const plug = Buffer.from([110, 231, 213]);
-  function bar(x: number, y: number, width: number, height: number) {
-    for (let row = y; row < y + height; row++) {
-      const start = (row * size + x) * 3;
-      pixels.fill(plug, start, start + width * 3);
-    }
-  }
-  bar(160, 80, 48, 112);
-  bar(304, 80, 48, 112);
-  bar(112, 192, 288, 64);
-  bar(144, 256, 224, 80);
-  bar(224, 336, 64, 96);
-  return encodePngRgb(pixels, size, size);
-}
 
 export async function runPluginsInitCommand(
   idInput: string,
@@ -355,9 +349,8 @@ export async function runPluginsInitCommand(
   }
 
   if (type === "feature") {
-    writeFeaturePluginScaffold({ rootDir, id, name });
+    writeFeaturePluginScaffold({ rootDir, id, name, reloadGuidance: SCAFFOLD_RELOAD_GUIDANCE });
   } else if (type === "provider") {
-    // Model references reserve `/` as the provider/model separator.
     const providerId = id.startsWith("@") ? id.slice(1).replace("/", "-") : id;
     const envVar = `${providerId
       .replace(/[^a-z0-9]+/giu, "_")
@@ -381,9 +374,9 @@ export async function runPluginsInitCommand(
       scripts: {
         build: "tsc -p tsconfig.json",
         test: "vitest run --config ./vitest.config.ts",
-        validate: "npm run build && clawhub package validate . --out .clawhub-validation",
+        validate: `npm run build && ${CLAWHUB_VALIDATE}`,
       },
-      files: ["dist", "openclaw.plugin.json", "README.md", PORTABLE_PLUGIN_ICON_PATH],
+      files: PLUGIN_PACKAGE_FILES,
       peerDependencies: {
         openclaw: `>=${VERSION}`,
       },
@@ -567,6 +560,8 @@ describe(${idLiteral}, () => {
 
 OpenClaw provider plugin for ${name}.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Commands
 
 \`\`\`bash
@@ -576,9 +571,7 @@ npm test
 npm run validate
 \`\`\`
 
-\`npm run validate\` builds the plugin and runs \`clawhub package validate . --out .clawhub-validation\`.
-
-Replace the starter icon at \`${PORTABLE_PLUGIN_ICON_PATH}\` with your own artwork before publishing.
+${CLAWHUB_GUIDANCE}
 
 ## Provider Setup
 
@@ -609,46 +602,10 @@ npm exec clawhub -- package trusted-publisher set ${packageName} \\
 
 Future release publishes can run through the manually dispatched \`.github/workflows/clawhub-publish.yml\` action without a long-lived ClawHub token. Run it first with \`dry_run=true\`, then rerun with \`dry_run=false\` after the preview is clean.
 `;
-    const workflowSource = `name: ClawHub Publish
-
-on:
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: Preview without publishing
-        required: true
-        type: boolean
-        default: true
-
-jobs:
-  publish:
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-    uses: openclaw/clawhub/.github/workflows/package-publish.yml@${CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF}
-    with:
-      dry_run: \${{ inputs.dry_run }}
-`;
-
-    const project = await root(rootDir, {
-      symlinks: "reject",
-      mutationSymlinks: "reject",
-      hardlinks: "reject",
-    });
-    if (await project.exists(PORTABLE_PLUGIN_ICON_PATH)) {
-      // A directory here would cause npm to pack its entire subtree under --force.
-      const { handle } = await project.open(PORTABLE_PLUGIN_ICON_PATH);
-      await handle.close();
-    } else {
-      await project.create(PORTABLE_PLUGIN_ICON_PATH, providerStarterIcon(), { mkdir: true });
-    }
     writeJsonFile(path.join(rootDir, "package.json"), packageManifest);
     fs.writeFileSync(path.join(rootDir, "src/index.ts"), indexSource);
     fs.writeFileSync(path.join(rootDir, "src/index.test.ts"), testSource);
     fs.writeFileSync(path.join(rootDir, "README.md"), readmeSource);
-    fs.mkdirSync(path.join(rootDir, ".github/workflows"), { recursive: true });
-    fs.writeFileSync(path.join(rootDir, ".github/workflows/clawhub-publish.yml"), workflowSource);
     writeJsonFile(path.join(rootDir, PLUGIN_MANIFEST_FILENAME), {
       id,
       name,
@@ -664,6 +621,7 @@ jobs:
         ],
       },
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true, providers: [providerId], capabilities: ["provider"] },
     });
   } else {
@@ -674,11 +632,12 @@ jobs:
       private: true,
       scripts: {
         build: "tsc -p tsconfig.json",
+        validate: `npm run plugin:validate && ${CLAWHUB_VALIDATE}`,
         "plugin:build": "npm run build && openclaw plugins build --entry ./dist/index.js",
         "plugin:validate": "npm run build && openclaw plugins validate --entry ./dist/index.js",
         test: "vitest run --config ./vitest.config.ts",
       },
-      files: ["dist", "openclaw.plugin.json", "README.md"],
+      files: PLUGIN_PACKAGE_FILES,
       peerDependencies: {
         openclaw: TOOL_PLUGIN_API_RANGE,
       },
@@ -686,6 +645,7 @@ jobs:
         typebox: "^1.1.38",
       },
       devDependencies: {
+        clawhub: "latest",
         openclaw: "latest",
         typescript: "7.0.2",
         vitest: "^3.2.0",
@@ -727,14 +687,18 @@ describe(${idLiteral}, () => {
 
 Simple OpenClaw tool plugin.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Build
 
 \`\`\`bash
 npm install
 npm run plugin:build
-npm run plugin:validate
+npm run validate
 npm test
 \`\`\`
+
+${CLAWHUB_GUIDANCE}
 `;
 
     writeJsonFile(path.join(rootDir, "package.json"), packageManifest);
@@ -747,10 +711,12 @@ npm test
       description,
       version: packageManifest.version,
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true },
       contracts: { tools: ["echo"] },
     });
   }
+  writeClawHubWorkflow(rootDir);
   writeJsonFile(path.join(rootDir, "tsconfig.json"), {
     compilerOptions: {
       target: "ES2022",

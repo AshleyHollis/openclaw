@@ -1,5 +1,3 @@
-// Managed image attachment tests cover storage, HTTP serving, cleanup, and
-// operator authorization for generated image artifacts attached to gateway replies.
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
@@ -91,7 +89,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 let storeSaveSpy: MockInstance<typeof import("../media/fetch.js").saveRemoteMedia> | undefined;
 
 beforeAll(async () => {
-  // Spy after graph evaluation: importOriginal(fetch) can pull store into its mock cycle.
   const mediaFetch = await import("../media/fetch.js");
   const saveRemoteMedia = mediaFetch.saveRemoteMedia;
   storeSaveSpy = vi
@@ -556,6 +553,28 @@ describe("createManagedOutgoingImageBlocks", () => {
     expect(result.headers["content-disposition"]).toContain(`filename="${expectedName}"`);
   });
 
+  it("prepares a managed MP4 and an inline video under the webchat limit", async () => {
+    const root = path.join(stateDir, "media");
+    const file = path.join(root, "clip.mp4");
+    const bytes = Buffer.alloc(2 * 1024 * 1024);
+    bytes.write("000000186674797069736f6d0000020069736f6d6d703431", "hex");
+    await writeSource(file, bytes);
+    const blocks = await createManagedOutgoingImageBlocksActual({
+      sessionKey: "agent:main:main",
+      stateDir,
+      localRoots: [root],
+      items: [
+        { url: pathToFileURL(file).href, mimeType: "video/mp4", trustedLocal: true },
+        {
+          url: `data:video/mp4;base64,${bytes.toString("base64")}`,
+          mimeType: "video/mp4",
+          trustedLocal: false,
+        },
+      ],
+    });
+    expect(blocks.map((block) => block.type)).toEqual(["video", "video"]);
+  });
+
   it("caps managed video data URLs by media kind", async () => {
     const oversized = Buffer.alloc(maxBytesForKind("video") + 1).toString("base64");
     await expect(createImages([`data:video/mp4;base64,${oversized}`])).rejects.toThrow(
@@ -659,7 +678,6 @@ describe("createManagedOutgoingImageBlocks", () => {
       maxSide: 200,
       quality: 80,
     });
-    // EXIF IFD0 contains one SHORT orientation tag; pixel axes remain 200×120.
     const exif = Buffer.from(
       "ffe1002245786966000049492a0008000000010012010300010000000100000000000000",
       "hex",

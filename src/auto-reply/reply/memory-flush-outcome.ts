@@ -35,12 +35,16 @@ export async function recordMemoryFlushSuccess(
 export async function recordMemoryFlushFailure(
   error: unknown,
   run: MemoryFlushRunParams,
+  compactionCount: number,
   initialSessionEntry?: SessionEntry,
 ): Promise<MemoryFlushResult> {
   let sessionEntry = initialSessionEntry;
   let outcome: MemoryFlushOutcome = "failed";
-  // Caller cancellation may use any reason, not only an AbortError instance.
-  if ((run.replyOperation?.abortSignal ?? run.abortSignal)?.aborted) {
+  if (
+    run.replyOperation?.abortSignal?.aborted ||
+    run.abortSignal?.aborted ||
+    run.attemptSignal?.aborted
+  ) {
     logVerbose("memory flush cancelled by its owner");
     return { sessionEntry, outcome };
   }
@@ -59,7 +63,7 @@ export async function recordMemoryFlushFailure(
           return {
             memoryFlush:
               failureCount >= MAX_FLUSH_FAILURES
-                ? { kind: "succeeded", compactionCount: currentEntry.compactionCount ?? 0 }
+                ? { kind: "succeeded", compactionCount }
                 : {
                     kind: "failed",
                     ...(currentEntry.memoryFlush?.compactionCount !== undefined

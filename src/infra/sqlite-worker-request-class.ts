@@ -1,7 +1,5 @@
 import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 
-// Keep this vocabulary below database contracts to avoid broker import cycles.
-// Keep caller-controlled SDK command names and suffixes out of metric labels.
 const operations = [
   "admit",
   "audit.events.list",
@@ -153,6 +151,13 @@ const families = [
   "workspace",
   "workshop",
   "worktrees",
+  "automationProactive",
+  "gatewayOwnerLease",
+  "hooks",
+  "meetingTranscripts",
+  "sessionRows",
+  "startupMetadata",
+  "voicewake",
 ] as const;
 
 const sqliteWorkerRequestClasses: ReadonlySet<string> = new Set([...operations, ...families]);
@@ -166,7 +171,6 @@ function classifySqliteWorkerExecute(commandType: string): string {
   return sqliteWorkerRequestClasses.has(family) ? family : "execute";
 }
 
-// Exact owner commands only: SDK callers may supply private suffixes.
 const coreCommands = new Set([
   "abortedPartial",
   "acceptIntent",
@@ -234,6 +238,7 @@ const coreCommands = new Set([
   "source.replace",
   "source.replace.group",
   "source.replace.inline",
+  "source.restoreFileProvenance",
   "source.state",
   "set-access",
   "stage.append",
@@ -295,7 +300,6 @@ const coreCommands = new Set([
   "session.messageRewrite.prepare",
   "session.metadata.append",
   "session.metadata.initialize",
-  "session.metadata.mutation",
   "session.nativeBindings.delete",
   "session.parentFork.commit",
   "session.parentFork.prepare",
@@ -308,18 +312,17 @@ const coreCommands = new Set([
   "session.rowTranscript.backfill",
   "session.turn.commit",
   "session.turn.prepare",
+  "trajectory.log.retire",
   "trajectory.events.append",
-  "trajectory.retention.begin",
-  "trajectory.retention.delete",
+  "trajectory.archive.advance",
+  "trajectory.archive.ack",
   "transcript.commit",
   "transcript.prepare",
+  "usageCache.claimMoved",
   "usageCache.prune",
   "usageCache.writeQuarters",
   "usageCache.writeRollup",
 ]);
-
-// Domain verbs also occur as standalone worker operations. Do not relabel those.
-const domainOnlyCommands = new Set(["read", "validate"]);
 
 const projectionCommands = new Map([
   ["preflight", "transcript-projection.preflight"],
@@ -358,24 +361,19 @@ export function classifyWorkerRequest(commandType: unknown, commandInput?: unkno
   if (commandType === "database.domain.execute" || commandType === "database.domain.publish") {
     const publication = isRecord(commandInput) ? commandInput : undefined;
     const inner = publication && isRecord(publication.command) ? publication.command : undefined;
-    const innerType = inner?.type;
     const moduleUrl = publication?.moduleUrl;
-    // Bare commands such as claim also belong to other owners. Never log their module paths.
     if (
       commandType === "database.domain.publish" &&
       typeof moduleUrl === "string" &&
-      typeof innerType === "string" &&
+      typeof inner?.type === "string" &&
       projectionModuleSuffixes.some((suffix) => moduleUrl.endsWith(suffix))
     ) {
-      const projection = projectionCommands.get(innerType);
+      const projection = projectionCommands.get(inner.type);
       if (projection) {
         return projection;
       }
     }
-    if (typeof innerType === "string" && domainOnlyCommands.has(innerType)) {
-      return innerType;
-    }
-    const label = classifyWorkerRequest(innerType);
+    const label = inner ? classifyWorkerRequest(inner.type) : "execute";
     return label === "execute" ? "domain_execute" : label;
   }
   for (const [prefix, requestClass] of requestPrefixes) {
@@ -386,9 +384,109 @@ export function classifyWorkerRequest(commandType: unknown, commandInput?: unkno
   return classifySqliteWorkerExecute(commandType);
 }
 
+/** Task kinds safe to publish as labels: fixed names, never caller data. */
+export const workerTaskKinds: ReadonlySet<string> = new Set([
+  "prepare",
+  "prepare-session",
+  "transcript-stats",
+  "session-entries",
+  "session-cleanup",
+  "session-memory-capture",
+  "history-page",
+  "transcript-hydration",
+  "transcript-maintenance",
+  "compaction-preparation",
+  "historical-eviction-candidates",
+  "usage-cost",
+  "model-context",
+  "context-messages",
+  "transcript-search",
+  "session-target-prepare",
+  "session-store-target",
+  "session-store-projection",
+  "session-membership-facts",
+  "session-target-inventory",
+  "combined-store-topology",
+  "pluginState.lookup",
+  "pluginState.lookupMany",
+  "pluginState.entries",
+  "pluginState.entriesInKeyRange",
+  "pluginState.count",
+  "transcript-facts-discover",
+  "transcript-facts-probe",
+  "agent-tool-usage",
+  "agent-tool-usage-import",
+  "session-retirement-read",
+  "trajectory-log-source",
+  "trajectory-events",
+  "transcript-raw-delta",
+  "transcript-visible-delta",
+  "transcript-replay-groups",
+  "transcript-latest-assistant",
+  "board-snapshot",
+  "board-widget-document",
+  "session-pending-archives",
+  "cold-storage-inventory",
+  "cold-store-idle",
+  "session-preview",
+  "session-title-fields",
+  "session-search-titles",
+  "transcript-watermark",
+  "transcript-report",
+  "session-activity-summary-source",
+  "current-turn-entry",
+  "recent-active-events",
+  "latest-active-message",
+  "voice-sessions",
+  "session-members",
+  "session-suggestions",
+  "session-reactions",
+  "session-exact-entries",
+  "session-row-facts",
+  "session-progress-card",
+  "session-pending-input-history",
+  "session-pending-input-orphans",
+  "session-pending-input-receipts",
+  "session-pending-input-source",
+  "conversation-rows",
+  "conversation-bindings",
+  "conversation-delivery",
+  "session-entry-read",
+  "session-entry-current",
+  "session-entry-list",
+  "restart-recovery",
+  "session-store-summary",
+  "session-identity-evidence",
+  "projection-status",
+  "transcript-message-presence",
+  "transcript-anchors",
+  "transcript-match",
+  "branch-summaries",
+  "session-maintenance-usage",
+  "session-archive-pruning",
+  "cli-process-history",
+  "prewarm",
+  "session-reset-recall",
+  "cold-metadata",
+  "lifecycle-artifact-plan",
+  "memory-session-targets",
+  "session-archive-inventory",
+  "session-archive-presence",
+  "session-corpus-inventory",
+  "session-row-presence",
+  "session-runtime-target",
+  "session-transcript-instances",
+  "sqlite-target",
+  "transcript-stats-batch",
+]);
+
+export function classifyWorkerTask(operation: string): string {
+  return workerTaskKinds.has(operation) ? operation : classifyWorkerRequest(operation);
+}
+
 const requestClasses = new Set([
+  ...workerTaskKinds,
   ...coreCommands,
-  ...domainOnlyCommands,
   ...projectionCommands.values(),
   ...sqliteWorkerRequestClasses,
   ...requestPrefixes.map(([, requestClass]) => requestClass),

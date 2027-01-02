@@ -1,4 +1,5 @@
 import { streamSimpleAnthropic } from "@openclaw/ai/internal/anthropic";
+import { createOpenClawTransportStreamFnForModel } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { createAssistantMessageEventStream, type Model } from "openclaw/plugin-sdk/llm";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -16,6 +17,8 @@ import type {
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import minimaxPlugin from "./index.js";
+import { MINIMAX_M3_DEFAULT_THINKING_LEVELS } from "./model-profiles/m3.generated.js";
+import { MINIMAX_M31_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/m31-flash.generated.js";
 import { resolveThinkingProfile } from "./provider-policy-api.js";
 
 const m31Model: Model<"anthropic-messages"> = {
@@ -323,6 +326,7 @@ describe("minimax provider hooks", () => {
   it.each([
     ["minimax", "MiniMax-M3", "adaptive"],
     ["minimax-portal", "MiniMax-M3", "adaptive"],
+    ["minimax", "MiniMax-M4", "max"],
     ["minimax", "MiniMax-M3.1-Flash-BOGUS", "adaptive"],
   ])("defaults %s/%s thinking to %s", (providerId, modelId, defaultLevel) => {
     const provider = providerId === "minimax" ? apiProvider : portalProvider;
@@ -330,6 +334,65 @@ describe("minimax provider hooks", () => {
       defaultLevel,
     });
   });
+
+  it("admits the exact M3 preference only while its generated default applies", () => {
+    using lookup = vi.spyOn(MINIMAX_M3_DEFAULT_THINKING_LEVELS, "get").mockReturnValue(undefined);
+    for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
+      const profile = resolve?.({
+        provider: "minimax",
+        modelId: "MiniMax-M3",
+        agentRuntime: "openclaw",
+        modelProfileDefaultThinkingLevel: "adaptive",
+      });
+      expect(profile?.defaultLevel).toBe("adaptive");
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+    }
+    expect(lookup).toHaveBeenCalledWith("MiniMax-M3");
+  });
+  it("accepts the adaptive M3 profile default through the cold and registered policies", () => {
+    for (const resolve of [resolveThinkingProfile, apiProvider.resolveThinkingProfile]) {
+      expect(
+        resolve?.({
+          provider: "minimax",
+          modelId: "MiniMax-M3",
+          agentRuntime: "openclaw",
+          modelProfileDefaultThinkingLevel: "adaptive",
+        }),
+      ).toStrictEqual({
+        levels: [{ id: "off" }, { id: "adaptive" }],
+        defaultLevel: "adaptive",
+        requestedDefaultLevel: "adaptive",
+      });
+    }
+  });
+
+  it.each([
+    ["minimax", "MiniMax-M3", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3", undefined, "adaptive"],
+    ["minimax", "MiniMax-M3", "native-fixture", "adaptive"],
+    ["minimax-portal", "MiniMax-M3", "openclaw", "adaptive"],
+    ["minimax-cn", "MiniMax-M3", "openclaw", "adaptive"],
+    ["minimax", "minimax-m3", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3-preview", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3.1-Flash-Preview", "openclaw", "max"],
+    ["minimax", "MiniMax-M3.1-Flash-Future", "openclaw", "adaptive"],
+    ["minimax", "MiniMax-M3.2", "openclaw", "adaptive"],
+  ] as const)(
+    "does not apply an off profile default to %s/%s on %s",
+    (provider, modelId, agentRuntime, defaultLevel) => {
+      const registered = provider === "minimax-portal" ? portalProvider : apiProvider;
+      for (const resolve of [resolveThinkingProfile, registered.resolveThinkingProfile]) {
+        const profile = resolve?.({
+          provider,
+          modelId,
+          agentRuntime,
+          modelProfileDefaultThinkingLevel: "off",
+        });
+        expect(profile?.defaultLevel).toBe(defaultLevel);
+        expect(profile).not.toHaveProperty("requestedDefaultLevel");
+      }
+    },
+  );
 
   it.each(["low", "medium", "max"] as const)(
     "accepts profile %s through both cold and registered MiniMax policies",
@@ -502,7 +565,6 @@ describe("minimax provider hooks", () => {
               apiKey: "synthetic-minimax-key",
               maxTokens: requestedMaxTokens,
               reasoning: selectedThinkingLevel === "adaptive" ? undefined : selectedThinkingLevel,
-              // M3.1 uses adaptive effort; manual budgets must not disable signed replay.
               thinkingBudgets:
                 modelMaxTokens === m31Model.maxTokens
                   ? { low: 0, medium: 0, high: 0, max: 0 }
@@ -529,6 +591,81 @@ describe("minimax provider hooks", () => {
       }
     },
   );
+
+  it("keeps the configured M3.1 output budget with managed adaptive thinking", async () => {
+    const model = { ...m31Model, maxTokens: 65_536 };
+    const ref = { provider: model.provider, modelId: model.id, model };
+    const extraParams = apiProvider.prepareExtraParams?.({ ...ref, extraParams: {} });
+    const transport = createOpenClawTransportStreamFnForModel(model);
+    if (!transport) {
+      throw new Error("Anthropic Messages transport is unavailable");
+    }
+    const wrapped = apiProvider.wrapStreamFn?.({
+      ...ref,
+      thinkingLevel: "max",
+      streamFn: transport,
+    });
+    if (!wrapped) {
+      throw new Error("MiniMax did not register its stream hook");
+    }
+    let payload: unknown;
+    const stream = await wrapped(
+      model,
+      { messages: [{ role: "user", content: "Hi", timestamp: 0 }] },
+      {
+        ...extraParams,
+        apiKey: "synthetic-minimax-key",
+        reasoning: "max",
+        onPayload: (value) => {
+          payload = value;
+          throw new Error("stop before network");
+        },
+      },
+    );
+    expect(await stream.result()).toMatchObject({ errorMessage: "stop before network" });
+    expect(payload).toMatchObject({
+      max_tokens: 65_536,
+      thinking: { type: "adaptive" },
+      output_config: { effort: "max" },
+    });
+    expect(payload).not.toHaveProperty("thinking.budget_tokens");
+    expect(
+      await apiProvider.resolveRequestOutputTokens?.(model, {
+        maxTokens: typeof extraParams?.maxTokens === "number" ? extraParams.maxTokens : undefined,
+        reasoning: "max",
+      }),
+    ).toBe(65_536);
+    expect(
+      await apiProvider.resolveRequestOutputTokens?.(
+        { ...m31Model, id: "MiniMax-M4" },
+        { reasoning: "max" },
+        48_384,
+      ),
+    ).toBeUndefined();
+  });
+
+  it("uses the generated Flash fallback for policy and both request hooks", () => {
+    using fallback = vi
+      .spyOn(MINIMAX_M31_FLASH_DEFAULT_THINKING_LEVELS, "get")
+      .mockReturnValue("medium");
+    for (const provider of [apiProvider, portalProvider]) {
+      for (const id of [m31Model.id, "MiniMax-M3.1-Flash-Preview"]) {
+        const ref = { provider: provider.id, modelId: id };
+        expect(provider.resolveThinkingProfile?.(ref)?.defaultLevel).toBe("medium");
+        for (const hook of ["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const) {
+          const payload: Record<string, unknown> = {};
+          const wrapped = provider[hook]?.({
+            ...ref,
+            sourceApi: "anthropic-messages",
+            streamFn: payloadStream(payload),
+          });
+          void wrapped?.({ ...m31Model, id, provider: provider.id }, { messages: [] }, {});
+          expect(payload.output_config).toEqual({ effort: "medium" });
+        }
+      }
+    }
+    expect(fallback).toHaveBeenCalledWith(m31Model.id);
+  });
 
   it("preserves M3.1 output configuration and resolves effort per call", async () => {
     const payload: Record<string, unknown> = { output_config: { format: { type: "json_schema" } } };

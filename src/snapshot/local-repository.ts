@@ -29,6 +29,7 @@ import {
 import { findGitRoot } from "../infra/git-root.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { applyPrivateModeSync } from "../infra/private-mode.js";
+import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { SQLITE_SIDECAR_SUFFIXES } from "../infra/sqlite-files.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import {
@@ -444,8 +445,6 @@ class LocalSqliteSnapshotProvider {
         `SQLite restore parent changed after durable creation: ${trustedRestoreParentPath}`,
       );
     }
-    // Existing databases need a crash-recoverable main/WAL/SHM swap protocol.
-    // This path is deliberately fresh-only and refuses every preexisting sidecar.
     await assertFreshRestoreTarget(trustedTargetPath);
 
     return await withPrivateSqliteStagingDirectory({
@@ -672,6 +671,7 @@ async function verifySnapshotDatabaseFile(
         }
       } finally {
         database.close();
+        retireSqliteDatabaseAdmissionForPath(validationPath);
       }
       const validatedArtifact = await hashSnapshotArtifact(validationDir);
       if (!sameFileIdentity(validationArtifact.identity, validatedArtifact.identity)) {
@@ -717,8 +717,6 @@ async function ensurePrivateDirectory(directoryPath: string, scopeLabel: string)
     expectedExistingIdentity = await lstatIfExists(directoryPath);
     if (expectedExistingIdentity) {
       assertDirectory(expectedExistingIdentity, directoryPath, scopeLabel);
-      // Repair only after ownership and ancestors prove another user cannot
-      // redirect chmod, then bind the durability pin to that exact directory.
       const realPath = await assertTrustedStagingRoot(expectedExistingIdentity, directoryPath, {
         allowModeRepair: true,
       });
@@ -946,7 +944,6 @@ async function commitPendingSnapshot(
     requireDirectorySync(await snapshotDirectory.sync(), scopeLabel);
   }
 
-  // A creator and a recovery reader can commit the same verified payloads.
   const pendingPath = path.join(snapshotPath, SNAPSHOT_PENDING_FILENAME);
   const pendingIdentity = readPendingSnapshotIdentity(pendingPath);
   if (pendingIdentity) {
@@ -1103,7 +1100,6 @@ async function withPrivateSqliteStagingDirectory<T>(options: {
   return outcome.value;
 }
 
-/** Create or strictly admit a Git repository through the local snapshot root trust policy. */
 export async function ensurePrivateSnapshotRepositoryRoot(
   rootPath: string,
   admit?: () => Promise<void>,

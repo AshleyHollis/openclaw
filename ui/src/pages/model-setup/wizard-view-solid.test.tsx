@@ -173,7 +173,6 @@ it("presents browser sign-in as a provider badge with quiet recovery and corner 
   flush();
   await container.querySelector("openclaw-modal-dialog")!.updateComplete;
 
-  expect(container.querySelector(".model-setup-wizard__header")).toBeNull();
   expect(container.querySelector(".wizard-sign-in__title")?.textContent).toBe(
     "Continue in your browser",
   );
@@ -249,6 +248,7 @@ it.each([
   ["device_code_expired", "Start sign-in again", "retry"],
   ["consent_denied", "Retry this step", "retry"],
   ["callback_port_busy", "Open settings", "settings"],
+  [undefined, "Start sign-in again", "retry"],
   ["rate_limited", undefined, "Wait a few minutes, then start sign-in again."],
   ["admin_blocked", undefined, "Ask your administrator to allow this sign-in."],
 ] as const)("offers the one recovery core owns for %s", async (reason, button, outcome) => {
@@ -275,8 +275,39 @@ it.each([
   expect(
     outcome === "settings" ? recovery.onOpenSettings : recovery.onRetry,
   ).toHaveBeenCalledOnce();
-  // The failure shows only its own sentence: no CLI command and no earlier notes.
   expect(container.textContent).not.toMatch(/openclaw models auth login/);
+});
+
+it("offers no retry when the page no longer knows which sign-in failed", async () => {
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={{ phase: "error", message: "This sign-in session ended." }}
+      busy={false}
+      value={undefined}
+      recovery={{ onOpenSettings: vi.fn() }}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  expect(container.querySelector(".model-setup-wizard__footer")).toBeNull();
+  expect(container.querySelector(".oc-dialog__close")).not.toBeNull();
+});
+
+it("links the page a failed sign-in sends people to", async () => {
+  const { container } = mountSolid(() => (
+    <ModelSetupWizard
+      {...wizardDefaults}
+      state={{ phase: "error", message: "Change them at https://provider.example/privacy." }}
+      busy={false}
+      value={undefined}
+    />
+  ));
+  flush();
+  await container.querySelector("openclaw-modal-dialog")!.updateComplete;
+  const text = container.querySelector(".model-setup-wizard__error-text")!;
+  expect(text.textContent).toBe("Change them at https://provider.example/privacy.");
+  expect(text.querySelector("a")?.getAttribute("href")).toBe("https://provider.example/privacy");
 });
 
 it.each([
@@ -307,7 +338,6 @@ it.each([
   await waitForFast(() => expect(container.querySelector("[role=alert]")).not.toBeNull());
   const alert = container.querySelector("[role=alert]");
   expect(alert?.textContent).toBe(message);
-  // The waiting dialog keeps its way back to the provider; the paste field shows it beneath.
   expect(container.querySelector(".wizard-sign-in, .wizard-sign-in--paste")?.contains(alert!)).toBe(
     !externalAuthInput,
   );

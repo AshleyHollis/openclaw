@@ -527,7 +527,6 @@ describe("subagent announce formatting", () => {
           skipMaintenance: true,
         },
       );
-      // Drop both read overrides so the real announce reader reaches the session worker.
       deliveryTesting.setDepsForTest({
         ...deliveryDeps,
         loadSessionEntry: undefined,
@@ -736,6 +735,12 @@ describe("subagent announce formatting", () => {
       false,
     ],
     [
+      "a stored session-key target",
+      undefined,
+      { deliver: false, to: undefined, threadId: undefined },
+      () => setRequesterSession({ lastChannel: "telegram", lastTo: requesterKey }),
+    ],
+    [
       "explicit thread over stored thread",
       { ...telegramRoute, threadId: 99 },
       { ...telegramRoute, threadId: "99" },
@@ -825,7 +830,7 @@ describe("subagent announce formatting", () => {
       agentSpy.mockResolvedValueOnce(visibleAgentResponse("run-parent-phase-2:wake"));
       const lifecycleGeneration = getAgentEventLifecycleGeneration();
       registry.countPendingDescendantRuns.mockReturnValueOnce(1).mockReturnValueOnce(1);
-      expect(await announceWake(parentKey, parentRunId)).toBe("undelivered");
+      expect(await announceWake(parentKey, parentRunId)).toBe("awaiting_descendants");
       expect(agentSpy).not.toHaveBeenCalled();
       const didAnnounce = await announceWake(parentKey, parentRunId, {
         runTimeoutSeconds,
@@ -856,6 +861,7 @@ describe("subagent announce formatting", () => {
         nextRunId: "run-parent-phase-2:wake",
         lifecycleGeneration,
         preserveFrozenResultFallback: true,
+        preserveRequesterSettleWake: true,
         task: expect.stringContaining("All pending descendants for that run have now settled"),
       });
       registry.replaceSubagentRunAfterSteerCore.mockClear();

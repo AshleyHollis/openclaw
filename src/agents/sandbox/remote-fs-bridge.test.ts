@@ -1,5 +1,3 @@
-// Remote filesystem bridge tests cover SSH-style sandbox file operations using
-// the pinned mutation helper and remote stat/path guards.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -39,10 +37,10 @@ function createStatRuntime(
       if (command.script.includes('readlink -n -f -- "$cursor"')) {
         return shellResult(`${workspaceDir}/note.txt\0${workspaceDir}\0`);
       }
-      if (command.script.includes('stat -c "%F|%h"')) {
+      if (command.script.includes('"%F|%h"')) {
         return shellResult(`${outputs.hardlinks(command.script)}\n`);
       }
-      if (command.script.includes('stat -c "%F|%s|%y"')) {
+      if (command.script.includes('"%F|%s|%y"')) {
         return shellResult(`${outputs.stat(command.script)}\n`);
       }
       throw new Error(`unexpected remote script: ${command.script}`);
@@ -53,8 +51,6 @@ function createStatRuntime(
 function createLocalRemoteRuntime(
   params: string | { remoteWorkspaceDir: string; remoteAgentWorkspaceDir: string },
 ) {
-  // Execute remote shell snippets locally so the bridge scripts are exercised
-  // without a real SSH host.
   const calls: Array<Parameters<RemoteShellSandboxHandle["runRemoteShellScript"]>[0]> = [];
   const roots =
     typeof params === "string"
@@ -113,6 +109,24 @@ async function createFixture(remote = false, overrides?: Parameters<typeof creat
 
 describe("remote pinned read sources", () => {
   it.runIf(process.platform !== "win32")(
+    "protects OpenClaw ID keys through remote directory aliases",
+    async () => {
+      const { bridge, at, put, contents } = await createFixture(true);
+      await put("openclaw-id/gateway-v2.key", "fixture");
+      await put("openclaw-id/status.json", "ok");
+      await fs.symlink("openclaw-id", at("alias"));
+      const filePath = "alias/gateway-v2.key";
+      await expect(bridge.readFile({ filePath })).rejects.toThrow(/OpenClaw ID identity key/);
+      await expect(bridge.writeFile({ filePath, data: "changed" })).rejects.toThrow(
+        /OpenClaw ID identity key/,
+      );
+      await expect(bridge.readDirectory!({ filePath: "alias" })).resolves.toEqual([
+        { name: "status.json", isDirectory: false },
+      ]);
+      await contents("openclaw-id/gateway-v2.key", "fixture");
+    },
+  );
+  it.runIf(process.platform !== "win32")(
     "keeps protected aliases outside workspace provenance",
     async () => {
       const workspaceDir = await fs.realpath(tempDirs.make("remote-protected-read-"));
@@ -147,7 +161,6 @@ describe("remote pinned read sources", () => {
         remoteWorkspaceDir: workspaceDir,
         remoteAgentWorkspaceDir: workspaceDir,
         async runRemoteShellScript(command) {
-          // Canonicalization has finished; the unmodified guest reader runs next.
           if (command.args?.[0] === "read" && !swapped) {
             swapped = true;
             if (swap === "alias") {
@@ -226,7 +239,6 @@ describe("remote sandbox fs bridge", () => {
     });
   });
 
-  // This composition executes the bridge's GNU stat/readlink scripts locally.
   it.runIf(process.platform === "linux")(
     "reads a remote-only agent root but denies ls",
     async () => {
@@ -277,6 +289,51 @@ describe("remote sandbox fs bridge", () => {
       ).rejects.toThrow("Path escapes sandbox root");
       expect(calls).toHaveLength(before);
       expect(await fs.readFile(target, "utf8")).toBe("REMOTE_AGENT_MARKER");
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "runs read, write and edit with the guest's own stat",
+    async () => {
+      const { workspaceDir, remoteDir, runtime, put, at, contents } = await createFixture(true);
+      await put("a.txt", "hello\n");
+      const sandbox = createSandbox({
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: remoteDir,
+      });
+      const bridge = createRemoteShellSandboxFsBridge({ sandbox, runtime });
+      sandbox.fsBridge = bridge;
+      const tools = createCoreCodingTools({
+        codingRoot: workspaceDir,
+        containmentRoot: workspaceDir,
+        includeBaseCodingTools: true,
+        shellTools: "disabled",
+        workspaceOnly: true,
+        readOnly: false,
+        sandbox,
+        applyPatchEnabled: false,
+        applyPatchWorkspaceOnly: true,
+        execDefaults: {},
+        processDefaults: {},
+      });
+      const run = (name: string, args: Record<string, unknown>) =>
+        tools.find((tool) => tool.name === name)!.execute(name, args);
+
+      expect(JSON.stringify((await run("read", { path: "a.txt" })).content)).toContain("hello");
+      await run("write", { path: "b.txt", content: "two" });
+      await run("edit", { path: "a.txt", edits: [{ oldText: "hello", newText: "bye" }] });
+      await contents("b.txt", "two");
+      await contents("a.txt", "bye\n");
+      await fs.utimes(at("a.txt"), 1_700_000_000, 1_700_000_000.125);
+      await expect(bridge.stat({ filePath: "a.txt" })).resolves.toEqual({
+        type: "file",
+        size: 4,
+        mtimeMs: 1_700_000_000_125,
+      });
+
+      await fs.link(at("b.txt"), at("b-link.txt"));
+      await expect(bridge.stat({ filePath: "b.txt" })).rejects.toThrow(/Hardlinked path/);
     },
   );
 
@@ -347,6 +404,7 @@ describe("remote sandbox fs bridge", () => {
       "8640000000001",
       { type: "file", size: Number.MAX_SAFE_INTEGER, mtimeMs: 0 },
     ],
+    ["1", "12", "-1.875000000", { type: "file", size: 12, mtimeMs: -125 }],
     ["0x2", "12", "2026-05-29 12:00:00.000000000 +0000", { type: "file", size: 12 }],
     ["2", "12", "2026-05-29 12:00:00.000000000 +0000", null],
   ] as const)(
@@ -354,7 +412,7 @@ describe("remote sandbox fs bridge", () => {
     async (links, size, mtime, expected) => {
       const workspaceDir = tempDirs.make("remote-stat-");
       const kind = (script: string) =>
-        script.includes("LC_ALL=C stat") ? "regular file" : "reguläre Datei";
+        script.includes('LC_ALL=C stat "${1}c" "$2" -- "$4"') ? "regular file" : "reguläre Datei";
       const bridge = createWorkspaceBridge(
         workspaceDir,
         createStatRuntime(workspaceDir, {
@@ -374,9 +432,21 @@ describe("remote sandbox fs bridge", () => {
   );
 });
 
-// These fixtures execute remote GNU stat/readlink and the Python launcher
-// locally. Portable Python behavior stays in fs-bridge-mutation-helper.test.ts.
 describe.runIf(process.platform === "linux")("remote sandbox fs bridge (GNU shell)", () => {
+  it("reports failed forced removals and accepts an already missing file", async () => {
+    const { bridge, contents, put } = await createFixture(true);
+    await put("group/child.txt", "keep");
+
+    await expect(bridge.remove({ filePath: "group", force: true })).rejects.toThrow();
+    await contents("group/child.txt", "keep");
+
+    await bridge.remove({ filePath: "group/child.txt" });
+    await bridge.remove({ filePath: "group/child.txt", force: true });
+    await expect(bridge.remove({ filePath: "group/child.txt", force: false })).rejects.toThrow(
+      "Sandbox path not found",
+    );
+  });
+
   it("orders sandbox tools through one remote alias identity", async () => {
     const {
       workspaceDir,
@@ -495,8 +565,6 @@ describe.runIf(process.platform === "linux")("remote sandbox fs bridge (GNU shel
   });
 
   it("rejects symlink escapes while reading", async () => {
-    // The remote helper uses no-follow file opens; symlinked final components
-    // must fail even when the local caller cannot inspect the remote inode.
     const stateDir = tempDirs.make("openclaw-remote-fs-bridge-");
     const workspaceDir = path.join(stateDir, "workspace");
     const outsideDir = path.join(stateDir, "outside");

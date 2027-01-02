@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, test, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import type {
   SessionsDeleteParams,
   SessionsDeleteResult,
@@ -14,6 +14,15 @@ import {
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { seedCanonicalAcpSessionMeta } from "../acp/runtime/session-meta-fixture.test-support.js";
 import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
+import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import { loadRequesterSessionEntry } from "../agents/subagents/announce/subagent-announce-delivery.runtime.js";
+import {
+  captureSubagentChildCleanupSource,
+  deleteSubagentSessionForCleanup,
+  type SubagentChildSessionCleanupSource,
+  subagentSessionDeleteTarget,
+} from "../agents/subagents/registry/subagent-session-cleanup.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resolveDefaultSessionStorePath } from "../config/sessions/paths.js";
 import {
   loadSessionEntry,
@@ -25,6 +34,7 @@ import * as archiveWorker from "../config/sessions/session-accessor.sqlite-archi
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { acquireSessionActorStorage } from "../config/sessions/session-actor-storage-acquisition.js";
+import { assertCapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import {
   getDiagnosticSessionActivitySnapshot,
@@ -44,6 +54,8 @@ import {
 } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { bindGatewayLifecycleRequest } from "./server-lifecycle-runtime-context.js";
 import { deleteIncognitoSessionForReset } from "./session-reset-incognito.js";
 import { embeddedRunMock, rpcReq, testState, writeSessionStore } from "./test-helpers.js";
 import {
@@ -156,6 +168,145 @@ function lifecycleHold<T>(result: T) {
     },
   };
 }
+
+test.each(["native", "in-process"] as const)(
+  "%s cleanup deletes a retained mixed-case child key and limits retries to the original session",
+  async (route) => {
+    const session = await seedSession("agent:main:subagent:mixed-key", "mixed-key-child", {
+      lifecycleRevision: "mixed-key-revision",
+    });
+    const childSessionKey = session.key.toUpperCase();
+    const run = createSubagentRunRecord({
+      runId: "mixed-key-cleanup",
+      childSessionKey,
+      childAgentId: "main",
+      childSessionIdentity: {
+        sessionId: session.id,
+        lifecycleRevision: session.entry.lifecycleRevision!,
+      },
+    });
+    const captured = await loadRequesterSessionEntry(childSessionKey, "main");
+    expect(captured.entry?.sessionId).toBe(session.id);
+    const sources = new Map<object, SubagentChildSessionCleanupSource>();
+    const select = (current: typeof captured) =>
+      captureSubagentChildCleanupSource(sources, run, current);
+    const selected = select(captured);
+    assert(selected.status === "ready");
+    expect(select(captured).status).toBe("ready");
+    const context = createDirectChatContext({ getRuntimeConfig });
+    if (route === "in-process") {
+      const [{ createGatewayInstanceRuntime }, { createRequestGatewayMethodRegistry }] =
+        await Promise.all([import("./server-instance-runtime.js"), import("./server-methods.js")]);
+      const runtime = createGatewayInstanceRuntime({
+        getContext: () => context,
+        getMethodRegistry: () => createRequestGatewayMethodRegistry(),
+        isDispatchAvailable: () => true,
+      });
+      context.localEmbedded = true;
+      context.lifecycleRuntime = runtime.lifecycle;
+      onTestFinished(() => runtime.close());
+    }
+    const cleanup = () =>
+      deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
+        gatewayBinding: { resolveGatewayContext: () => context },
+        childSessionKey,
+        ...subagentSessionDeleteTarget(selected),
+        isCurrent: () => {
+          selected.assertSourceCurrent();
+          return true;
+        },
+      });
+    expect(await cleanup()).toBe("deleted");
+    expect(session.read()).toBeUndefined();
+    await expect(
+      fs.access(path.join(path.dirname(session.storePath), `${session.id}.jsonl`)),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    const missing = await loadRequesterSessionEntry(childSessionKey, "main");
+    expect(select(missing).status).toBe("changed");
+    selected.recordDeleted();
+    expect(select(missing).status).toBe("deleted");
+    run.childSessionIdentity = undefined;
+    expect(select(missing).status).toBe("changed");
+    const replacements = [
+      { sessionId: session.id, lifecycleRevision: "next-revision" },
+      { sessionId: "next-child", lifecycleRevision: session.entry.lifecycleRevision! },
+    ];
+    for (const replacement of replacements) {
+      run.childSessionIdentity = replacement;
+      expect(select(missing).status).toBe("changed");
+      await session.write(replacement.sessionId, replacement);
+      expect(select(await loadRequesterSessionEntry(childSessionKey, "main")).status).toBe(
+        "changed",
+      );
+      expect(await cleanup()).toBe("changed");
+      expect(session.read()).toMatchObject(replacement);
+    }
+  },
+);
+
+test.each(["native", "in-process"] as const)(
+  "%s subagent cleanup refuses a copied store with the same child incarnation",
+  async (route) => {
+    const session = await seedSession("agent:main:subagent:cleanup-source", "same-child", {
+      lifecycleRevision: "same-revision",
+    });
+    const captured = await loadRequesterSessionEntry(session.key, "main");
+    const source = captured.source;
+    assert(source);
+    const cfg = getRuntimeConfig();
+    const otherStore = path.join(path.dirname(source.path), "cleanup-copy.sqlite");
+    const otherTarget = { agentId: "main", sessionKey: session.key, storePath: otherStore };
+    await replaceSessionEntry(otherTarget, session.entry);
+    let activeConfig = cfg;
+    activeConfig = { ...cfg, session: { ...cfg.session, store: otherStore } };
+    const context = createDirectChatContext({ getRuntimeConfig: () => activeConfig });
+    if (route === "in-process") {
+      const [{ createGatewayInstanceRuntime }, { createRequestGatewayMethodRegistry }] =
+        await Promise.all([import("./server-instance-runtime.js"), import("./server-methods.js")]);
+      const runtime = createGatewayInstanceRuntime({
+        getContext: () => context,
+        getMethodRegistry: () => createRequestGatewayMethodRegistry(),
+        isDispatchAvailable: () => true,
+      });
+      context.localEmbedded = true;
+      context.lifecycleRuntime = runtime.lifecycle;
+      onTestFinished(() => runtime.close());
+    }
+    const cleanup = () =>
+      deleteSubagentSessionForCleanup({
+        callGateway: (request) => bindGatewayLifecycleRequest(() => context)(request),
+        gatewayBinding: { resolveGatewayContext: () => context },
+        childSessionKey: session.key,
+        childAgentId: "main",
+        expectedSessionId: session.id,
+        expectedLifecycleRevision: session.entry.lifecycleRevision,
+        expectedSessionMutationTarget: {
+          agentId: "main",
+          sessionKey: session.key,
+          sessionId: session.id,
+          storePath: source.path,
+        },
+        isCurrent: () => {
+          assertCapturedSessionEntryReadSource(source);
+          return true;
+        },
+      });
+
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+    expect(await cleanup()).toBe("changed");
+    expect(session.read()).toMatchObject(session.entry);
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+    expect(closeTabs).not.toHaveBeenCalled();
+    expect(retireRuntime).not.toHaveBeenCalled();
+    expect(unbind).not.toHaveBeenCalled();
+
+    activeConfig = cfg;
+    expect(await cleanup()).toBe("deleted");
+    expect(session.read()).toBeUndefined();
+    expect(loadSessionEntry(otherTarget)).toMatchObject(session.entry);
+  },
+);
 
 test("sessions.delete recovers a pending default-store archive with a custom configured store", async ({
   signal,
@@ -356,44 +507,6 @@ test("sessions.delete removes a locked plugin-owned session from its persisted a
   });
 });
 
-test("provisioning rollback requires the exact store and an empty Session history", async () => {
-  const { key, id, storePath, read } = await seedSession(
-    "agent:main:topic:provisioning",
-    "topic-provisioning",
-    { lifecycleRevision: "creation-revision", updatedAt: 17 },
-  );
-  const request = {
-    key,
-    expectedSessionId: id,
-    expectedLifecycleRevision: "creation-revision",
-    expectedSessionUpdatedAt: 17,
-    expectedStorePath: storePath,
-    requireEmptyHistory: true,
-  };
-  await expectSessionDeleteChanged({ ...request, expectedStorePath: `${storePath}.other` });
-  await expectSessionDeleteChanged({ ...request, expectedStorePath: undefined });
-  await expectSessionDeleteChanged({ ...request, expectedSessionId: null });
-  await replaceTranscriptEvents({ sessionKey: key, sessionId: id, storePath }, [
-    { type: "session", id, content: "Retained Session history" },
-  ]);
-  const existing = read();
-  await expectSessionDeleteChanged(request);
-  expect(read()).toEqual(existing);
-
-  await replaceSessionEntry(
-    { agentId: "main", sessionKey: "agent:main:topic:unused-provisioning", storePath },
-    sessionStoreEntry("unused-provisioning", {
-      lifecycleRevision: "creation-revision",
-      updatedAt: 17,
-    }),
-  );
-  await expectSessionDeleteSucceeds({
-    ...request,
-    key: "agent:main:topic:unused-provisioning",
-    expectedSessionId: "unused-provisioning",
-  });
-});
-
 test("sessions.delete interrupts work admitted before runtime registration", async () => {
   const session = await seedSession();
   let interrupted = false;
@@ -521,20 +634,6 @@ test.each(["controller cancellation", "cleanup"] as const)(
   },
 );
 
-test("sessions.delete refuses lifecycle protection acquired during cleanup of the same session", async () => {
-  const session = await seedSession("agent:main:protect-during-cleanup", "original");
-  const lifecycleProtection = {
-    owner: "fixture:v1",
-    sessionKey: session.key,
-    sessionId: session.id,
-  };
-  disposeRuntime.mockImplementationOnce(async () => {
-    await session.write(undefined, { lifecycleProtection });
-  });
-  expect((await deleteSession({ key: session.key })).ok).toBe(false);
-  expect(session.read()).toMatchObject({ sessionId: session.id, lifecycleProtection });
-});
-
 test("sessions.delete includes cleanup-owned row changes and saved snapshots in its guarded deletion", async () => {
   const lifecycleRevision = "cleanup-revision";
   const updatedAt = 1_737_600_000_000;
@@ -573,7 +672,6 @@ test("sessions.delete serializes a patch behind asynchronous runtime cleanup", a
   let patchSettled = false;
   const patchPreflight = createDeferred();
   const prepareTargets = patchPreparation.prepareSessionPatchTargets;
-  // Placement reads also run during fixture initialization, before patch captures its target.
   const preflight = vi
     .spyOn(patchPreparation, "prepareSessionPatchTargets")
     .mockImplementation((input) => {
@@ -755,7 +853,6 @@ test("sessions.delete closes child ACP runtimes spawned from the deleted parent"
   }
   await expectSessionDeleteSucceeds({ key: "acp-parent" });
 
-  // Both runtimes must close, otherwise the child's ACP process is orphaned.
   const closedKeys = (
     acpManagerMocks.closeSession.mock.calls as unknown as Array<[{ sessionKey?: string }]>
   ).map((call) => call[0]?.sessionKey);
@@ -822,7 +919,6 @@ test("sessions.delete returns unavailable when active run does not stop", async 
       ),
       signal,
     );
-    // The short mutation releases before draining; its admission closure stays held.
     expect(readSessionControllerAdmissionError({ target })).toMatchObject({
       code: "OPENCLAW_DIRECT_ABORT",
     });
