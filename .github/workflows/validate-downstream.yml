@@ -40,9 +40,17 @@ jobs:
           node --test downstream/scripts/downstream-tools.node-test.mjs downstream/scripts/runtime-package-source.node-test.mjs
           node --test downstream/scripts/validate-installed-plugin-runtime.test.mjs downstream/scripts/validate-packaged-candidate.test.mjs
 
-      - name: Apply the historical patch series to its exact source
+      - name: Check whitespace and apply historical patches to their exact source
         run: |
           set -euo pipefail
+          # Check whitespace while applying patches in a separate worktree.
+          git -c core.whitespace=trailing-space,space-before-tab,cr-at-eol \
+            diff --find-renames=100% --check HEAD^ HEAD -- . \
+            ':(exclude)CHANGELOG/**' \
+            ':(exclude)patches/**' \
+            ':(exclude)downstream/patches/**' \
+            ':(exclude)src/gateway/assets/session-card/*-OFL.txt' &
+          whitespace=$!
           series=downstream/patches/2026.7.1-2/series.json
           source_commit="$(node -p 'require("./" + process.argv[1]).sourceCommit' "$series")"
           [[ "$source_commit" =~ ^[a-f0-9]{40}$ ]]
@@ -51,12 +59,4 @@ jobs:
           fi
           bash downstream/scripts/check-patch-series.sh "$series"
 
-      - name: Reject whitespace errors
-        # Preserve upstream release snapshots, vendor license bytes, and patch payloads.
-        run: >-
-          git -c core.whitespace=trailing-space,space-before-tab,cr-at-eol
-          diff --find-renames=100% --check HEAD^ HEAD -- .
-          ':(exclude)CHANGELOG/**'
-          ':(exclude)patches/**'
-          ':(exclude)downstream/patches/**'
-          ':(exclude)src/gateway/assets/session-card/*-OFL.txt'
+          wait "$whitespace"
